@@ -323,6 +323,20 @@ export async function redeemInvite(
   return body as RedeemResult;
 }
 
+/** Whether a server takes NDJSON uploads, by the `fetch` that reaches it and its URL: asked once
+ * for all the clients of one process (the uploader makes one an upload). */
+const ndjsonServers = new WeakMap<object, Map<string, Promise<boolean>>>();
+
+function ndjsonKnown(transport: TransportOptions): Map<string, Promise<boolean>> {
+  const via = transport.fetch ?? globalThis.fetch;
+  let known = ndjsonServers.get(via);
+  if (!known) {
+    known = new Map();
+    ndjsonServers.set(via, known);
+  }
+  return known;
+}
+
 /** The server's API over `fetch`. Every refusal the server maps to a status comes back as the
  * error the pipeline would have thrown. */
 export class HttpSeshi implements Seshi {
@@ -332,8 +346,6 @@ export class HttpSeshi implements Seshi {
   private readonly transport: TransportOptions;
   private readonly gzipFrom: number;
   private readonly ndjsonFrom: number;
-  /** Whether the server takes NDJSON uploads: asked once, the first time an upload could be. */
-  private ndjson: Promise<boolean> | undefined;
 
   constructor(options: HttpClientOptions) {
     this.server = options.server.replace(/\/+$/, "");
@@ -384,9 +396,10 @@ export class HttpSeshi implements Seshi {
         ...secret,
       });
       // A server (or a proxy before it) that did not read the body as NDJSON after all: JSON
-      // from now on.
-      if (answer.status === 400 || answer.status === 415) {
-        this.ndjson = Promise.resolve(false);
+      // from now on. Another 400 is the upload's own fault, answered as it is.
+      const code = (answer.body as ErrorBody | null)?.error?.code;
+      if (answer.status === 415 || (answer.status === 400 && code === "bad_json")) {
+        ndjsonKnown(this.transport).set(this.server, Promise.resolve(false));
         answer = undefined;
       }
     }
@@ -403,11 +416,20 @@ export class HttpSeshi implements Seshi {
     // A string is at most 3 bytes of UTF-8 a unit: a short one is never measured.
     if (upload.transcript.length * 3 < this.ndjsonFrom) return false;
     if (Buffer.byteLength(upload.transcript, "utf8") < this.ndjsonFrom) return false;
-    this.ndjson ??= authConfig(this.transport).then(
-      (config) => config.uploads?.includes("ndjson") === true,
-      () => false,
-    );
-    return this.ndjson;
+    const known = ndjsonKnown(this.transport);
+    let takes = known.get(this.server);
+    if (!takes) {
+      // Not answered (the server restarting): JSON this time, and asked again next time.
+      takes = authConfig(this.transport).then(
+        (config) => config.uploads?.includes("ndjson") === true,
+        () => {
+          known.delete(this.server);
+          return false;
+        },
+      );
+      known.set(this.server, takes);
+    }
+    return takes;
   }
 
   private sessionPath(format: string, sessionId: string): string {

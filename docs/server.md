@@ -582,10 +582,11 @@ JSON: `Content-Type: application/x-ndjson`, a first line with every field above 
 `transcript` as one JSON object, then the transcript itself, byte for byte as it is on disk
 (gzipped or not, as any body). A JSON upload's transcript is escaped inside a string that the
 server reads whole, copies and parses, about five times the body in memory; an NDJSON body is
-decoded as it arrives and only its first line is parsed. Its cap is `max_upload_bytes` plus
+decoded as it arrives (inflated first, when gzipped) and only its first line is parsed. Its cap is `max_upload_bytes` plus
 1 MiB. A server that takes it lists `ndjson` in `uploads` (`GET /v1/auth/config`); the uploader
 and `HttpSeshi` send a `jsonl` log of 1 MiB or more that way to such a server, and JSON to any
-other.
+other, or to one that answers an NDJSON body `415` or `400 bad_json` (a proxy that did not pass
+it on as it was).
 
 ```
 POST /v1/sessions
