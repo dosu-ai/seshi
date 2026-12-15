@@ -448,15 +448,20 @@ and a reply, so `require_user = false` and `require_reply = false` have no effec
 
 | Key | Default | |
 |---|---|---|
-| `max_records` | `50000` | Records in one trace |
-| `max_records_bytes` | `"32MiB"` | JSON bytes of one trace's records |
+| `max_records` | `50000` | Records in one trace. An upload with more is stored as several traces of the same session |
+| `max_records_bytes` | `"32MiB"` | JSON bytes of one trace's records. An upload with more is stored as several traces of the same session; only one record larger than this is refused |
 | `max_upload_bytes` | `"256MiB"` | Bytes of one upload's transcript as sent (before any gzip of the request); nothing of it is stored. A request body, decoded, is refused (`413`) past twice this plus 1 MiB |
 | `max_otlp_bytes` | `"64MiB"` | Bytes of one `POST /otlp/v1/traces` body as sent, gzipped or not. A larger `Content-Length` is refused before the body is read; a chunked body is refused at the first chunk past it |
 | `max_otlp_inflated_bytes` | `"256MiB"` | Bytes of a gzipped OTLP body once inflated. Inflating stops at the cap, so a small body that would inflate to far more is refused at this size |
 | `max_concurrent_ingest` | `8` | Uploads (`POST /v1/sessions`) and OTLP requests one instance takes in at once. Past it a request is answered `429 ingest_busy` with `Retry-After`, before its body is read, and seshi's uploader tries again then. `0` for no bound |
 | `max_ingest_bytes` | `"512MiB"` | Bytes of those requests' bodies one instance holds at once, counted as they are read (a gzipped body at its inflated size); past it, `429 ingest_busy`, at the door or while the body is read. A request is always let in when none is in flight, and the oldest in flight may always grow, whatever its size. `0` for no bound |
 
-Past a limit the session is refused with 422 `too_large`. Past an OTLP cap the request is
+Past `max_upload_bytes` the session is refused with 422 `too_large`. Past `max_records` or
+`max_records_bytes` the server stores the upload as a trace and continuations of it, each
+within both caps, exactly as if it had come in chunks; only a single record larger than
+`max_records_bytes` is refused with 422 `too_large`. A write that stops part way (the bucket
+failing) leaves the session at the last whole trace and the upload unanswered, so the client's
+resend writes the rest. Past an OTLP cap the request is
 answered `413` with a message naming the key, and nothing of it is stored; exporters should send
 small batches (see [otlp.md](otlp.md#batch-size)).
 
