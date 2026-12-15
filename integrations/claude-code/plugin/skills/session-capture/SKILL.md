@@ -8,8 +8,8 @@ description: Turn Session Capture off or on for this session, show whether it is
 
 seshi uploads this session to the team's session store as it happens. The user controls it.
 In each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in
-Codex, `cursor` in Grok Build's editor and CLI, `grok` in Grok Build's `grok` terminal app
-(where `GROK_SESSION_ID` is set), `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,
+Codex, `cursor` in Grok Build's editor and CLI, `grok` in the grok CLI (where
+`GROK_SESSION_ID` is set), `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,
 `devin` in Devin CLI, `droid` in Factory Droid.
 
 - Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is
@@ -25,7 +25,7 @@ Codex, `cursor` in Grok Build's editor and CLI, `grok` in Grok Build's `grok` te
 
 `--session` with no id means this session. seshi knows it in Claude Code and Droid
 (`SESHI_SESSION_ID`, which their SessionStart hook sets), in Codex (`CODEX_THREAD_ID`), in Copilot
-CLI (`COPILOT_AGENT_SESSION_ID`), in Grok Build's `grok` terminal app (`GROK_SESSION_ID`) and in Devin CLI
+CLI (`COPILOT_AGENT_SESSION_ID`), in the grok CLI (`GROK_SESSION_ID`) and in Devin CLI
 (`DEVIN_TRACEPARENT`, which its SessionStart hook records). Elsewhere it is the one session of that agent seen in the
 current folder in the past day, so in a session that has not finished a turn yet seshi may not
 know it: say so. When seshi answers that more than one ran

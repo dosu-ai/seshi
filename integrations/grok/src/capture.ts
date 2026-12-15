@@ -1,5 +1,5 @@
-/** The capture of Grok Build's `grok` terminal app, xAI's: its hooks, its session logs, the
- * `/session-capture` skill and an installer. grok keeps each session at
+/** xAI's grok CLI's capture: its hooks, its session logs, the `/session-capture` skill and an
+ * installer. grok keeps each session at
  * `$GROK_HOME/sessions/<encoded cwd>/<id>/updates.jsonl` (`~/.grok` by default) and runs every
  * hook file in `$GROK_HOME/hooks/`; its hooks get Claude Code's fields too. A subagent is a
  * session of its own beside its parent's, and the parent's folder holds `subagents/<id>/`. Loaded

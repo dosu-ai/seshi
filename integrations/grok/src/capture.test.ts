@@ -181,7 +181,7 @@ describe("grok's installer", () => {
       theirs,
       { hooks: [{ type: "command", command: "/opt/seshi/bin/seshi hook grok Stop", timeout: 30 }] },
     ]);
-    expect(readFileSync(skill(), "utf8")).toContain("`grok` in Grok Build's `grok` terminal app");
+    expect(readFileSync(skill(), "utf8")).toContain("`grok` in the grok CLI");
     expect(await grokInstaller.status(context)).toMatchObject({ installed: true, notes: [] });
     expect((await grokInstaller.install(context)).changed).toEqual([]);
 

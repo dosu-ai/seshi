@@ -1,4 +1,4 @@
-# grok terminal app capture
+# grok CLI capture
 
 `seshi capture install grok` writes `~/.grok/hooks/seshi.json`, a hook file of seshi's own, the
 status line into `[ui.status_line]` of `~/.grok/config.toml`, and the `/session-capture` skill
