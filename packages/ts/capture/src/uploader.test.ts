@@ -1062,6 +1062,52 @@ describe("the upload protocol", () => {
     expect(server.sessions.get("s1")?.text).toBe(all);
   });
 
+  it("sends the whole log once a filtered first piece's log is judged whole, without growing", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader({ maxChunkBytes: 60 }).pass();
+    expect(session()).toMatchObject({ stored: false });
+    // The next pass sends the whole log for the filter, though the file did not grow.
+    await uploader({ maxChunkBytes: 60 }).pass();
+    const all = line("one") + line("two");
+    expect(server.uploads.map((u) => [u.offset, u.transcript])).toEqual([
+      [0, line("one")],
+      [0, all],
+    ]);
+    expect(server.sessions.get("s1")?.text).toBe(all);
+  });
+
+  it("sends a log whole when the server holds more of it than a first piece", async () => {
+    const all = line("one") + line("two") + line("three");
+    // Stored before this machine's state was lost.
+    server.sessions.set("s1", { text: all });
+    writeFileSync(transcript(), all);
+    hooked();
+    server.minLines = 1;
+    await uploader({ maxChunkBytes: 60 }).pass();
+    expect(server.uploads.map((u) => [u.offset, u.transcript])).toEqual([
+      [0, line("one")],
+      [0, all],
+    ]);
+    expect(server.sessions.get("s1")?.text).toBe(all);
+    const end = Buffer.byteLength(all);
+    expect(session()).toMatchObject({ stored: true, file_offset: end, server_offset: end });
+  });
+
+  it("sends a replace whole, and stops when review drops it", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    await uploader().pass();
+    // The log rewritten: it no longer extends what the server holds.
+    writeFileSync(transcript(), line("uno") + line("two") + line("three"));
+    hooked();
+    server.dropReplace = true;
+    await uploader({ maxChunkBytes: 60 }).pass();
+    const replaces = server.uploads.filter((u) => u.replace);
+    expect(replaces.map((u) => u.transcript)).toEqual([line("uno") + line("two") + line("three")]);
+    expect(server.sessions.get("s1")?.text).toBe(line("one") + line("two"));
+  });
+
   it("sends a log whole when its agent's log cannot be sent in chunks", async () => {
     const whole: CaptureAgent = { ...agent, chunkable: false };
     const all = line("one") + line("two") + line("three");
