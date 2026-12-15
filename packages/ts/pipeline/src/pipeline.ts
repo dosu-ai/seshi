@@ -213,9 +213,15 @@ export function piecesOf(text: string, max: number): Piece[] | undefined {
 
 /** The idempotency key of a piece before a log's last one: derived from the envelope's, so a
  * resend finds the pieces already written. The last piece carries the envelope's own key. */
-function pieceKey(key: string, index: number): string {
-  return `piece#${createHash("sha256").update(`${key}\n${index}`).digest("hex")}`;
+/** A piece's idempotency key: the envelope's, the piece's place and where it is cut, so a resend
+ * cut elsewhere (another piece size) finds none of them and goes whole. */
+function pieceKey(key: string, index: number, piece: Piece): string {
+  const at = `${key}\n${index}\n${piece.offset}\n${piece.end - piece.start}`;
+  return `piece#${createHash("sha256").update(at).digest("hex")}`;
 }
+
+/** A piece found the session not as `inPieces` left it: the log goes whole instead. */
+class PiecesOverrun extends Error {}
 
 class StalePlan extends Error {
   constructor() {
@@ -824,8 +830,7 @@ export class Pipeline {
       );
     }
     if (!/\S/.test(payload.text)) throw new SessionRejected("empty", "transcript is empty");
-    const parent =
-      envelope.parent_session_id ?? this.formats.parentOf(envelope.format, payload.text);
+    const parent = envelope.parent_session_id ?? this.parentOf(envelope.format, payload.text);
     if (parent !== undefined) envelope = { ...envelope, parent_session_id: parent };
     const pieces = this.piecesFor(envelope);
     if (pieces) {
@@ -863,6 +868,8 @@ export class Pipeline {
     if (envelope.rebuild === true || envelope.fork_of !== undefined || envelope.shipped) {
       return undefined;
     }
+    // A model review judges the session whole, as its writer sent it, not a piece at a time.
+    if (this.reviewer !== noReview()) return undefined;
     // A string of n UTF-16 units is at most 3n UTF-8 bytes: a short one is never cut.
     if (!payload.text.endsWith("\n") || payload.text.length * 3 <= this.pieceBytes) {
       return undefined;
@@ -889,8 +896,8 @@ export class Pipeline {
     const archive = archiveId(auth.owner, envelope.format, envelope.session_key);
     const session = await readMetadata(this.store, auth.owner, archive);
     const last = pieces.length - 1;
-    const keys = pieces.map((_, i) =>
-      i === last ? envelope.idempotency_key : pieceKey(envelope.idempotency_key, i),
+    const keys = pieces.map((piece, i) =>
+      i === last ? envelope.idempotency_key : pieceKey(envelope.idempotency_key, i, piece),
     );
     let from = 0;
     if (session !== null) {
@@ -900,6 +907,7 @@ export class Pipeline {
       from = Math.min(written + 1, last);
     }
     let outcome: Outcome | undefined;
+    let stored: Outcome | undefined;
     for (let i = from; i <= last; i++) {
       const piece = pieces[i] as Piece;
       const text = envelope.payload.text.slice(piece.start, piece.end);
@@ -908,11 +916,28 @@ export class Pipeline {
         idempotency_key: keys[i] as string,
         payload: { ...envelope.payload, text, offset: piece.offset },
       };
-      outcome =
-        i === 0
-          ? await this.firstPiece(part, auth, options)
-          : await this.planned(part, auth, (run) => this.chunk(run, text, piece.offset), options);
+      try {
+        outcome =
+          i === 0
+            ? await this.firstPiece(part, auth, options)
+            : await this.planned(part, auth, (run) => this.chunk(run, text, piece.offset), options);
+      } catch (err) {
+        // Another write moved the session meanwhile (a newer send of the log, or one that made
+        // it first): the whole log goes, and is compared with what the session holds now.
+        if (err instanceof PiecesOverrun || err instanceof OffsetMismatch) return undefined;
+        throw err;
+      }
       if (i === 0 && outcome.result.status === "filtered") return undefined;
+      if (outcome.result.status === "stored") stored = outcome;
+    }
+    // A last piece that wrote nothing (only lines the session does not keep) answers with the
+    // last trace the log wrote, and the whole log's totals.
+    if (outcome && stored && outcome.result.status !== "stored") {
+      const { records_total, prefix_sha256, bytes_total } = outcome.result as StoreSessionResult;
+      return {
+        ...outcome,
+        result: { ...stored.result, records_total, prefix_sha256, bytes_total },
+      };
     }
     return outcome;
   }
@@ -932,12 +957,15 @@ export class Pipeline {
     return this.planned(
       envelope,
       auth,
-      (run) =>
-        this.whole(run, records, utf8Length(payload.text), {
+      (run) => {
+        // Made by another write since `inPieces` read it: not this log's first piece to write.
+        if (run.session !== null) throw new PiecesOverrun();
+        return this.whole(run, records, utf8Length(payload.text), {
           replace: envelope.replace === true,
           ...(llm_calls ? { llm_calls } : {}),
           ...(pull_requests ? { pull_requests } : {}),
-        }),
+        });
+      },
       options,
     );
   }
@@ -1005,6 +1033,18 @@ export class Pipeline {
           throw new StoreError("the session kept changing while this envelope was written");
         }
       }
+    }
+  }
+
+  /** The parent a log names, a log its format cannot read refused as `normalize` refuses it. */
+  private parentOf(format: string, text: string): string | undefined {
+    try {
+      return this.formats.parentOf(format, text);
+    } catch (err) {
+      if (err instanceof NormalizeError) {
+        throw new SessionRejected(`normalize_${err.code}`, err.message);
+      }
+      throw err;
     }
   }
 
