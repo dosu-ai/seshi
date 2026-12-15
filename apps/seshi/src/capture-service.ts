@@ -214,7 +214,9 @@ async function install(context: ServiceContext): Promise<ServiceReport> {
       writeFileAtomic(entry, systemdUnit(context.command, carried), 0o644);
       const problems = await runAll(context, [
         ["systemctl", "--user", "daemon-reload"],
-        ["systemctl", "--user", "enable", "--now", SYSTEMD_UNIT],
+        ["systemctl", "--user", "enable", SYSTEMD_UNIT],
+        // A running service keeps its old command and environment until it restarts.
+        ["systemctl", "--user", "restart", SYSTEMD_UNIT],
       ]);
       return { entry, changed: true, problems };
     }
