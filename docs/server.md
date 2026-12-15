@@ -766,6 +766,20 @@ and `prefix_sha256` in the answer are still the whole session's. A chunk with no
 it (progress and transport lines) moves `bytes_total` on and writes nothing (`200
 unchanged`). A chunk is never judged by the session filter: the session's first trace was.
 
+A long whole log of a session the server holds nothing of (over 8 MiB, a `jsonl` log of a
+format that takes chunks, ending with a line break, not a `rebuild` or a fork) is written the
+same way on the server: its first 8 MiB of whole lines as the session's first upload, then each
+later 8 MiB as a chunk, one at a time, so the server never normalizes more than one piece at a
+time and its memory follows the piece, not the log. The answer is the last piece's (its trace is
+the session's head; `bytes_total`, `records_total` and `prefix_sha256` are the whole log's), as
+a client sending the log in chunks would get. A resend after a failure part way carries on after
+the last piece written, and one after success is answered as the first time. When the session
+filter turns the first piece away, the log is written whole, as before; so is it when a model
+review is on (it judges the session as sent, not a piece at a time), when the resend is cut
+elsewhere (another piece size), and when another write moves the session while the pieces go
+in. As with a client's chunks, a piece the server refuses for good (a line its format cannot
+read) leaves the pieces before it stored.
+
 The cut between chunks is the client's: a line boundary, anywhere. A log that the harness
 rewrote in place (Claude Code and Codex rewrite nothing; a harness that compacts its history
 might) is the client's to notice, by keeping a hash of what it sent: the whole log is then

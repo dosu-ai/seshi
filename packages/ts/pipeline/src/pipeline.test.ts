@@ -2662,3 +2662,151 @@ describe("a log dated by its records' text (Cursor's `<timestamp>` tags)", () =>
     ]);
   });
 });
+
+describe("a long whole log of a new session, written in pieces", () => {
+  const turns = Array.from(
+    { length: 40 },
+    (_, i) => user(`turn ${i} ${"y".repeat(200)}`) + reply(`ok ${i}`),
+  ).join("");
+  const LONG = HEAD + turns;
+  const PIECE = 2400;
+  const traces = () => objects().filter((k) => k.includes("/trace."));
+
+  /** The log sent as an uploader that cuts it into chunks would: the first piece whole, then
+   * each later one at its offset, under session `s2`. */
+  async function asChunks(p: Pipeline): Promise<StoreSessionResult> {
+    const encoded = Buffer.from(LONG);
+    let at = 0;
+    let last: StoreSessionResult | undefined;
+    while (at < encoded.length) {
+      let end = Math.min(at + PIECE, encoded.length);
+      if (end < encoded.length) end = encoded.lastIndexOf(0x0a, end - 1) + 1;
+      if (end <= at) end = encoded.indexOf(0x0a, at) + 1;
+      const text = encoded.subarray(at, end).toString();
+      last = await submit(p, upload(text, at, { session_id: "s2" }));
+      at = end;
+    }
+    return last as StoreSessionResult;
+  }
+
+  it("stores what an uploader sending it in chunks stores, normalizing one piece at a time", async () => {
+    const spy = vi.spyOn(formats, "normalize");
+    const p = pipeline({ pieceBytes: PIECE });
+    const answer = await submit(p, upload(LONG));
+    const sizes = spy.mock.calls.map(([input]) => bytes(input.transcript));
+    spy.mockRestore();
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(PIECE);
+    const written = traces().length;
+    expect(written).toBeGreaterThan(3);
+
+    const chunked = await asChunks(p);
+    const s1 = await session();
+    const s2 = await readMetadata(store, "alice", archiveId("alice", "trajectory", "s2"));
+    expect(s1?.normalized).toEqual(s2?.normalized);
+    expect(s1?.traces).toHaveLength(s2?.traces.length ?? -1);
+    expect(answer).toMatchObject({
+      status: "stored",
+      bytes_total: bytes(LONG),
+      records_total: chunked.records_total,
+      prefix_sha256: chunked.prefix_sha256,
+    });
+    // The answer is the last piece's, whose trace is the head.
+    expect(answer).toMatchObject({ content_hash: s1?.head });
+  });
+
+  it("answers a resend as the first time, writing nothing", async () => {
+    const p = pipeline({ pieceBytes: PIECE });
+    const first = await submit(p, upload(LONG));
+    const changes = (await readChanges(store, "alice")).entries.length;
+    const again = await p.submit(upload(LONG));
+    expect(again).toEqual(first);
+    expect((await readChanges(store, "alice")).entries).toHaveLength(changes);
+  });
+
+  it("carries on after the last piece written when a resend follows a failure part way", async () => {
+    let puts = 0;
+    const failing: Store = Object.create(store);
+    failing.put = async (key, body, options) => {
+      if (key.includes("/trace.") && ++puts === 3) throw new StoreError("down");
+      return store.put(key, body, options);
+    };
+    await expect(
+      submit(pipeline({ store: failing, pieceBytes: PIECE }), upload(LONG)),
+    ).rejects.toBeInstanceOf(StoreError);
+    expect(traces()).toHaveLength(2);
+    const spy = vi.spyOn(formats, "normalize");
+    const p = pipeline({ pieceBytes: PIECE });
+    const answer = await submit(p, upload(LONG));
+    // The two pieces written are not normalized again.
+    const resent = spy.mock.calls.length;
+    spy.mockRestore();
+    const chunked = await asChunks(p);
+    expect(answer).toMatchObject({
+      status: "stored",
+      bytes_total: bytes(LONG),
+      prefix_sha256: chunked.prefix_sha256,
+    });
+    const s2 = await readMetadata(store, "alice", archiveId("alice", "trajectory", "s2"));
+    expect(resent).toBe((s2?.traces.length ?? 0) - 2);
+  });
+
+  it("goes whole on a resend cut elsewhere, extending the pieces written", async () => {
+    let puts = 0;
+    const failing: Store = Object.create(store);
+    failing.put = async (key, body, options) => {
+      if (key.includes("/trace.") && ++puts === 3) throw new StoreError("down");
+      return store.put(key, body, options);
+    };
+    await expect(
+      submit(pipeline({ store: failing, pieceBytes: PIECE }), upload(LONG)),
+    ).rejects.toBeInstanceOf(StoreError);
+    // Another piece size: no piece key matches, so the whole log extends what is stored.
+    const spy = vi.spyOn(formats, "normalize");
+    const answer = await submit(pipeline({ pieceBytes: PIECE * 2 }), upload(LONG));
+    const sizes = spy.mock.calls.map(([input]) => bytes(input.transcript));
+    spy.mockRestore();
+    expect(sizes).toEqual([bytes(LONG)]);
+    const chunked = await asChunks(pipeline());
+    expect(answer).toMatchObject({
+      status: "stored",
+      bytes_total: bytes(LONG),
+      records_total: chunked.records_total,
+      prefix_sha256: chunked.prefix_sha256,
+    });
+  });
+
+  it("writes the log whole when a model review judges sessions", async () => {
+    const spy = vi.spyOn(formats, "normalize");
+    const reviewer = { review: async () => ({ action: "allow" as const }) };
+    await submit(pipeline({ pieceBytes: PIECE, reviewer }), upload(LONG));
+    const sizes = spy.mock.calls.map(([input]) => bytes(input.transcript));
+    spy.mockRestore();
+    expect(sizes).toEqual([bytes(LONG)]);
+  });
+
+  it("writes the log whole when the filter turns its first piece away", async () => {
+    const p = pipeline({ pieceBytes: 400 });
+    const answer = await submit(p, upload(LONG));
+    expect(answer.status).toBe("stored");
+    expect(traces()).toHaveLength(1);
+  });
+
+  it("writes a grown log of a stored session, a rebuild, a fork and a log cut mid-line whole", async () => {
+    const p = pipeline({ pieceBytes: PIECE });
+    await submit(p, upload(HEAD));
+    const whole = async (envelope: Envelope) => {
+      const spy = vi.spyOn(formats, "normalize");
+      const answer = await submit(p, envelope);
+      const sizes = spy.mock.calls.map(([input]) => input.transcript.length);
+      spy.mockRestore();
+      expect(sizes).toContain(LONG.length - (envelope === cut ? 1 : 0));
+      return answer;
+    };
+    const cut = upload(LONG.slice(0, -1), 0, { session_id: "s4" });
+    expect(await whole(upload(LONG))).toMatchObject({ status: "stored" });
+    expect(traces()).toHaveLength(2);
+    await whole(upload(LONG, 0, { rebuild: true, idempotency_key: "rebuild" }));
+    await whole(cut);
+    await whole(upload(LONG, 0, { session_id: "s5", fork_of: "s1" }));
+  });
+});

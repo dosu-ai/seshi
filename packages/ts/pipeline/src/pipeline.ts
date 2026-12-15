@@ -109,6 +109,9 @@ export interface PipelineOptions {
   filter?: FilterSetting;
   /** Size caps, config's `[limits]`; `DEFAULT_LIMITS` when omitted. */
   limits?: Readonly<Limits>;
+  /** A new session's whole jsonl log longer than this is written in pieces of at most this
+   * many bytes, as an uploader sends it in chunks (`PIECE_BYTES` when omitted). */
+  pieceBytes?: number;
   /** Stage 1; `permissiveAuthorizer()` when omitted. */
   authorizer?: Authorizer;
   /** Stage 5; `noReview()` when omitted. */
@@ -173,6 +176,53 @@ const NOTHING: ShippedState = {
 };
 
 const PLAN_ATTEMPTS = 3;
+
+/** The size of the pieces a long whole log is written in: an uploader's default chunk. Only one
+ * piece is ever normalized at a time, so a write's memory follows this, not the log's size. */
+export const PIECE_BYTES = 8 * 1024 * 1024;
+
+/** One piece of a whole log: its text is `text.slice(start, end)`, `offset` bytes in. */
+interface Piece {
+  start: number;
+  end: number;
+  offset: number;
+}
+
+/** A log cut into pieces of at most `max` bytes, each ending at a line end (a line longer than
+ * `max` is a piece of its own); `undefined` when it fits in one piece. */
+export function piecesOf(text: string, max: number): Piece[] | undefined {
+  const pieces: Piece[] = [];
+  let start = 0;
+  let offset = 0;
+  while (start < text.length) {
+    let end = start;
+    let bytes = 0;
+    while (end < text.length) {
+      const newline = text.indexOf("\n", end);
+      const next = newline === -1 ? text.length : newline + 1;
+      const line = utf8Length(text.slice(end, next));
+      if (bytes > 0 && bytes + line > max) break;
+      bytes += line;
+      end = next;
+    }
+    pieces.push({ start, end, offset });
+    offset += bytes;
+    start = end;
+  }
+  return pieces.length > 1 ? pieces : undefined;
+}
+
+/** The idempotency key of a piece before a log's last one: derived from the envelope's, so a
+ * resend finds the pieces already written. The last piece carries the envelope's own key. */
+/** A piece's idempotency key: the envelope's, the piece's place and where it is cut, so a resend
+ * cut elsewhere (another piece size) finds none of them and goes whole. */
+function pieceKey(key: string, index: number, piece: Piece): string {
+  const at = `${key}\n${index}\n${piece.offset}\n${piece.end - piece.start}`;
+  return `piece#${createHash("sha256").update(at).digest("hex")}`;
+}
+
+/** A piece found the session not as `inPieces` left it: the log goes whole instead. */
+class PiecesOverrun extends Error {}
 
 class StalePlan extends Error {
   constructor() {
@@ -538,6 +588,7 @@ export class Pipeline {
   private redactor: Redactor;
   private readonly filter: FilterSetting | undefined;
   private readonly limits: Readonly<Limits>;
+  private readonly pieceBytes: number;
   private readonly authorizer: Authorizer;
   private reviewer: Reviewer;
   private readonly assembler: SpanAssembler | undefined;
@@ -558,6 +609,7 @@ export class Pipeline {
     this.redactor = options.redactor ?? ruleRedactor(options.redaction ?? redactionRules());
     this.filter = options.filter;
     this.limits = options.limits ?? DEFAULT_LIMITS;
+    this.pieceBytes = options.pieceBytes ?? PIECE_BYTES;
     this.authorizer = options.authorizer ?? permissiveAuthorizer();
     this.reviewer = options.reviewer ?? noReview();
     this.assembler = options.assembler;
@@ -887,15 +939,19 @@ export class Pipeline {
         options,
       );
     }
-    if (payload.text.trim() === "") throw new SessionRejected("empty", "transcript is empty");
+    if (!/\S/.test(payload.text)) throw new SessionRejected("empty", "transcript is empty");
+    const parent = envelope.parent_session_id ?? this.parentOf(envelope.format, payload.text);
+    if (parent !== undefined) envelope = { ...envelope, parent_session_id: parent };
+    const pieces = this.piecesFor(envelope);
+    if (pieces) {
+      const outcome = await this.inPieces(envelope, auth, options, pieces);
+      if (outcome) return outcome;
+    }
     const { records, llm_calls, pull_requests } = this.normalize(
       envelope.format,
       payload.text,
       envelope.session_key,
     );
-    const parent =
-      envelope.parent_session_id ?? this.formats.parentOf(envelope.format, payload.text);
-    if (parent !== undefined) envelope = { ...envelope, parent_session_id: parent };
     return this.planned(
       envelope,
       auth,
@@ -908,6 +964,118 @@ export class Pipeline {
           ...(pull_requests ? { pull_requests } : {}),
           recordsBeforeCut: (bytes) => this.recordsBeforeCut(envelope, bytes),
         }),
+      options,
+    );
+  }
+
+  /** The pieces a whole log is written in, or `undefined` when it goes in one write: only a
+   * jsonl log in a format that takes chunks, ending at a line end, longer than one piece, and not
+   * a rebuild or a fork (which read the stored session, or its parent's, against the whole log). */
+  private piecesFor(envelope: LogEnvelope): Piece[] | undefined {
+    const { payload } = envelope;
+    if (payload.encoding !== "jsonl" || !this.formats.isChunkable(envelope.format))
+      return undefined;
+    if (envelope.rebuild === true || envelope.fork_of !== undefined || envelope.shipped) {
+      return undefined;
+    }
+    // A model review judges the session whole, as its writer sent it, not a piece at a time.
+    if (this.reviewer !== noReview()) return undefined;
+    // A string of n UTF-16 units is at most 3n UTF-8 bytes: a short one is never cut.
+    if (!payload.text.endsWith("\n") || payload.text.length * 3 <= this.pieceBytes) {
+      return undefined;
+    }
+    return piecesOf(payload.text, this.pieceBytes);
+  }
+
+  /** A long whole log of a new session, written as an uploader that sends it in chunks would:
+   * the first piece as a whole log (so the filter judges it, and it carries the meta record),
+   * then each later piece as a chunk at its offset. Only one piece is normalized at a time. Each
+   * piece is applied under its own idempotency key and the last under the envelope's, so a resend
+   * after a failure part way carries on after the last piece written, and one after success is
+   * answered as the first time. `undefined` (write the log whole) for a session already stored
+   * that no earlier send of this log started, and for a first piece the filter turns away, which
+   * the whole log may pass. The answer is the last piece's, as a chunked upload's last chunk's:
+   * its trace is the session's head, and its totals are the whole log's. */
+  private async inPieces(
+    envelope: LogEnvelope,
+    auth: Authorization,
+    options: SubmitOptions,
+    pieces: Piece[],
+  ): Promise<Outcome | undefined> {
+    await this.layout();
+    const archive = archiveId(auth.owner, envelope.format, envelope.session_key);
+    const session = await readMetadata(this.store, auth.owner, archive);
+    const last = pieces.length - 1;
+    const keys = pieces.map((piece, i) =>
+      i === last ? envelope.idempotency_key : pieceKey(envelope.idempotency_key, i, piece),
+    );
+    let from = 0;
+    if (session !== null) {
+      const applied = new Set(session.applied?.map((a) => a.idempotency_key));
+      const written = keys.findLastIndex((key) => applied.has(key));
+      if (written < 0) return undefined;
+      from = Math.min(written + 1, last);
+    }
+    let outcome: Outcome | undefined;
+    let stored: Outcome | undefined;
+    for (let i = from; i <= last; i++) {
+      const piece = pieces[i] as Piece;
+      const text = envelope.payload.text.slice(piece.start, piece.end);
+      const part: LogEnvelope = {
+        ...envelope,
+        idempotency_key: keys[i] as string,
+        payload: { ...envelope.payload, text, offset: piece.offset },
+      };
+      try {
+        outcome =
+          i === 0
+            ? await this.firstPiece(part, auth, options)
+            : await this.planned(part, auth, (run) => this.chunk(run, text, piece.offset), options);
+      } catch (err) {
+        // Another write moved the session meanwhile (a newer send of the log, or one that made
+        // it first): the whole log goes, and is compared with what the session holds now.
+        if (err instanceof PiecesOverrun || err instanceof OffsetMismatch) return undefined;
+        throw err;
+      }
+      if (i === 0 && outcome.result.status === "filtered") return undefined;
+      if (outcome.result.status === "stored") stored = outcome;
+    }
+    // A last piece that wrote nothing (only lines the session does not keep) answers with the
+    // last trace the log wrote, and the whole log's totals.
+    if (outcome && stored && outcome.result.status !== "stored") {
+      const { records_total, prefix_sha256, bytes_total } = outcome.result as StoreSessionResult;
+      return {
+        ...outcome,
+        result: { ...stored.result, records_total, prefix_sha256, bytes_total },
+      };
+    }
+    return outcome;
+  }
+
+  /** A long log's first piece, written as a whole log of a new session. */
+  private firstPiece(
+    envelope: LogEnvelope,
+    auth: Authorization,
+    options: SubmitOptions,
+  ): Promise<Outcome> {
+    const { payload } = envelope;
+    const { records, llm_calls, pull_requests } = this.normalize(
+      envelope.format,
+      payload.text,
+      envelope.session_key,
+    );
+    return this.planned(
+      envelope,
+      auth,
+      (run) => {
+        // Made by another write since `inPieces` read it: not this log's first piece to write.
+        if (run.session !== null) throw new PiecesOverrun();
+        return this.whole(run, records, utf8Length(payload.text), {
+          replace: envelope.replace === true,
+          ...(llm_calls ? { llm_calls } : {}),
+          ...(pull_requests ? { pull_requests } : {}),
+        });
+      },
       options,
     );
   }
@@ -975,6 +1143,18 @@ export class Pipeline {
           throw new StoreError("the session kept changing while this envelope was written");
         }
       }
+    }
+  }
+
+  /** The parent a log names, a log its format cannot read refused as `normalize` refuses it. */
+  private parentOf(format: string, text: string): string | undefined {
+    try {
+      return this.formats.parentOf(format, text);
+    } catch (err) {
+      if (err instanceof NormalizeError) {
+        throw new SessionRejected(`normalize_${err.code}`, err.message);
+      }
+      throw err;
     }
   }
 
