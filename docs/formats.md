@@ -183,7 +183,9 @@ the model and token usage per LLM call, record ids, tool call ids and timings, w
 records an agent or a plugin added (`synthetic`, `omitted`), where the agent compacted its
 context (`compaction`), and where the data came from. The model and token usage come from what each source records: a Claude Code
 transcript's `message.model` and `message.usage` per request, a Codex rollout's `turn_context`
-model and `token_count` per model response, an OTLP or Datadog span's usage attributes. A
+model and `token_count` per model response, a pi session's `model` and `usage` on each
+assistant message (its `input` leaves the cached tokens out for every provider, as Anthropic's
+does), an OTLP or Datadog span's usage attributes. A
 Codex chunk cut between a response and its `token_count` leaves that response's records
 without a call. The layout it is stored in (immutable content-addressed traces, one pointer per
 session, an append-only change feed) is [`spec/layout.md`](../spec/layout.md).
