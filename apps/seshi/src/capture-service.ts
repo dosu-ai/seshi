@@ -26,12 +26,18 @@ export interface ServiceReport {
   notes?: string[];
 }
 
+/** seshi's folders, and every variable an agent's sweep reads to find its sessions. */
 export const CARRIED_ENV = [
   "XDG_STATE_HOME",
   "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "COPILOT_HOME",
+  "PI_CODING_AGENT_DIR",
+  "PI_CODING_AGENT_SESSION_DIR",
+  "DEVIN_SESSIONS_DIR",
+  "OPENCODE_DB",
 ] as const;
 const XDG_ONLY = new Set(["XDG_STATE_HOME", "XDG_CONFIG_HOME"]);
 
