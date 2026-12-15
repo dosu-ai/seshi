@@ -20,7 +20,7 @@ Seshi is the easiest way for teams to create a secure shared session store for b
 ## Why Seshi?
 
 - **One format for every coding agent.** Capture sessions from Claude Code, Codex, Grok Build,
-  OpenCode, pi, Gemini CLI, and Datadog Trajectory ([supported agents](#supported-agents)). Normalize everything into a common format and
+  OpenCode, pi, Oh My Pi, Gemini CLI, and Datadog Trajectory ([supported agents](#supported-agents)). Normalize everything into a common format and
   export as OpenTelemetry spans or ATIF. Extend support with
   [your own integrations](integrations).
 - **Local and cloud agents.** Collect sessions from developer machines, cloud sandboxes, and eval
@@ -178,7 +178,8 @@ Everything else is in [docs/](docs/README.md).
 | Grok Build CLI (formerly Cursor CLI) | ✓ | Status line | `/session-capture` | ✓ |
 | OpenCode (1.x and 2.x) | ✓ | Beside the prompt; a notice when the session starts | `/session-capture` | ✓ |
 | pi | ✓ | Footer | `/session-capture` | ✓ |
-| Oh My Pi, OpenClaw | — | — | — | ✓ |
+| Oh My Pi (preview) | ✓ | Footer | `/session-capture` | ✓ |
+| OpenClaw | — | — | — | ✓ |
 | Gemini CLI (its JSONL log since v0.39, and the JSON before) | — | — | — | ✓ |
 | Devin Cloud | — | — | — | — |
 

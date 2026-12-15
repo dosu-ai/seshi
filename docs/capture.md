@@ -43,6 +43,7 @@ creates its settings file.
 | Devin CLI (preview) | hooks in `~/.config/devin/config.json` and the `/session-capture` skill in `~/.config/devin/skills/` (`XDG_CONFIG_HOME` moves them; `%APPDATA%\devin` on Windows). Devin's hooks name only the session: seshi reads it from Devin's database, `~/.local/share/devin/cli/sessions.db` (`DEVIN_SESSIONS_DIR` moves it to `<dir>/cli/`; the background sweep follows it only when the uploader's environment has it, and a relative one only with `DEVIN_PROJECT_DIR` there too, though hooks still capture those sessions), as ATIF with each subagent's conversation, and files it under its name and the install's id (`dawn-lilac.3fa2c1d0`), since Devin's names repeat across installs | SessionStart (records the run's `DEVIN_TRACEPARENT`), UserPromptSubmit (`/session-capture`), Stop, PreCompact, SessionEnd; plus the sweep of the database, which finds a turn no hook named. Devin shows no hook output, so there is no notice of capture: `/session-capture status` asks |
 | Grok Build, formerly Cursor (editor and CLI) | hooks in `~/.cursor/hooks.json`, the Grok Build CLI's status line in `~/.cursor/cli-config.json`, and the `/session-capture` skill in `~/.cursor/skills/session-capture/`; it suggests the status bar extension ([below](#the-grok-build-status-bar)) | stop, sessionEnd; postToolUse, postToolUseFailure and beforeReadFile for tool results ([below](#tool-results-in-grok-build)); beforeSubmitPrompt for `/session-capture` and the last chat prompted |
 | pi | the extension `~/.pi/agent/extensions/seshi.ts` (`PI_CODING_AGENT_DIR` moves it) | agent_end (Stop), session_shutdown (SessionEnd, not on `/reload`); `/session-capture` (off, on, status, share, unshare), a command of its own; plus the sweep of `~/.pi/agent/sessions`, or of the folder `PI_CODING_AGENT_SESSION_DIR` or `sessionDir` in pi's settings names |
+| Oh My Pi (preview) | the extension `~/.omp/agent/extensions/seshi.ts` (`PI_CONFIG_DIR` renames `.omp`) | as pi |
 | OpenCode (1.x and 2.x) | the plugin `~/.config/opencode/plugins/seshi.js`, the TUI plugin `~/.config/opencode/seshi/tui.js` with its entry in `tui.json`'s `plugin` list (1.x) and the folder's in `cli.json`'s `plugins` list (2.x), and the `/session-capture` command `~/.config/opencode/command/session-capture.md` (`XDG_CONFIG_HOME` moves them) | 1.x: session.idle (Stop), with the whole session. 2.x: the `experimental.idle` hook, or the end of a run that failed or was interrupted (Stop), naming the session. session.created (SessionStart) for the notice; `/session-capture` (off, on, status, share, unshare) |
 
 Devin, Grok Build (its editor and its `grok` terminal app) and Copilot can run Claude Code's hooks too, for sessions of their
@@ -57,7 +58,10 @@ that is not seshi's is left alone, and that agent is not captured. Restart pi (o
 OpenCode after `install`. Started with `--no-extensions` (pi) or `--pure` (OpenCode), or with
 `--no-session` (pi), they capture nothing. pi's session files are append-only JSONL with the
 folder in their first line, so they upload in chunks and the sweep and `seshi upload --since`
-find sessions no hook saw. OpenCode keeps its sessions in a database, not in files, and seshi
+find sessions no hook saw. Oh My Pi, a fork of pi, loads the same extension from its own folder
+and is captured as `omp`, with its subagents' files in their parent's folder; with
+`PI_CODING_AGENT_DIR` set it reads pi's folder instead, and pi's capture files its sessions as
+`pi`. OpenCode keeps its sessions in a database, not in files, and seshi
 keeps each one in the shape OpenCode 1.x's `opencode export` prints (`{info, messages}`), whichever
 OpenCode wrote it. The same two plugin files serve both of OpenCode's release lines (one default
 export each: 1.x reads its `server` or `tui`, 2.x its `setup`). On 1.x, after each turn the plugin
@@ -742,7 +746,7 @@ In every agent, the skill and `seshi capture status` say the same and more (whic
 decided, the queue, the last errors).
 
 pi has no status line of its own to run, so seshi's extension puts `seshi statusline --agent pi`
-in pi's footer, refreshed when a session starts and after each agent run, and registers
+in pi's footer (`--agent omp` in Oh My Pi's), refreshed when a session starts and after each agent run, and registers
 `/session-capture off|on|status|share|unshare` as a pi command: seshi does it, the answer shows as a notification, and
 the model never sees it (any other argument changes nothing, and says so). OpenCode shows the
 start notice above in a toast when a new session starts, and seshi's TUI plugin puts
@@ -1148,6 +1152,7 @@ the server stored them.
   it; name one with `OPENCODE_DB` for the sweep). OpenCode 2.x's own `opencode session export`
   is not an upload format: seshi tells it from 1.x's and leaves it out.
 - An OpenCode 2.x fork carries a copy of its source session's messages, uploaded with both.
-- pi's forks Oh My Pi and OpenClaw: their session files upload by hand (Oh My Pi's are in
-  `~/.omp/agent/sessions`). Oh My Pi loads extensions from `~/.omp/agent/extensions`, not pi's
-  folder; OpenClaw is not checked.
+- OpenClaw, built on pi: its session files upload by hand; whether it loads pi's extensions is
+  not checked.
+- Oh My Pi's named profiles (`omp --profile`), and the XDG folders `omp config init-xdg` moves its
+  sessions to.

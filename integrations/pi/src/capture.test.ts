@@ -14,15 +14,28 @@ import { type CaptureHost, hookHandler } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   extensionPath,
+  identifyOmpSession,
   identifyPiSession,
+  locateOmpSession,
   locatePiSession,
+  OMP_CAPTURE,
+  ompExtensionPath,
+  ompInstaller,
+  ompSessionsDir,
   PI_CAPTURE,
   piInstaller,
   piSessionsDir,
   sessionIdOfFile,
   UNKNOWN_COMMAND,
 } from "./capture";
-import { EXTENSION_MARKER, piExtension } from "./extension";
+import {
+  EXTENSION_MARKER,
+  type ExtensionHost,
+  OMP_EXTENSION_MARKER,
+  OMP_HOST,
+  PI_HOST,
+  piExtension,
+} from "./extension";
 
 // These waits cover a real child process, which can take over a second to start on a Windows runner.
 const SPAWNED = { timeout: 10_000 };
@@ -272,6 +285,69 @@ describe("seshi capture install pi", () => {
   });
 });
 
+describe("Oh My Pi", () => {
+  const context = () => ({ ...host, command: ["/opt/seshi/bin/seshi"] });
+  const title = JSON.stringify({ type: "title", v: 1, title: "", pad: " " });
+  const header = JSON.stringify({ type: "session", version: 3, id: FORK, cwd: "/repo/app" });
+
+  it("gets seshi's extension in its own folder, as agent omp", async () => {
+    mkdirSync(join(home, ".omp", "agent"), { recursive: true });
+    expect(ompInstaller.detect(host)).toBe(true);
+    expect(piInstaller.detect(host)).toBe(false);
+    const path = ompExtensionPath(host);
+    expect(path).toBe(join(home, ".omp", "agent", "extensions", "seshi.ts"));
+    expect(await ompInstaller.install(context())).toEqual({
+      changed: [path],
+      notes: [expect.stringContaining("restart Oh My Pi")],
+    });
+    const text = readFileSync(path, "utf8");
+    expect(text.startsWith(`// ${OMP_EXTENSION_MARKER} v4`)).toBe(true);
+    expect(text).toContain('const AGENT = "omp";');
+    expect(text).toContain("const SHUTDOWN_TIMEOUT_MS = 1500;");
+    expect(existsSync(extensionPath(host))).toBe(false);
+    expect(await ompInstaller.status(context())).toMatchObject({ installed: true, notes: [] });
+    expect(await ompInstaller.uninstall(context())).toEqual({ changed: [path], notes: [] });
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("keeps its sessions where PI_CONFIG_DIR names its folder", () => {
+    expect(ompSessionsDir(host)).toBe(join(home, ".omp", "agent", "sessions"));
+    const renamed = { ...host, env: { PI_CONFIG_DIR: ".work-omp" } };
+    expect(ompSessionsDir(renamed)).toBe(join(home, ".work-omp", "agent", "sessions"));
+  });
+
+  it("knows its session files by the title line, or older ones by their folder", () => {
+    const titled = `${title}\n${header}\n`;
+    expect(identifyOmpSession(`/x/a_${FORK}.jsonl`, titled)).toMatchObject({ session_id: FORK });
+    const older = join(home, ".omp", "agent", "sessions", "-repo-app", `a_${FORK}.jsonl`);
+    expect(identifyOmpSession(older, `${header}\n`)).toMatchObject({ cwd: "/repo/app" });
+    expect(identifyOmpSession(`/x/a_${FORK}.jsonl`, `${header}\n`)).toBeNull();
+  });
+
+  it("is swept in a folder per project, with subagents in their parent's folder", () => {
+    const [path] = OMP_CAPTURE.sweep;
+    const session = `2026-12-15T20-43-50-950Z_${FORK}`;
+    expect(path?.match(`-repo-app/${session}.jsonl`)).toBe(true);
+    expect(path?.match(`-repo-app/${session}/explore-1.jsonl`)).toBe(true);
+    expect(path?.match(`-repo-app/${session}/explore-1/read-2.jsonl`)).toBe(true);
+    expect(path?.match(`-repo-app/${session}/a/b/c.jsonl`)).toBe(false);
+    expect(path?.match(`${session}.jsonl`)).toBe(false);
+    expect(path?.match("-repo-app/notes.jsonl")).toBe(false);
+    expect(OMP_CAPTURE).toMatchObject({ name: "omp", format: "omp", chunkable: true });
+  });
+
+  it("finds a session by id in its own folder, and takes its hooks' payloads", () => {
+    const folder = join(home, ".omp", "agent", "sessions", "-repo-app");
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, `2026-12-15T20-43-50-950Z_${FORK}.jsonl`);
+    writeFileSync(file, `${title}\n${header}\n`);
+    expect(locateOmpSession(FORK, host)).toBe(file);
+    expect(locatePiSession(FORK, host)).toBeUndefined();
+    const stop = hookHandler(OMP_CAPTURE, "Stop")?.parse(payload("Stop"), host);
+    expect(stop?.captures[0]).toMatchObject({ session_id: FORK, parent_session_id: PARENT });
+  });
+});
+
 /** The extension as pi loads it, run against a stand-in for pi's API and a stand-in seshi that
  * records each call. */
 describe("the pi extension", () => {
@@ -294,13 +370,13 @@ process.stdin.on("end", () => {
     color: string | null;
   }
 
-  async function load() {
+  async function load(app: ExtensionHost = PI_HOST) {
     const fake = join(home, "fake-seshi.cjs");
     writeFileSync(fake, FAKE_SESHI);
     const log = join(home, "calls.jsonl");
     const file = join(home, "extension", "seshi.ts");
     mkdirSync(join(home, "extension"), { recursive: true });
-    writeFileSync(file, piExtension([process.execPath, fake]));
+    writeFileSync(file, piExtension([process.execPath, fake], app));
     const module = (await import(pathToFileURL(file).href)) as {
       default: (pi: unknown) => void;
     };
@@ -370,6 +446,13 @@ process.stdin.on("end", () => {
     });
     // A Claude Code shell's SESHI_SESSION_ID names that session, not pi's.
     expect(pi.calls().every((c) => c.inherited === null)).toBe(true);
+  });
+
+  it("hands Oh My Pi's session end to seshi hook omp", async () => {
+    const omp = await load(OMP_HOST);
+    process.env.FAKE_SESHI_LOG = omp.log;
+    await omp.handlers.get("session_shutdown")?.({}, omp.ctx(forkFile));
+    expect(omp.calls().map((c) => c.args)).toEqual([["hook", "omp", "SessionEnd"]]);
   });
 
   it("does not end the session on /reload, which restarts only the extensions", async () => {

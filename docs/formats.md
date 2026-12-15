@@ -23,6 +23,7 @@ adapter where there is none.
 | `cursor-cloud-api` | A Cursor Cloud agent's runs as the Cloud Agents API streams them, one JSONL line per run; what the [Cursor Cloud poller](cursor-cloud.md) writes | Yes, at run boundaries |
 | `opencode` | An OpenCode session export, `format: "json"` | No: whole documents |
 | `pi` | pi's session log (also its forks, OMP and OpenClaw) | Yes |
+| `omp` | Oh My Pi's session log (`~/.omp/agent/sessions/…`): pi's, with a title line first; read as `pi` is, never detected | Yes |
 | `gemini-cli` | Gemini CLI's session log (JSONL, since v0.39), or the JSON document it wrote before | No: whole logs |
 | `datadog-trajectory` | A [Datadog Trajectory](#datadog-trajectorys-format) session file | Yes |
 | `atif` | An [ATIF](#atif-documents) document, `format: "json"` | No: whole documents |
@@ -135,7 +136,8 @@ fails when no format reads the file. `seshi upload` and an S3 source with `forma
 detect the same way. Detection reads the start of the file (a last line cut short is ignored;
 an ATIF, OpenCode or Gemini CLI file is read from its opening keys) and refuses a sample
 that more than one format would read. It tells apart every format above, except that pi's
-session format is shared by its forks (OMP, OpenClaw), which it reports as `pi`.
+session format is shared by its forks (OMP, OpenClaw), which it reports as `pi`: `omp` comes from
+Oh My Pi's capture and `seshi upload` of its files.
 
 ## Content an agent or a plugin adds
 
@@ -151,7 +153,7 @@ reaches redaction or the store, and stores a user record in its place with empty
 | `format` | Labelled `synthetic` | Where the flag goes | Ignored on |
 |---|---|---|---|
 | `opencode` | A user message's text part with `synthetic: true` (a file read for an `@` mention, a plugin's context) | The part's `metadata` | An assistant message's parts: its text, reasoning, tool calls and their results |
-| `pi` | A `custom_message` entry: what an extension added to the context (`pi.sendMessage`, a `before_agent_start` message), stored as the user message the model saw | The entry's `details` | `message` entries: the user's prompts, the assistant's messages and tool results (a tool result's own `details` included) |
+| `pi`, `omp` | A `custom_message` entry: what an extension added to the context (`pi.sendMessage`, a `before_agent_start` message), stored as the user message the model saw | The entry's `details` | `message` entries: the user's prompts, the assistant's messages and tool results (a tool result's own `details` included) |
 
 Labels are matched to records by the item's id (an OpenCode part's `id`, a pi entry's `id`), so
 an item without one cannot be labelled: a flagged OpenCode part without an id is dropped

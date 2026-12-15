@@ -1,4 +1,6 @@
-/** The pi extension `seshi capture install pi` writes to `~/.pi/agent/extensions/seshi.ts`.
+/** The pi extension `seshi capture install pi` writes to `~/.pi/agent/extensions/seshi.ts`, and
+ * `seshi capture install omp` to `~/.omp/agent/extensions/seshi.ts`: Oh My Pi, a fork of pi, keeps
+ * pi's extension API.
  *
  * pi runs no shell hooks: it loads extensions, TypeScript modules it imports (through jiti) at
  * start-up, in every mode (interactive, print, JSON, RPC). This one hands pi's lifecycle events
@@ -9,30 +11,56 @@
 import { bridgeRuntime, CAPTURE_COMMAND } from "@seshi/kit";
 
 export const EXTENSION_MARKER = "seshi:pi-extension";
+export const OMP_EXTENSION_MARKER = "seshi:omp-extension";
 export const EXTENSION_VERSION = 4;
 
-export function piExtension(command: readonly string[]): string {
-  return `// ${EXTENSION_MARKER} v${EXTENSION_VERSION} -- written by "seshi capture install pi", which rewrites
-// it; "seshi capture uninstall pi" removes it, so edits do not last.
+/** The program that loads the extension. */
+export interface ExtensionHost {
+  /** The agent seshi files its sessions under, as in `seshi hook <agent>`. */
+  readonly agent: string;
+  readonly app: string;
+  readonly marker: string;
+  readonly shutdownMs: number;
+}
+
+export const PI_HOST: ExtensionHost = {
+  agent: "pi",
+  app: "pi",
+  marker: EXTENSION_MARKER,
+  shutdownMs: 3000,
+};
+
+/** Oh My Pi gives `session_shutdown` handlers 2 seconds. */
+export const OMP_HOST: ExtensionHost = {
+  agent: "omp",
+  app: "Oh My Pi",
+  marker: OMP_EXTENSION_MARKER,
+  shutdownMs: 1500,
+};
+
+export function piExtension(command: readonly string[], host: ExtensionHost = PI_HOST): string {
+  const { agent, app } = host;
+  return `// ${host.marker} v${EXTENSION_VERSION} -- written by "seshi capture install ${agent}", which rewrites
+// it; "seshi capture uninstall ${agent}" removes it, so edits do not last.
 //
-// Session Capture for pi: when an agent run ends and when the session ends, pi's session file is
+// Session Capture for ${app}: when an agent run ends and when the session ends, ${app}'s session file is
 // handed to seshi, which uploads it to your team's session store, or leaves it out as your
 // capture rules say. The footer shows whether this session is captured;
 // /session-capture off|on|status turns it off or on for this session, and /session-capture
-// share|unshare lets your team read it (or not). pi started with --no-extensions or --no-session
+// share|unshare lets your team read it (or not). ${app} started with --no-extensions or --no-session
 // captures nothing.
 
 import { spawn } from "node:child_process";
 
 const SESHI = ${JSON.stringify(command)};
-const AGENT = "pi";
+const AGENT = ${JSON.stringify(agent)};
 const STATUS_KEY = "seshi";
-// How long quitting pi waits for seshi to take the session that ended.
-const SHUTDOWN_TIMEOUT_MS = 3000;
+// How long quitting ${app} waits for seshi to take the session that ended.
+const SHUTDOWN_TIMEOUT_MS = ${host.shutdownMs};
 
 ${bridgeRuntime()}
 
-// The session pi is in; undefined when it keeps no session file (--no-session).
+// The session ${app} is in; undefined when it keeps no session file (--no-session).
 function session(ctx) {
   const manager = ctx.sessionManager;
   const file = manager.getSessionFile();
@@ -74,12 +102,12 @@ async function refresh(ctx) {
 }
 
 export default function (pi) {
-  // Not awaited: the footer can fill in after pi has started.
+  // Not awaited: the footer can fill in after ${app} has started.
   pi.on("session_start", (_event, ctx) => {
     void refresh(ctx);
   });
   // Not awaited either: the next prompt need not wait for seshi. In print mode the session's
-  // end, which is awaited, hands it over again before pi exits.
+  // end, which is awaited, hands it over again before ${app} exits.
   pi.on("agent_end", (_event, ctx) => {
     void hook("Stop", ctx, {}).then(() => refresh(ctx));
   });

@@ -1783,6 +1783,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
       ["cursor", true],
       ["devin", false],
       ["droid", false],
+      ["omp", false],
       ["opencode", false],
       ["pi", false],
     ]);

@@ -39,6 +39,7 @@ Format = Literal[
     "droid",
     "opencode",
     "pi",
+    "omp",
     "gemini-cli",
     "atif",
     "datadog-trajectory",
