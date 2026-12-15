@@ -21,16 +21,42 @@ export function isGrokUpdate(row: Json): boolean {
   );
 }
 
+/** An edit's change, as removed and added lines under the file's path. */
+function diffText(item: Json): string | undefined {
+  if (typeof item.newText !== "string") return undefined;
+  const lines = (text: unknown, mark: string) =>
+    typeof text === "string" && text !== "" ? text.split("\n").map((line) => mark + line) : [];
+  const path = typeof item.path === "string" ? [item.path] : [];
+  return [...path, ...lines(item.oldText, "-"), ...lines(item.newText, "+")].join("\n");
+}
+
 /** A block's text, or the text of a list of ACP content items. */
 function textOf(content: unknown): string | undefined {
   if (isObject(content)) {
     if (content.type === "text" && typeof content.text === "string") return content.text;
     if (content.type === "content") return textOf(content.content);
+    if (content.type === "diff") return diffText(content);
     return undefined;
   }
   if (!Array.isArray(content)) return undefined;
   const parts = content.map(textOf).filter((text): text is string => text !== undefined);
   return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
+/** What a tool returned, from grok's own record of it when the update has no content to show
+ * (a `list_dir`'s listing): its text for the model, else the text the tool's output holds. */
+function outputText(output: unknown): string | undefined {
+  if (!isObject(output)) return undefined;
+  for (const key of ["output_for_prompt", "text", "content"]) {
+    const value = output[key];
+    if (typeof value === "string") return value;
+  }
+  for (const value of Object.values(output)) {
+    if (!isObject(value)) continue;
+    const inner = outputText(value);
+    if (inner !== undefined) return inner;
+  }
+  return undefined;
 }
 
 /** The time of a row: `timestamp_us`, else `timestamp` in seconds. */
@@ -117,6 +143,7 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
       if (update.status !== "completed" && update.status !== "failed") break;
       const text =
         textOf(update.content) ??
+        outputText(update.rawOutput) ??
         (update.rawOutput === undefined ? "" : JSON.stringify(update.rawOutput));
       // grok marks a command that exited non-zero completed: its output says how it ended.
       const output = isObject(update.rawOutput) ? update.rawOutput : {};

@@ -95,6 +95,70 @@ describe("grok's log", () => {
     }
   });
 
+  it("reads an edit's change and a result grok keeps only in its own record", () => {
+    // In the shapes grok 1.0.112 logs for search_replace and list_dir with a real model.
+    const update = (sessionUpdate: string, rest: Record<string, unknown>, at: number) =>
+      JSON.stringify({
+        timestamp: 1797294300 + at,
+        timestamp_us: (1797294300 + at) * 1_000_000,
+        method: "session/update",
+        params: { sessionId: SESSION, update: { sessionUpdate, ...rest } },
+      });
+    const log = [
+      update(
+        "user_message_chunk",
+        { content: { type: "text", text: "Add logout, then list the folder." } },
+        0,
+      ),
+      update(
+        "tool_call",
+        { toolCallId: "c-edit", title: "search_replace", rawInput: { file_path: "login.ts" } },
+        1,
+      ),
+      update(
+        "tool_call_update",
+        {
+          toolCallId: "c-edit",
+          status: "completed",
+          content: [
+            {
+              type: "diff",
+              path: "/Users/dev/code/app/login.ts",
+              oldText: "a\nb",
+              newText: "a\nb\nc",
+            },
+          ],
+        },
+        2,
+      ),
+      update(
+        "tool_call",
+        { toolCallId: "c-ls", title: "list_dir", rawInput: { target_directory: "." } },
+        3,
+      ),
+      update(
+        "tool_call_update",
+        {
+          toolCallId: "c-ls",
+          status: "completed",
+          rawOutput: {
+            type: "ListDir",
+            Content: { content: "- app/\n  - login.ts", absolute_root_path: "/Users/dev/code/app" },
+          },
+        },
+        4,
+      ),
+      update("agent_message_chunk", { content: { type: "text", text: "Done." } }, 5),
+    ].join("\n");
+    const results = records(`${log}\n`)
+      .filter((r) => r.role === "tool")
+      .map(text);
+    expect(results).toEqual([
+      "/Users/dev/code/app/login.ts\n-a\n-b\n+a\n+b\n+c",
+      "- app/\n  - login.ts",
+    ]);
+  });
+
   it("is detected by its lines", () => {
     const row = JSON.parse(LINES[0] ?? "{}");
     expect(GROK_FORMAT.detect?.record?.(row)).toBe(true);
