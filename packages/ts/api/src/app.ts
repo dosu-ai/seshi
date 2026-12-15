@@ -58,6 +58,7 @@ import {
   type Writer,
 } from "@seshi/model";
 import {
+  collectGarbage,
   DEFAULT_LIMITS,
   finishTombstone,
   getSession,
@@ -275,6 +276,9 @@ function isNdjson(request: Request): boolean {
 /** An NDJSON upload's fields, with the rest of the body as its `transcript`. The body is never
  * held as JSON: its bytes become the transcript's text as they arrive (decoded chunk by chunk,
  * so a raw upload's bytes are not kept beside the text), and the first line alone is parsed. */
+/** An NDJSON body longer than this is followed by a garbage collection (`collectGarbage`). */
+const NDJSON_COLLECT_FROM = 32 * 1024 * 1024;
+
 async function readNdjsonUpload(
   request: Request,
   max: number,
@@ -309,8 +313,12 @@ async function readNdjsonUpload(
     }
     parts.push(decoder.decode());
     text = parts.join("");
+    parts.length = 0;
   }
   const newline = text.indexOf("\n");
+  // The search joined the decoded parts into one string: a long body's parts are garbage the
+  // runtime would keep until its heap grew, as much again as the log.
+  if (text.length > NDJSON_COLLECT_FROM) collectGarbage();
   if (newline < 0) {
     throw new HttpError(400, "bad_json", "an NDJSON upload starts with a line of its fields");
   }

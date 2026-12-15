@@ -779,7 +779,10 @@ A long whole log of a session the server holds nothing of (over 8 MiB, a `jsonl`
 format that takes chunks, ending with a line break, not a `rebuild` or a fork) is written the
 same way on the server: its first 8 MiB of whole lines as the session's first upload, then each
 later 8 MiB as a chunk, one at a time, so the server never normalizes more than one piece at a
-time and its memory follows the piece, not the log. The answer is the last piece's (its trace is
+time and its memory follows the piece, not the log. Under Bun the server also runs a garbage
+collection before each piece (about 25 ms each), and after reading an NDJSON body over 32 MiB,
+because the runtime would otherwise keep each piece's garbage until its heap grew: a 223 MB log
+sent as NDJSON peaks at about 0.6 GB instead of 1.05 GB. The answer is the last piece's (its trace is
 the session's head; `bytes_total`, `records_total` and `prefix_sha256` are the whole log's), as
 a client sending the log in chunks would get. A resend after a failure part way carries on after
 the last piece written, and one after success is answered as the first time. When the session

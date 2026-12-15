@@ -2508,6 +2508,19 @@ describe("a long whole log of a new session, written in pieces", () => {
     expect(answer).toMatchObject({ content_hash: s1?.head });
   });
 
+  it("collects garbage before each piece, and not for a log written whole", async () => {
+    const collectGarbage = vi.fn();
+    const spy = vi.spyOn(formats, "normalize");
+    await submit(pipeline({ pieceBytes: PIECE, collectGarbage }), upload(LONG));
+    const pieces = spy.mock.calls.length;
+    spy.mockRestore();
+    expect(pieces).toBeGreaterThan(3);
+    expect(collectGarbage).toHaveBeenCalledTimes(pieces);
+    collectGarbage.mockClear();
+    await submit(pipeline({ collectGarbage }), upload(LONG, 0, { session_id: "s3" }));
+    expect(collectGarbage).not.toHaveBeenCalled();
+  });
+
   it("answers a resend as the first time, writing nothing", async () => {
     const p = pipeline({ pieceBytes: PIECE });
     const first = await submit(p, upload(LONG));

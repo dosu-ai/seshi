@@ -74,6 +74,7 @@ import {
   type WriteContext,
 } from "./ingest";
 import { DEFAULT_LIMITS, type Limits } from "./limits";
+import { collectGarbage } from "./memory";
 import { storedLinks } from "./pull-requests";
 import { redactSpanPart } from "./spans";
 import {
@@ -111,6 +112,9 @@ export interface PipelineOptions {
   /** A new session's whole jsonl log longer than this is written in pieces of at most this
    * many bytes, as an uploader sends it in chunks (`PIECE_BYTES` when omitted). */
   pieceBytes?: number;
+  /** Run before each piece of a long log, to free what the last one left behind:
+   * `collectGarbage` when omitted. */
+  collectGarbage?: () => void;
   /** Stage 1; `permissiveAuthorizer()` when omitted. */
   authorizer?: Authorizer;
   /** Stage 5; `noReview()` when omitted. */
@@ -473,6 +477,7 @@ export class Pipeline {
   private readonly filter: FilterSetting | undefined;
   private readonly limits: Readonly<Limits>;
   private readonly pieceBytes: number;
+  private readonly collectGarbage: () => void;
   private readonly authorizer: Authorizer;
   private reviewer: Reviewer;
   private readonly assembler: SpanAssembler | undefined;
@@ -494,6 +499,7 @@ export class Pipeline {
     this.filter = options.filter;
     this.limits = options.limits ?? DEFAULT_LIMITS;
     this.pieceBytes = options.pieceBytes ?? PIECE_BYTES;
+    this.collectGarbage = options.collectGarbage ?? collectGarbage;
     this.authorizer = options.authorizer ?? permissiveAuthorizer();
     this.reviewer = options.reviewer ?? noReview();
     this.assembler = options.assembler;
@@ -901,6 +907,9 @@ export class Pipeline {
     }
     let outcome: Outcome | undefined;
     for (let i = from; i <= last; i++) {
+      // The runtime would keep the last piece's garbage, and the upload's own copies before the
+      // first, until the heap grew: collected here, a write's peak follows what is in use.
+      this.collectGarbage();
       const piece = pieces[i] as Piece;
       const text = envelope.payload.text.slice(piece.start, piece.end);
       const part: LogEnvelope = {
