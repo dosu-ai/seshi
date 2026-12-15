@@ -224,6 +224,7 @@ export function resolveSession(
       ...(env.SESHI_SESSION_ID && env.SESHI_AGENT ? [env.SESHI_AGENT] : []),
       ...(env.CODEX_THREAD_ID ? ["codex"] : []),
       ...(env.COPILOT_AGENT_SESSION_ID ? ["copilot-cli"] : []),
+      ...(env.GROK_SESSION_ID ? ["grok"] : []),
       ...(devin ? ["devin"] : []),
     ];
     const agents = [...new Set(seen)];
@@ -242,6 +243,12 @@ export function resolveSession(
   if (args.session === true && !id && copilot && (!agent || agent === "copilot-cli")) {
     id = copilot;
     agent = "copilot-cli";
+  }
+  // grok gives the commands it runs its session's id.
+  const grok = env.GROK_SESSION_ID;
+  if (args.session === true && !id && grok && (!agent || agent === "grok")) {
+    id = grok;
+    agent = "grok";
   }
   if (args.session === true && !id && devin && (!agent || agent === "devin")) {
     id = devin;

@@ -29,6 +29,7 @@ export const LAPTOP_TESTS = [
   "integrations/cursor/src/**/capture.test.ts",
   "integrations/devin/src/**/capture.test.ts",
   "integrations/droid/src/**/capture.test.ts",
+  "integrations/grok/src/**/capture.test.ts",
   "integrations/cursor/src/**/results.test.ts",
   "integrations/cursor/extension/src/**/*.test.ts",
   "integrations/opencode/src/**/capture.test.ts",

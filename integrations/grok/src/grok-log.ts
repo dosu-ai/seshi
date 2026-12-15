@@ -1,0 +1,142 @@
+/** grok's session log (`updates.jsonl`, one ACP session update a line) rewritten as Claude Code's,
+ * whose Letta parser reads each line's time, author and content blocks. grok writes a streamed
+ * reply as one line, so each line stands alone and a chunk normalizes as the whole log does. */
+
+import type { Injected, RecordLabels } from "@seshi/formats";
+
+type Json = Record<string, unknown>;
+
+const isObject = (value: unknown): value is Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const SYNTHETIC: RecordLabels = { synthetic: true };
+
+/** Whether a row is one of grok's session updates. */
+export function isGrokUpdate(row: Json): boolean {
+  return (
+    (row.method === "session/update" || row.method === "_x.ai/session/update") &&
+    isObject(row.params) &&
+    isObject(row.params.update) &&
+    typeof row.params.update.sessionUpdate === "string"
+  );
+}
+
+/** A block's text, or the text of a list of ACP content items. */
+function textOf(content: unknown): string | undefined {
+  if (isObject(content)) {
+    if (content.type === "text" && typeof content.text === "string") return content.text;
+    if (content.type === "content") return textOf(content.content);
+    return undefined;
+  }
+  if (!Array.isArray(content)) return undefined;
+  const parts = content.map(textOf).filter((text): text is string => text !== undefined);
+  return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
+/** The time of a row: `timestamp_us`, else `timestamp` in seconds. */
+function timeOf(row: Json): string | undefined {
+  const micros = row.timestamp_us;
+  const seconds = row.timestamp;
+  const ms =
+    typeof micros === "number"
+      ? micros / 1000
+      : typeof seconds === "number"
+        ? seconds * 1000
+        : undefined;
+  return ms === undefined ? undefined : new Date(ms).toISOString();
+}
+
+export function grokAsClaude(transcript: string): Injected {
+  const labels = new Map<string, RecordLabels>();
+  const lines = transcript.split("\n").map((line) => claudeLine(line, labels));
+  return { transcript: lines.join("\n"), labels };
+}
+
+/** One line as Claude Code's, padded to the line's own length; blank when it holds no part of the
+ * conversation (a hook's run, a tool still running, a turn's end). */
+function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
+  if (!line.includes('"sessionUpdate"')) return line;
+  let row: unknown;
+  try {
+    row = JSON.parse(line.trimStart());
+  } catch {
+    return line;
+  }
+  if (!isObject(row) || !isGrokUpdate(row)) return line;
+  const params = row.params as Json;
+  const update = params.update as Json;
+  const size = Buffer.byteLength(line, "utf8");
+  const fit = (value: Json) => {
+    const text = JSON.stringify(value);
+    const used = Buffer.byteLength(text, "utf8");
+    return used <= size ? text + " ".repeat(size - used) : text;
+  };
+  const meta = isObject(params._meta) ? params._meta : {};
+  const uuid = typeof meta.eventId === "string" ? meta.eventId : undefined;
+  const timestamp = timeOf(row);
+  const message = (role: "user" | "assistant", content: unknown) => ({
+    type: role,
+    ...(uuid ? { uuid } : {}),
+    ...(timestamp ? { timestamp } : {}),
+    ...(typeof params.sessionId === "string" ? { sessionId: params.sessionId } : {}),
+    message: { role, content },
+  });
+  switch (update.sessionUpdate) {
+    case "user_message_chunk": {
+      const text = textOf(update.content);
+      if (text === undefined) break;
+      // grok's own notes to the model (a subagent finished, a task's output) come as the user's.
+      if (uuid && text.startsWith("<system-reminder>")) labels.set(uuid, SYNTHETIC);
+      return fit(message("user", text));
+    }
+    case "agent_message_chunk": {
+      const text = textOf(update.content);
+      if (text === undefined) break;
+      return fit(message("assistant", [{ type: "text", text }]));
+    }
+    case "agent_thought_chunk": {
+      const text = textOf(update.content);
+      if (text === undefined) break;
+      return fit(message("assistant", [{ type: "thinking", thinking: text }]));
+    }
+    case "tool_call": {
+      if (typeof update.toolCallId !== "string") break;
+      const tool = isObject(update._meta) ? update._meta["x.ai/tool"] : undefined;
+      const name =
+        isObject(tool) && typeof tool.name === "string"
+          ? tool.name
+          : typeof update.title === "string"
+            ? update.title
+            : "tool";
+      const input = isObject(update.rawInput) ? update.rawInput : {};
+      return fit(message("assistant", [{ type: "tool_use", id: update.toolCallId, name, input }]));
+    }
+    case "tool_call_update": {
+      // A call's progress repeats its input; only its end holds the result.
+      if (typeof update.toolCallId !== "string") break;
+      if (update.status !== "completed" && update.status !== "failed") break;
+      const text =
+        textOf(update.content) ??
+        (update.rawOutput === undefined ? "" : JSON.stringify(update.rawOutput));
+      // grok marks a command that exited non-zero completed: its output says how it ended.
+      const output = isObject(update.rawOutput) ? update.rawOutput : {};
+      const failed =
+        update.status === "failed" ||
+        (typeof output.exit_code === "number" && output.exit_code !== 0) ||
+        output.timed_out === true;
+      return fit(
+        message("user", [
+          {
+            type: "tool_result",
+            tool_use_id: update.toolCallId,
+            content: text,
+            ...(failed ? { is_error: true } : {}),
+          },
+        ]),
+      );
+    }
+    default:
+      break;
+  }
+  return " ".repeat(size);
+}

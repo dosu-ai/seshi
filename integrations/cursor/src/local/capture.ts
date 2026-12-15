@@ -110,7 +110,26 @@ function resultHook(event: (typeof RESULT_EVENTS)[number]): HookHandler {
   };
 }
 
-export const CURSOR_HOOKS: readonly HookHandler[] = [
+/** Why a call is xAI's grok's, which runs `~/.cursor/hooks.json` when its `cursor_hook_entries`
+ * is on. grok sends Cursor's fields, its own session id as `conversation_id`, with its log under
+ * `.grok/sessions/` (none before a prompt) and its session in `GROK_SESSION_ID`. grok's own hooks
+ * capture it. */
+function fromGrok(
+  payload: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
+  const object = payload as Record<string, unknown>;
+  const path = stringField(object, "transcript_path");
+  if (path && /[\\/]\.grok[\\/]sessions[\\/]/.test(path)) return `its log ${path}`;
+  const id = stringField(object, "conversation_id") ?? stringField(object, "session_id");
+  if (env.GROK_HOOK_EVENT && id && id === env.GROK_SESSION_ID) {
+    return "GROK_SESSION_ID names this session";
+  }
+  return undefined;
+}
+
+const HOOKS: readonly HookHandler[] = [
   { event: "stop", parse: (payload, host) => ({ captures: [capture(payload, false, host)] }) },
   { event: "sessionEnd", parse: (payload, host) => ({ captures: [capture(payload, true, host)] }) },
   {
@@ -133,6 +152,19 @@ export const CURSOR_HOOKS: readonly HookHandler[] = [
   },
   ...RESULT_EVENTS.map(resultHook),
 ];
+
+export const CURSOR_HOOKS: readonly HookHandler[] = HOOKS.map((handler) => ({
+  ...handler,
+  parse(payload, host) {
+    const grok = fromGrok(payload, host.env);
+    if (grok)
+      return {
+        captures: [],
+        ignored: `${AGENT} ${handler.event}: ignored a call from grok (${grok})`,
+      };
+    return handler.parse(payload, host);
+  },
+}));
 
 /** Which conversation an agent transcript is: its file name. The first records must look like
  * Cursor's (`{role, message}`). */

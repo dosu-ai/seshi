@@ -1,0 +1,165 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type CaptureHost, hookHandler, type InstallContext } from "@seshi/kit";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  GROK_CAPTURE,
+  GROK_EVENTS,
+  grokInstaller,
+  groupFolder,
+  hookFilePath,
+  identifyGrokLog,
+  locateGrokLog,
+} from "./capture";
+
+const SESSION = "01a00000-0000-7000-8000-000000000001";
+const SUBAGENT = "01a00000-0000-7000-8000-000000000002";
+const FOLDER = "/Users/dev/code/app";
+const GROUP = encodeURIComponent(FOLDER);
+
+let home: string;
+let host: CaptureHost;
+const log = (id: string) => join(home, ".grok", "sessions", GROUP, id, "updates.jsonl");
+const first = (id: string) =>
+  `${JSON.stringify({
+    timestamp: 1797294217,
+    timestamp_us: 1797294217731577,
+    method: "session/update",
+    params: {
+      sessionId: id,
+      update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "hi" } },
+    },
+  })}\n`;
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "seshi-grok-"));
+  host = { env: {}, home, platform: "darwin" };
+  for (const id of [SESSION, SUBAGENT]) {
+    mkdirSync(join(home, ".grok", "sessions", GROUP, id), { recursive: true });
+    writeFileSync(log(id), first(id));
+  }
+  // grok keeps a subagent's record in its parent's folder.
+  mkdirSync(join(home, ".grok", "sessions", GROUP, SESSION, "subagents", SUBAGENT), {
+    recursive: true,
+  });
+});
+afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+const parse = (event: string, payload: unknown) => {
+  const handler = hookHandler(GROK_CAPTURE, event);
+  if (!handler) throw new Error(`no ${event} hook`);
+  return handler.parse(payload, host);
+};
+// The fields grok 1.0.112 sends, as recorded (it gives Claude Code's beside its own).
+const base = (id: string, event: string) => ({
+  hookEventName: event,
+  hook_event_name: event,
+  sessionId: id,
+  session_id: id,
+  cwd: FOLDER,
+  workspaceRoot: FOLDER,
+});
+
+describe("grok's hooks", () => {
+  it("uploads the log at the end of each turn, an interrupted one too, and before a compaction", () => {
+    for (const event of ["Stop", "StopCancelled", "PreCompact"]) {
+      const payload = { ...base(SESSION, event), transcript_path: log(SESSION) };
+      expect(parse(event, payload)).toEqual({
+        captures: [{ session_id: SESSION, transcript_path: log(SESSION), cwd: FOLDER }],
+      });
+    }
+  });
+
+  it("finds the log when the payload names none, and ends the session at SessionEnd", () => {
+    expect(parse("SessionEnd", base(SESSION, "SessionEnd"))).toEqual({
+      captures: [{ session_id: SESSION, transcript_path: log(SESSION), cwd: FOLDER, final: true }],
+    });
+  });
+
+  it("links a subagent's session to the one whose folder records it", () => {
+    const payload = { ...base(SUBAGENT, "SubagentStop"), transcript_path: log(SUBAGENT) };
+    expect(parse("SubagentStop", payload)).toEqual({
+      captures: [
+        {
+          session_id: SUBAGENT,
+          transcript_path: log(SUBAGENT),
+          cwd: FOLDER,
+          parent_session_id: SESSION,
+        },
+      ],
+    });
+  });
+});
+
+describe("grok's logs", () => {
+  it("are found by session id under GROK_HOME too", () => {
+    expect(locateGrokLog(SESSION, host)).toBe(log(SESSION));
+    expect(locateGrokLog("../x", host)).toBeUndefined();
+    const moved = join(home, "grok-home");
+    mkdirSync(join(moved, "sessions", GROUP, SESSION), { recursive: true });
+    writeFileSync(join(moved, "sessions", GROUP, SESSION, "updates.jsonl"), first(SESSION));
+    expect(locateGrokLog(SESSION, { ...host, env: { GROK_HOME: moved } })).toBe(
+      join(moved, "sessions", GROUP, SESSION, "updates.jsonl"),
+    );
+  });
+
+  it("are identified by their folder, with where they ran and a subagent's parent", () => {
+    expect(identifyGrokLog(log(SESSION), first(SESSION))).toEqual({
+      session_id: SESSION,
+      cwd: FOLDER,
+      started_at: new Date(1797294217731.577).toISOString(),
+    });
+    expect(identifyGrokLog(log(SUBAGENT), first(SUBAGENT))).toMatchObject({
+      session_id: SUBAGENT,
+      parent_session_id: SESSION,
+    });
+    // A log whose first update names another session is not this one.
+    expect(identifyGrokLog(log(SESSION), first(SUBAGENT))).toBeNull();
+    expect(identifyGrokLog(join(home, "other.jsonl"), first(SESSION))).toBeNull();
+  });
+
+  it("read a long folder from the group's .cwd file", () => {
+    const group = join(home, "slug-hash");
+    mkdirSync(group);
+    writeFileSync(join(group, ".cwd"), "/a/very/long/folder\n");
+    expect(groupFolder(group)).toBe("/a/very/long/folder");
+  });
+});
+
+describe("grok's installer", () => {
+  let context: InstallContext;
+  beforeEach(() => {
+    context = { ...host, command: ["/opt/seshi/bin/seshi"] };
+  });
+  const skill = () => join(home, ".grok", "skills", "session-capture", "SKILL.md");
+
+  it("writes its hooks as a file of its own and the skill, keeps others' hooks, and removes them", async () => {
+    const hooks = hookFilePath(context);
+    mkdirSync(join(home, ".grok", "hooks"), { recursive: true });
+    const theirs = { hooks: [{ type: "command", command: "say done" }] };
+    writeFileSync(hooks, JSON.stringify({ hooks: { Stop: [theirs] } }));
+
+    expect((await grokInstaller.install(context)).changed).toEqual([hooks, skill()]);
+    const written = JSON.parse(readFileSync(hooks, "utf8"));
+    expect(Object.keys(written.hooks).sort()).toEqual([...GROK_EVENTS].sort());
+    expect(written.hooks.Stop).toEqual([
+      theirs,
+      { hooks: [{ type: "command", command: "/opt/seshi/bin/seshi hook grok Stop", timeout: 30 }] },
+    ]);
+    expect(readFileSync(skill(), "utf8")).toContain("`grok` in the grok CLI");
+    expect(await grokInstaller.status(context)).toMatchObject({ installed: true, notes: [] });
+    expect((await grokInstaller.install(context)).changed).toEqual([]);
+
+    expect((await grokInstaller.uninstall(context)).changed).toEqual([hooks, skill()]);
+    expect(JSON.parse(readFileSync(hooks, "utf8"))).toEqual({ hooks: { Stop: [theirs] } });
+    expect(existsSync(skill())).toBe(false);
+    expect(await grokInstaller.status(context)).toMatchObject({ installed: false });
+  });
+
+  it("removes its hook file when nothing else is in it", async () => {
+    await grokInstaller.install(context);
+    await grokInstaller.uninstall(context);
+    expect(existsSync(hookFilePath(context))).toBe(false);
+  });
+});
