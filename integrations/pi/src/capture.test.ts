@@ -142,6 +142,28 @@ describe("pi's session files", () => {
     expect(sessionIdOfFile(parentFile)).toBe(PARENT);
   });
 
+  it("are known past the title line Oh My Pi writes first, with a parent named by id", () => {
+    const title = JSON.stringify({ type: "title", title: "Fix the login", titleSource: "auto" });
+    const header = JSON.stringify({
+      type: "session",
+      version: 3,
+      id: FORK,
+      timestamp: "2026-11-17T09:05:00.000Z",
+      cwd: "/repo/app",
+      parentSession: PARENT,
+    });
+    const head = `${title.padEnd(255)}\n${header}\n${'{"type":"message"}'}\n`;
+    expect(identifyPiSession(`x_${FORK}.jsonl`, head)).toEqual({
+      session_id: FORK,
+      cwd: "/repo/app",
+      started_at: "2026-11-17T09:05:00.000Z",
+      parent_session_id: PARENT,
+    });
+    // Only a first line can be the title: a title line further down is no header.
+    expect(identifyPiSession("x.jsonl", `{"type":"message"}\n${title}\n${header}\n`)).toBeNull();
+    expect(identifyPiSession("x.jsonl", `${title}\n{"type":"message"}\n`)).toBeNull();
+  });
+
   it("are found by id, where PI_CODING_AGENT_DIR or PI_CODING_AGENT_SESSION_DIR puts them", () => {
     const agentDir = join(home, "agent");
     cpSync(join(TESTDATA, "sessions"), join(agentDir, "sessions"), { recursive: true });

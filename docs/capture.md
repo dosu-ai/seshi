@@ -1148,5 +1148,6 @@ the server stored them.
   it; name one with `OPENCODE_DB` for the sweep). OpenCode 2.x's own `opencode session export`
   is not an upload format: seshi tells it from 1.x's and leaves it out.
 - An OpenCode 2.x fork carries a copy of its source session's messages, uploaded with both.
-- pi's forks Oh My Pi and OpenClaw: their session files upload by hand; whether they load pi's
-  extensions from the same folder is not checked.
+- pi's forks Oh My Pi and OpenClaw: their session files upload by hand (Oh My Pi's are in
+  `~/.omp/agent/sessions`). Oh My Pi loads extensions from `~/.omp/agent/extensions`, not pi's
+  folder; OpenClaw is not checked.
