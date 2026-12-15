@@ -191,6 +191,14 @@ describe("service entries", () => {
     expect(launchdPlist(["/opt/seshi"], "/l")).not.toContain("EnvironmentVariables");
   });
 
+  it("carries Oh My Pi's renamed folder, PI_CONFIG_DIR, to the service's sweep", async () => {
+    const env = { PI_CONFIG_DIR: ".work-omp" };
+    const unit = readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    expect(unit).toContain('Environment="PI_CONFIG_DIR=.work-omp"\n');
+    const windows = await installService({ ...context("win32"), env });
+    expect(windows.notes).toEqual([expect.stringMatching(/^PI_CONFIG_DIR is set here/)]);
+  });
+
   it("installs and removes a launchd agent", async () => {
     const report = await installService(context("darwin"));
     expect(report).toMatchObject({ changed: true, problems: [] });
