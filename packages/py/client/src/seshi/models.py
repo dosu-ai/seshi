@@ -144,6 +144,9 @@ class AuthConfig(Response):
     session_token_seconds: int
     delete_fresh_seconds: int
     """How recent a session token must be to delete (X5.3)."""
+    uploads: list[str] | None = None
+    """The bodies `POST /v1/sessions` takes: `json`, and `ndjson` on servers since it; None
+    from servers before."""
 
 
 class Machine(Request):

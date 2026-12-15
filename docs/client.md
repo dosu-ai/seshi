@@ -98,6 +98,7 @@ there is a token: which ways in the server takes, and an IdP ID token for a sesh
 | `user` | With the org key: the username to write as, sent as `X-Seshi-User` |
 | `timeoutMs` | Per request; default 120 s, the server's own idle timeout; 0 disables |
 | `gzipFrom` | Bodies larger than this many bytes are sent gzipped; default 8 KiB |
+| `ndjsonFrom` | A `jsonl` upload of at least this many bytes goes as NDJSON (its fields on a first line, then the transcript as it is) to a server whose `GET /v1/auth/config` lists it, asked once per server in a process; default 1 MiB, `Infinity` for always JSON |
 | `userAgent` | Sent as `User-Agent`, so the server's logs name your program (default `@dosu/seshi-client/<version>`) |
 | `fetch` | A `fetch` of your own, for tests and custom transports |
 
