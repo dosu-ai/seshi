@@ -19,7 +19,6 @@ const named = (records: NormalizedRecord[]): NormalizedRecord[] => {
   return meta?.role === "meta" ? [{ ...meta, source: "grok" }, ...records.slice(1)] : records;
 };
 
-/** grok's session log. */
 export const GROK_FORMAT: FormatAdapter = {
   ...LETTA,
   source: "grok",

@@ -1,9 +1,8 @@
-/** xAI's grok CLI's capture: its hooks, its session logs, the `/session-capture` skill and an
- * installer. grok keeps each session at
- * `$GROK_HOME/sessions/<encoded cwd>/<id>/updates.jsonl` (`~/.grok` by default) and runs every
- * hook file in `$GROK_HOME/hooks/`; its hooks get Claude Code's fields too. A subagent is a
- * session of its own beside its parent's, and the parent's folder holds `subagents/<id>/`. Loaded
- * by `seshi hook`, so it imports only `@seshi/kit` and `node:` (X3.3). */
+/** xAI's grok CLI's capture. grok keeps each session at
+ * `$GROK_HOME/sessions/<encoded cwd>/<id>/updates.jsonl` (`~/.grok` by default), runs every hook
+ * file in `$GROK_HOME/hooks/` and gives hooks Claude Code's fields. A subagent is a session of its
+ * own beside its parent's, whose folder holds `subagents/<id>/`. Loaded by `seshi hook`, so it
+ * imports only `@seshi/kit` and `node:` (X3.3). */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, posix, win32 } from "node:path";
@@ -67,8 +66,8 @@ function sessionsDir(host: CaptureHost): string {
   return join(grokHome(host), "sessions");
 }
 
-/** The events seshi hooks, in the order install writes them. StopCancelled ends a turn that
- * did not complete (an interrupt, a rejected permission); SessionEnd runs for a subagent too. */
+/** StopCancelled ends a turn that did not complete (an interrupt, a rejected permission);
+ * SessionEnd runs for a subagent too. */
 export const GROK_EVENTS: readonly string[] = [
   "Stop",
   "StopCancelled",
@@ -90,8 +89,7 @@ const SHARED = claudeStyleHooks({
 
 const ID = /^[\w.-]+$/;
 
-/** Whether a session's folder says it is a subagent's (`summary.json`'s `session_kind`): only then
- * are its siblings' subagent records read. */
+/** Whether the session's `summary.json` says it is a subagent's. */
 function isSubagent(folder: string): boolean {
   try {
     const summary: unknown = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
@@ -112,8 +110,8 @@ function runsIn(folder: string, id: string): boolean {
   }
 }
 
-/** The session that started `id`: the one beside it whose folder holds `subagents/<id>/`, or a
- * subagent folder whose record names `id` as the session it ran in. */
+/** The session that started `id`: the one beside it whose folder holds `subagents/<id>/`, or,
+ * for a subagent's session only, one with a subagent record that names `id` as where it ran. */
 export function parentOf(log: string, id: string): string | undefined {
   if (!ID.test(id)) return undefined;
   const group = dirname(dirname(log));
@@ -216,7 +214,7 @@ export function locateGrokLog(sessionId: string, host: CaptureHost): string | un
   return undefined;
 }
 
-/** seshi's hook file, one of grok's. Entries someone else adds to it are kept. */
+/** seshi's hook file, one of grok's. */
 export function hookFilePath(host: CaptureHost): string {
   return join(grokHome(host), "hooks", "seshi.json");
 }
@@ -244,8 +242,8 @@ function withoutStale(table: Record<string, unknown>, ours: OwnHook): Record<str
   );
 }
 
-/** The hook file with seshi's hooks in it: moved in place, one per matcher, or added after anyone
- * else's; gone from events seshi no longer hooks. */
+/** The hook file with seshi's hooks in it: moved in place or added after anyone else's, and gone
+ * from events seshi no longer hooks. */
 function hookFile(
   config: Record<string, unknown>,
   context: InstallContext,
@@ -265,7 +263,6 @@ function hookFile(
   return { ...config, hooks };
 }
 
-/** The events whose hooks in `config` are seshi's; none when its hooks can't be read. */
 function ourEvents(config: Record<string, unknown>, context: InstallContext): string[] {
   const hooks = config.hooks;
   return isObject(hooks)

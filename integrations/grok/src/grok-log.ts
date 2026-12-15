@@ -11,7 +11,6 @@ const isObject = (value: unknown): value is Json =>
 
 const SYNTHETIC: RecordLabels = { synthetic: true };
 
-/** Whether a row is one of grok's session updates. */
 export function isGrokUpdate(row: Json): boolean {
   return (
     (row.method === "session/update" || row.method === "_x.ai/session/update") &&
@@ -80,7 +79,6 @@ function outputText(output: unknown): string | undefined {
   return undefined;
 }
 
-/** The time of a row: `timestamp_us`, else `timestamp` in seconds. */
 function timeOf(row: Json): string | undefined {
   const micros = row.timestamp_us;
   const seconds = row.timestamp;
