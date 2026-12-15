@@ -20,6 +20,8 @@ import {
   isStub,
   type NormalizedRecord,
   OffsetMismatch,
+  PrefixHash,
+  prefixSha256,
   repoExcludes,
   SessionConflict,
   SessionExcluded,
@@ -43,7 +45,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type UploadEnvelopeOptions, uploadEnvelope } from "./envelope";
 import { getTrace, setVisibility, tombstone } from "./ingest";
-import { Pipeline, type PipelineOptions } from "./pipeline";
+import { DEFAULT_LIMITS } from "./limits";
+import { Pipeline, type PipelineOptions, sliceWrite } from "./pipeline";
 import { storeSession } from "./session";
 import {
   MemoryHealthCounters,
@@ -454,6 +457,209 @@ describe("extend or replace (X4.6)", () => {
     const rewritten = atif(1).replace("answer 0", "a new answer");
     await expect(submit(p, doc(rewritten))).rejects.toBeInstanceOf(SessionConflict);
     expect((await submit(p, doc(rewritten, { replace: true }))).status).toBe("stored");
+  });
+});
+
+describe("a write past [limits] (max_records, max_records_bytes)", () => {
+  /** A log of `turns` user/reply pairs after the meta record: 1 + 2 × turns records. */
+  const log = (turns: number, from = 0) =>
+    Array.from(
+      { length: turns },
+      (_, i) => user(`ask ${from + i} ${"x".repeat(300)}`) + reply(`answer ${from + i}`),
+    ).join("");
+  const LONG = META + log(10);
+  const small = { ...DEFAULT_LIMITS, max_records: 5 };
+
+  /** The session's records as one log: each trace's, less a continuation's repeated meta. */
+  async function sessionRecords(archive = ARCHIVE): Promise<unknown[]> {
+    const metadata = await readMetadata(store, "alice", archive);
+    const out: unknown[] = [];
+    for (const ref of metadata?.traces ?? []) {
+      const trace = await getTrace(store, "alice", archive, ref.content_hash);
+      const records = trace?.records ?? [];
+      out.push(...(ref.continuation && records[0]?.role === "meta" ? records.slice(1) : records));
+    }
+    return out;
+  }
+
+  /** The same log stored by a server with the default caps, as one trace, under session `s2`. */
+  async function unsplit(
+    transcript: string,
+  ): Promise<{ result: StoreSessionResult; records: unknown[] }> {
+    const result = await submit(pipeline(), upload(transcript, 0, { session_id: "s2" }));
+    const archive = archiveId("alice", "trajectory", "s2");
+    expect((await readMetadata(store, "alice", archive))?.traces).toHaveLength(1);
+    return { result, records: await sessionRecords(archive) };
+  }
+
+  it("stores a whole log past max_records as a trace and its continuations, the same session", async () => {
+    const answer = await submit(pipeline({ limits: small }), upload(LONG));
+    const one = await unsplit(LONG);
+    expect(answer).toMatchObject({
+      status: "stored",
+      records: 21 + 4, // every record, and the meta record each of the four continuations repeats
+      records_total: one.result.records_total,
+      prefix_sha256: one.result.prefix_sha256,
+      bytes_total: one.result.bytes_total,
+    });
+    const metadata = await session();
+    expect(metadata?.traces.map((t) => t.records)).toEqual([5, 5, 5, 5, 5]);
+    expect(metadata?.traces[0]?.continuation).toBeUndefined();
+    expect(metadata?.traces[1]?.continuation).toEqual({
+      from_record: 5,
+      prefix_sha256: prefixSha256(one.records.slice(0, 5) as never[], 5),
+    });
+    expect(metadata?.normalized).toEqual(
+      (await readMetadata(store, "alice", archiveId("alice", "trajectory", "s2")))?.normalized,
+    );
+    expect(await sessionRecords()).toEqual(one.records);
+    // Every trace names the rules it was redacted under, not only the first.
+    expect(metadata?.traces.every((t) => t.rule_set === metadata.redaction?.rule_set)).toBe(true);
+    expect(metadata?.redaction?.rule_set).toBeDefined();
+  });
+
+  it("refuses as too large, not as invalid, a first trace that would hold no reply", async () => {
+    const long = "x".repeat(300);
+    const asks =
+      META + user(`one ${long}`) + user(`two ${long}`) + reply("a") + user("three") + reply("b");
+    await expect(
+      submit(pipeline({ limits: { ...DEFAULT_LIMITS, max_records: 3 } }), upload(asks)),
+    ).rejects.toMatchObject({ code: "too_large" });
+    expect(await session()).toBeNull();
+  });
+
+  it("never parts the records of one LLM call", () => {
+    const records = [
+      { role: "meta", source: "trajectory" },
+      { role: "user", content: "a", timestamp: ts },
+      { role: "assistant", content: "b", timestamp: ts, llm_call: "c1" },
+      { role: "user", content: "c", timestamp: ts },
+      { role: "assistant", content: "d", timestamp: ts, llm_call: "c2" },
+      { role: "assistant", content: "e", timestamp: ts, llm_call: "c2" },
+      { role: "user", content: "f", timestamp: ts },
+    ] as NormalizedRecord[];
+    const all = PrefixHash.of(records);
+    const slices = sliceWrite(
+      {
+        write: records,
+        normalized: {
+          bytes: 1,
+          records: all.records,
+          prefix_sha256: all.digest(),
+          hash_state: all.export(),
+        },
+      },
+      records,
+      undefined,
+      { max_records: 5, max_records_bytes: DEFAULT_LIMITS.max_records_bytes },
+    );
+    // Five would cut between c2's two records: the first trace stops before them.
+    expect(slices?.map((s) => s.records.length)).toEqual([4, 4]);
+  });
+
+  it("splits by bytes too, under max_records_bytes", async () => {
+    const tight = { ...DEFAULT_LIMITS, max_records_bytes: 1_200 };
+    const answer = await submit(pipeline({ limits: tight }), upload(LONG));
+    expect(answer.status).toBe("stored");
+    const metadata = await session();
+    expect(metadata?.traces.length).toBeGreaterThan(1);
+    for (const ref of metadata?.traces ?? []) {
+      const trace = await getTrace(store, "alice", ARCHIVE, ref.content_hash);
+      expect(Buffer.byteLength(JSON.stringify(trace?.records))).toBeLessThanOrEqual(1_200);
+    }
+    expect(await sessionRecords()).toEqual((await unsplit(LONG)).records);
+  });
+
+  it("stores a whole document no client can send in chunks (ATIF) past the caps", async () => {
+    const atif = (id: string) =>
+      uploadEnvelope(
+        {
+          owner: "alice",
+          format: "atif",
+          session_id: id,
+          encoding: "json",
+          transcript: JSON.stringify({
+            schema_version: "ATIF-v1.6",
+            session_id: id,
+            agent: { name: "harness", version: "1" },
+            steps: Array.from({ length: 20 }, (_, i) => ({
+              step_id: i + 1,
+              source: i % 2 === 0 ? "user" : "agent",
+              message: `${i % 2 === 0 ? "ask" : "answer"} ${i} ${"x".repeat(300)}`,
+              timestamp: ts,
+            })),
+          }),
+        },
+        ALICE,
+      );
+    const split = await submit(pipeline({ limits: small }), atif("big"));
+    const whole = await submit(pipeline(), atif("one"));
+    expect(split).toMatchObject({
+      status: "stored",
+      records_total: whole.records_total,
+      prefix_sha256: whole.prefix_sha256,
+    });
+    const traces = (await readMetadata(store, "alice", archiveId("alice", "atif", "big")))?.traces;
+    expect(traces?.length).toBeGreaterThan(1);
+    expect(traces?.every((t) => t.records <= small.max_records)).toBe(true);
+  });
+
+  it("still refuses a record that no trace can hold", async () => {
+    const tight = { ...DEFAULT_LIMITS, max_records_bytes: 200 };
+    await expect(submit(pipeline({ limits: tight }), upload(LONG))).rejects.toMatchObject({
+      code: "too_large",
+    });
+    expect(await session()).toBeNull();
+  });
+
+  it("goes on from a split session as from any other: a chunk, a grown whole log, a resend", async () => {
+    const p = pipeline({ limits: small });
+    const first = await submit(p, upload(LONG));
+    // A resend is answered as the first time, writing nothing.
+    expect(await submit(p, upload(LONG))).toEqual(first);
+    const chunk = await submit(p, upload(log(1, 10), first.bytes_total));
+    expect(chunk).toMatchObject({ status: "stored", records_total: 23 });
+    // A whole log that extends it past the caps again, split from the session's own state.
+    const grown = META + log(11) + log(6, 11);
+    const answer = await submit(p, upload(grown));
+    expect(answer).toMatchObject({ status: "stored", records_total: 35 });
+    expect(await sessionRecords()).toEqual((await unsplit(grown)).records);
+  });
+
+  it("replaces a session with a split write", async () => {
+    const p = pipeline({ limits: small });
+    await submit(p, upload(HEAD));
+    const other = META + log(8, 100);
+    const answer = await submit(p, upload(other, 0, { replace: true }));
+    expect(answer).toMatchObject({ status: "stored", records_total: 17 });
+    const metadata = await session();
+    expect(metadata?.traces[0]?.continuation).toBeUndefined();
+    expect(metadata?.traces).toHaveLength(4);
+    expect(await sessionRecords()).toEqual((await unsplit(other)).records);
+  });
+
+  it("finishes a split write that stopped part way when the log is sent again", async () => {
+    let traces = 0;
+    const failing: Store = Object.create(store);
+    failing.put = async (key, body, options) => {
+      if (key.includes("/trace.") && ++traces === 3) throw new StoreError("down");
+      return store.put(key, body, options);
+    };
+    await expect(
+      submit(pipeline({ store: failing, limits: small }), upload(LONG)),
+    ).rejects.toThrow();
+    const partial = await session();
+    expect(partial?.traces).toHaveLength(2);
+    // Not applied: the resend writes the rest instead of replaying a partial answer. A chunk
+    // meanwhile is sent back to the start.
+    expect(partial?.applied ?? []).toEqual([]);
+    expect(partial?.normalized).toMatchObject({ bytes: 0, records: 9 });
+    await expect(
+      submit(pipeline({ limits: small }), upload(log(1, 10), bytes(LONG))),
+    ).rejects.toMatchObject({ expected: 0 });
+    const answer = await submit(pipeline({ limits: small }), upload(LONG));
+    expect(answer).toMatchObject({ status: "stored", records_total: 21, bytes_total: bytes(LONG) });
+    expect(await sessionRecords()).toEqual((await unsplit(LONG)).records);
   });
 });
 

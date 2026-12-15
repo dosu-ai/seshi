@@ -3,8 +3,16 @@ import { bytes } from "../units";
 
 export const limitsSection = z
   .strictObject({
-    max_records: z.int().positive().default(50_000).describe("Records in one trace."),
-    max_records_bytes: bytes().prefault("32MiB").describe("JSON bytes of one trace's records."),
+    max_records: z
+      .int()
+      .positive()
+      .default(50_000)
+      .describe("Records in one trace; an upload with more is stored as several traces."),
+    max_records_bytes: bytes()
+      .prefault("32MiB")
+      .describe(
+        "JSON bytes of one trace's records; an upload with more is stored as several traces, and only one record larger than this is refused.",
+      ),
     max_upload_bytes: bytes()
       .prefault("256MiB")
       .describe("Bytes of one upload's transcript as sent, before any gzip of the request."),
@@ -29,7 +37,7 @@ export const limitsSection = z
   })
   .prefault({})
   .describe(
-    "Size caps, past which a session is refused (422) or an OTLP request (413), and how much ingest one instance takes in at once (429).",
+    "Size caps: past max_upload_bytes a session is refused (422), past the record caps it is stored as several traces, past the OTLP caps a request is refused (413); and how much ingest one instance takes in at once (429).",
   );
 
 export type LimitsSection = z.output<typeof limitsSection>;
