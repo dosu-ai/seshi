@@ -17,7 +17,7 @@
  * and a subagent's is `<parent session file without .jsonl>/<agent id>.jsonl`. It is captured as
  * an agent of its own, `omp`, through the same extension. */
 
-import { closeSync, existsSync, openSync, readdirSync, readSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import {
   CAPTURE_COMMAND,
@@ -168,10 +168,12 @@ function headerOf(
   return { header, id: header.id, titled };
 }
 
-/** The first bytes of `path`, enough for its header; empty when it can't be read. */
+/** The first bytes of `path`, enough for its header; empty when it can't be read or is not a
+ * regular file (opening a FIFO would wait for a writer). */
 function fileHead(path: string, bytes = 64 * 1024): string {
   let fd: number | undefined;
   try {
+    if (!statSync(path).isFile()) return "";
     fd = openSync(path, "r");
     const buffer = Buffer.alloc(bytes);
     return buffer.subarray(0, readSync(fd, buffer, 0, bytes, 0)).toString("utf8");

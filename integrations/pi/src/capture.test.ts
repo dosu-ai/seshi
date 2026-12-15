@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -360,6 +361,18 @@ describe("Oh My Pi", () => {
       "parent_session_id",
     );
   });
+
+  it.skipIf(process.platform === "win32")(
+    "does not open a parent named by a FIFO, which would wait for a writer",
+    () => {
+      const fifo = join(home, "parent.jsonl");
+      execFileSync("mkfifo", [fifo]);
+      const stop = { ...payload("Stop"), parent_session: fifo };
+      expect(hookHandler(OMP_CAPTURE, "Stop")?.parse(stop, host)?.captures[0]).not.toHaveProperty(
+        "parent_session_id",
+      );
+    },
+  );
 
   it("finds a session by id in its own folder, and takes its hooks' payloads", () => {
     const folder = join(home, ".omp", "agent", "sessions", "-repo-app");
