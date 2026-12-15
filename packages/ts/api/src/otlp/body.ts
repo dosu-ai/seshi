@@ -80,6 +80,8 @@ export async function inflateCapped(
   refuse: InflateRefusals,
   /** The bytes inflated so far, after each chunk; a throw stops inflating and is rethrown. */
   onBytes?: (total: number) => void,
+  /** Each inflated chunk, in order, instead of keeping them: the answer is then empty. */
+  onChunk?: (chunk: Uint8Array) => void,
 ): Promise<Uint8Array> {
   const gunzip = createGunzip();
   const chunks: Buffer[] = [];
@@ -104,7 +106,8 @@ export async function inflateCapped(
       gunzip.destroy();
       return;
     }
-    chunks.push(chunk);
+    if (onChunk) onChunk(chunk);
+    else chunks.push(chunk);
   });
   gunzip.on("error", () => {
     broken = true;

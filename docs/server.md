@@ -582,10 +582,11 @@ JSON: `Content-Type: application/x-ndjson`, a first line with every field above 
 `transcript` as one JSON object, then the transcript itself, byte for byte as it is on disk
 (gzipped or not, as any body). A JSON upload's transcript is escaped inside a string that the
 server reads whole, copies and parses, about five times the body in memory; an NDJSON body is
-decoded as it arrives and only its first line is parsed. Its cap is `max_upload_bytes` plus
+decoded as it arrives (inflated first, when gzipped) and only its first line is parsed. Its cap is `max_upload_bytes` plus
 1 MiB. A server that takes it lists `ndjson` in `uploads` (`GET /v1/auth/config`); the uploader
 and `HttpSeshi` send a `jsonl` log of 1 MiB or more that way to such a server, and JSON to any
-other.
+other, or to one that answers an NDJSON body `415` or `400 bad_json` (a proxy that did not pass
+it on as it was).
 
 ```
 POST /v1/sessions
@@ -786,7 +787,11 @@ sent as NDJSON peaks at about 0.6 GB instead of 1.1 GB. The answer is the last p
 the session's head; `bytes_total`, `records_total` and `prefix_sha256` are the whole log's), as
 a client sending the log in chunks would get. A resend after a failure part way carries on after
 the last piece written, and one after success is answered as the first time. When the session
-filter turns the first piece away, the log is written whole, as before.
+filter turns the first piece away, the log is written whole, as before; so is it when a model
+review is on (it judges the session as sent, not a piece at a time), when the resend is cut
+elsewhere (another piece size), and when another write moves the session while the pieces go
+in. As with a client's chunks, a piece the server refuses for good (a line its format cannot
+read) leaves the pieces before it stored.
 
 The cut between chunks is the client's: a line boundary, anywhere. A log that the harness
 rewrote in place (Claude Code and Codex rewrite nothing; a harness that compacts its history

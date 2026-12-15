@@ -287,34 +287,46 @@ async function readNdjsonUpload(
   const declared = Number(request.headers.get("content-length") ?? Number.NaN);
   if (Number.isFinite(declared) && declared > max) throw tooLarge(max);
   const encoding = request.headers.get("content-encoding")?.toLowerCase();
-  let text: string;
-  if (encoding && encoding !== "identity") {
-    text = new TextDecoder().decode(await readBody(request, max, onBytes));
-  } else {
-    const parts: string[] = [];
-    const decoder = new TextDecoder();
-    const stream = request.body;
-    if (stream) {
-      const reader = stream.getReader();
-      let length = 0;
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        length += value.byteLength;
-        try {
-          if (length > max) throw tooLarge(max);
-          onBytes?.(length);
-        } catch (err) {
-          await reader.cancel().catch(() => {});
-          throw err;
-        }
-        parts.push(decoder.decode(value, { stream: true }));
-      }
-    }
-    parts.push(decoder.decode());
-    text = parts.join("");
-    parts.length = 0;
+  if (encoding && encoding !== "identity" && encoding !== "gzip") {
+    throw new HttpError(415, "unsupported_encoding", `Content-Encoding ${encoding} not supported`);
   }
+  // Decoded as it arrives (inflated first, when gzipped), never held as bytes and text at once.
+  const parts: string[] = [];
+  const decoder = new TextDecoder();
+  const take = (chunk: Uint8Array) => parts.push(decoder.decode(chunk, { stream: true }));
+  const stream = request.body;
+  if (stream && encoding === "gzip") {
+    await inflateCapped(
+      stream,
+      { wire: max, inflated: max },
+      {
+        wire: () => tooLarge(max),
+        inflated: () => tooLarge(max),
+        invalid: () => new HttpError(400, "bad_encoding", "body is not valid gzip"),
+      },
+      onBytes,
+      take,
+    );
+  } else if (stream) {
+    const reader = stream.getReader();
+    let length = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      try {
+        if (length > max) throw tooLarge(max);
+        onBytes?.(length);
+      } catch (err) {
+        await reader.cancel().catch(() => {});
+        throw err;
+      }
+      take(value);
+    }
+  }
+  parts.push(decoder.decode());
+  const text = parts.join("");
+  parts.length = 0;
   const newline = text.indexOf("\n");
   // The search joined the decoded parts into one string: a long body's parts are garbage the
   // runtime would keep until its heap grew, as much again as the log.

@@ -379,7 +379,9 @@ describe("a 409 that is not an offset mismatch", () => {
 describe("uploads sent as NDJSON", () => {
   /** An `HttpSeshi` over the server that records each request's path and media type, with
    * `config` standing in for what `GET /v1/auth/config` answers when given. */
-  function watched(options: { ndjsonFrom?: number; config?: unknown; refuse?: number } = {}) {
+  function watched(
+    options: { ndjsonFrom?: number; config?: unknown; refuse?: number; code?: string } = {},
+  ) {
     const app = createApp({
       store,
       storage: { url: store.url },
@@ -400,7 +402,7 @@ describe("uploads sent as NDJSON", () => {
         }
         if (type === "application/x-ndjson" && options.refuse) {
           return Response.json(
-            { error: { code: "bad_json", message: "no" } },
+            { error: { code: options.code ?? "bad_json", message: "no" } },
             { status: options.refuse },
           );
         }
@@ -430,6 +432,17 @@ describe("uploads sent as NDJSON", () => {
       prefix_sha256: b.prefix_sha256,
       bytes_total: b.bytes_total,
     });
+  });
+
+  it("answers an NDJSON upload's own 400 as it is, without going back to JSON", async () => {
+    const { client, seen } = watched({ refuse: 400, code: "bad_field" });
+    await expect(client.ingest(upload("b1"))).rejects.toThrow();
+    await expect(client.ingest(upload("b2"))).rejects.toThrow();
+    expect(seen).toEqual([
+      "GET /v1/auth/config",
+      "POST /v1/sessions application/x-ndjson",
+      "POST /v1/sessions application/x-ndjson",
+    ]);
   });
 
   it("sends JSON for a short log, a json document, and to a server that does not list ndjson", async () => {

@@ -2557,6 +2557,40 @@ describe("a long whole log of a new session, written in pieces", () => {
     expect(resent).toBe((s2?.traces.length ?? 0) - 2);
   });
 
+  it("goes whole on a resend cut elsewhere, extending the pieces written", async () => {
+    let puts = 0;
+    const failing: Store = Object.create(store);
+    failing.put = async (key, body, options) => {
+      if (key.includes("/trace.") && ++puts === 3) throw new StoreError("down");
+      return store.put(key, body, options);
+    };
+    await expect(
+      submit(pipeline({ store: failing, pieceBytes: PIECE }), upload(LONG)),
+    ).rejects.toBeInstanceOf(StoreError);
+    // Another piece size: no piece key matches, so the whole log extends what is stored.
+    const spy = vi.spyOn(formats, "normalize");
+    const answer = await submit(pipeline({ pieceBytes: PIECE * 2 }), upload(LONG));
+    const sizes = spy.mock.calls.map(([input]) => bytes(input.transcript));
+    spy.mockRestore();
+    expect(sizes).toEqual([bytes(LONG)]);
+    const chunked = await asChunks(pipeline());
+    expect(answer).toMatchObject({
+      status: "stored",
+      bytes_total: bytes(LONG),
+      records_total: chunked.records_total,
+      prefix_sha256: chunked.prefix_sha256,
+    });
+  });
+
+  it("writes the log whole when a model review judges sessions", async () => {
+    const spy = vi.spyOn(formats, "normalize");
+    const reviewer = { review: async () => ({ action: "allow" as const }) };
+    await submit(pipeline({ pieceBytes: PIECE, reviewer }), upload(LONG));
+    const sizes = spy.mock.calls.map(([input]) => bytes(input.transcript));
+    spy.mockRestore();
+    expect(sizes).toEqual([bytes(LONG)]);
+  });
+
   it("writes the log whole when the filter turns its first piece away", async () => {
     const p = pipeline({ pieceBytes: 400 });
     const answer = await submit(p, upload(LONG));
