@@ -14,9 +14,10 @@ schemas.
 
 - **A normalizer version per format.** `FormatAdapter.version` (`@seshi/model`, optional,
   `1` when omitted): dotted numbers compared one by one. `lettaAdapter({ revision })` sets
-  `<revision>+trajectory.<@letta-ai/trajectory version>` (revision 1 by default), so every
-  Letta-based format (Claude Code, Codex, Cursor's, OpenCode, Pi, Gemini CLI, ATIF) goes stale
-  when the library changes, and an integration raises `revision` when its own `prepare`,
+  `<revision>+trajectory.<TRAJECTORY_VERSION>` (revision 1 by default), where
+  `TRAJECTORY_VERSION` names the `@letta-ai/trajectory` release whose records are stored, so
+  every Letta-based format (Claude Code, Codex, Cursor's, OpenCode, Pi, Gemini CLI, ATIF) goes
+  stale when an upgrade of the library changes records and raises it, and an integration raises `revision` when its own `prepare`,
   `finish` or `calls` change a stored transcript's records. `@seshi/formats`:
   `compareNormalizerVersions`, and on `FormatRegistry` `versionOf(format)`,
   `normalizerFor(format)` (the release `NORMALIZER` plus `format_version`) and
@@ -193,7 +194,7 @@ record of their dropped start (none exist outside these branches).
 
 ## Still to check
 
-- **Cost at scale.** A bump of `@letta-ai/trajectory`'s `NORMALIZER_VERSION` makes every
+- **Cost at scale.** A raise of `TRAJECTORY_VERSION` makes every
   session of the Letta-based formats stale at once. Spread in [26](26-resend-spread.md): each
   waits a random time within 24 hours, and a pass sends at most two.
 - **Pipeline changes are not versioned.** Only adapters carry a version. A change in the

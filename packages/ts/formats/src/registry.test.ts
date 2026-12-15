@@ -1,3 +1,4 @@
+import { NORMALIZER_VERSION } from "@letta-ai/trajectory";
 import type { FormatAdapter, NormalizedRecord } from "@seshi/model";
 import { describe, expect, it } from "vitest";
 import { BUILTIN_FORMATS, lettaAdapter, TRAJECTORY_VERSION } from "./index";
@@ -163,10 +164,19 @@ describe("normalizer versions (X4.9)", () => {
     expect(registry.isStale("c", undefined)).toBe(false);
   });
 
-  it("names the library a Letta-based adapter runs, so a new library makes sessions stale", () => {
+  it("names the library release a Letta-based adapter's records come from", () => {
     const atif = new FormatRegistry([...BUILTIN_FORMATS]);
     expect(atif.versionOf("atif")).toBe(`2+trajectory.${TRAJECTORY_VERSION}`);
     const revised = lettaAdapter({ source: "pi", revision: 2 });
     expect(revised.version).toBe(`2+trajectory.${TRAJECTORY_VERSION}`);
+  });
+
+  it("names a release no newer than the library installed", () => {
+    expect(
+      compareNormalizerVersions(
+        `1+trajectory.${TRAJECTORY_VERSION}`,
+        `1+trajectory.${NORMALIZER_VERSION}`,
+      ),
+    ).toBeLessThanOrEqual(0);
   });
 });
