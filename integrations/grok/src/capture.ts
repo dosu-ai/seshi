@@ -15,10 +15,13 @@ import {
   claudeStyleHooks,
   commandLine,
   detachStatusLine,
+  eventHooks,
+  eventsWithOurs,
   expandTilde,
   type FileChange,
   type HookCapture,
   type HookHandler,
+  hookTable,
   type InstallContext,
   type Installer,
   type InstallPlan,
@@ -30,6 +33,7 @@ import {
   jsonText,
   legacyHookPrograms,
   legacyStatusLine,
+  type OwnHook,
   onPath,
   plannedJson,
   plannedText,
@@ -41,6 +45,9 @@ import {
   skillStatus,
   statusLineNotes,
   type TranscriptInfo,
+  withHookTable,
+  withOurHooks,
+  withoutOurHooks,
   writeFileAtomic,
   writeJsonConfig,
 } from "@seshi/kit";
@@ -218,56 +225,56 @@ function skillsDir(host: CaptureHost): string {
   return join(grokHome(host), "skills");
 }
 
-/** A matcher group's commands. */
-function commandsOf(group: unknown): unknown[] {
-  return isObject(group) && Array.isArray(group.hooks)
-    ? group.hooks.map((hook) => (isObject(hook) ? hook.command : undefined))
-    : [];
+const HOOK_FILE = "grok's hooks/seshi.json";
+
+/** seshi's hook, under any command line seshi was installed with. */
+const ourHook =
+  (own: readonly string[]): OwnHook =>
+  (hook) =>
+    isObject(hook) && isSeshiHook(hook.command, AGENT, own);
+
+/** `table` without seshi's hooks on events it no longer hooks. */
+function withoutStale(table: Record<string, unknown>, ours: OwnHook): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(table).flatMap(([event, groups]) =>
+      GROK_EVENTS.includes(event)
+        ? [[event, groups]]
+        : Object.entries(withoutOurHooks({ [event]: groups }, ours).table),
+    ),
+  );
 }
 
-const isOurs = (group: unknown, own: readonly string[]) =>
-  commandsOf(group).some((command) => isSeshiHook(command, AGENT, own));
-
-/** `config`'s hooks less seshi's, by event, leaving out events with none left. */
-function othersHooks(
-  config: Record<string, unknown>,
-  own: readonly string[],
-): Record<string, unknown> {
-  const hooks = isObject(config.hooks) ? config.hooks : {};
-  const others: Record<string, unknown> = {};
-  for (const [event, groups] of Object.entries(hooks)) {
-    const kept = Array.isArray(groups) ? groups.filter((group) => !isOurs(group, own)) : groups;
-    if (!Array.isArray(kept) || kept.length > 0) others[event] = kept;
-  }
-  return others;
-}
-
-/** The hook file with seshi's hooks in it. */
+/** The hook file with seshi's hooks in it: moved in place, one per matcher, or added after anyone
+ * else's; gone from events seshi no longer hooks. */
 function hookFile(
   config: Record<string, unknown>,
   context: InstallContext,
 ): Record<string, unknown> {
   const own = commandLine(context.command);
-  const hooks = othersHooks(config, installedCommandLines(context, skillsDir(context)));
-  for (const event of GROK_EVENTS) {
-    const ours = {
-      hooks: [{ type: "command", command: `${own} hook ${AGENT} ${event}`, timeout: 30 }],
-    };
-    const others = hooks[event];
-    hooks[event] = [...(Array.isArray(others) ? others : []), ours];
-  }
+  const ours = ourHook(installedCommandLines(context, skillsDir(context)));
+  const hooks = withOurHooks(
+    withoutStale(hookTable(config, HOOK_FILE), ours),
+    GROK_EVENTS,
+    ours,
+    (event, found) => {
+      const command = `${own} hook ${AGENT} ${event}`;
+      return found ? { ...found, command } : { type: "command", command, timeout: 30 };
+    },
+    HOOK_FILE,
+  );
   return { ...config, hooks };
 }
 
-/** The events whose hooks in `config` are seshi's. */
+/** The events whose hooks in `config` are seshi's; none when its hooks can't be read. */
 function ourEvents(config: Record<string, unknown>, context: InstallContext): string[] {
   const hooks = config.hooks;
-  if (!isObject(hooks)) return [];
-  const own = installedCommandLines(context, skillsDir(context));
-  return GROK_EVENTS.filter((event) => {
-    const groups = hooks[event];
-    return Array.isArray(groups) && groups.some((group) => isOurs(group, own));
-  });
+  return isObject(hooks)
+    ? eventsWithOurs(
+        hooks,
+        GROK_EVENTS,
+        ourHook(installedCommandLines(context, skillsDir(context))),
+      )
+    : [];
 }
 
 /** grok's own config, whose `[ui.status_line]` takes Claude Code's fields (`type`, `command`,
@@ -286,13 +293,65 @@ function statusTarget(host: CaptureHost): StatusLineTarget {
 
 type Table = Record<string, unknown>;
 
-/** The `[ui.status_line]` table's lines in `text`: from its header to the next table or the end. */
-function statusLineBlock(text: string): { start: number; end: number } | null {
-  const header = /^[ \t]*\[[ \t]*ui[ \t]*\.[ \t]*status_line[ \t]*\][ \t]*(#.*)?$/m.exec(text);
+/** The multi-line string still open after `line` (`"""` or `'''`), given the one open before it.
+ * Quotes in a comment, a one-line string or an escape open nothing. */
+function openAfter(line: string, before: string | undefined): string | undefined {
+  let open = before;
+  let i = 0;
+  while (i < line.length) {
+    const c = line[i];
+    if (open) {
+      if (open === '"""' && c === "\\") i += 2;
+      else if (line.startsWith(open, i)) {
+        // Up to two quotes before the closing three are the string's own.
+        i += 3;
+        while (i < line.length && line[i] === open[0]) i++;
+        open = undefined;
+      } else i++;
+    } else if (c === "#") break;
+    else if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+      open = line.slice(i, i + 3);
+      i += 3;
+    } else if (c === '"' || c === "'") {
+      i++;
+      while (i < line.length && line[i] !== c) i += c === '"' && line[i] === "\\" ? 2 : 1;
+      i++;
+    } else i++;
+  }
+  return open;
+}
+
+/** The lines of `text` that start outside a multi-line string, each with where it starts: a line
+ * inside one (`[build]` in a `'''` command) is the string's, not a table. */
+function tomlLines(text: string): { at: number; line: string }[] {
+  const out: { at: number; line: string }[] = [];
+  let open: string | undefined;
+  let at = 0;
+  for (const line of text.split("\n")) {
+    if (open === undefined) out.push({ at, line });
+    open = openAfter(line, open);
+    at += line.length + 1;
+  }
+  return out;
+}
+
+const STATUS_LINE_HEADER = /^[ \t]*\[[ \t]*ui[ \t]*\.[ \t]*status_line[ \t]*\][ \t]*(#.*)?\r?$/;
+
+/** The `[ui.status_line]` table in `text`: from its header to the next table or the end, with the
+ * comment lines under its header. */
+function statusLineBlock(text: string): { start: number; end: number; notes: string[] } | null {
+  const lines = tomlLines(text);
+  const i = lines.findIndex(({ line }) => STATUS_LINE_HEADER.test(line));
+  const header = lines[i];
   if (!header) return null;
-  const after = header.index + header[0].length;
-  const next = /^[ \t]*\[/m.exec(text.slice(after));
-  return { start: header.index, end: next ? after + next.index : text.length };
+  const rest = lines.slice(i + 1);
+  const n = rest.findIndex(({ line }) => /^[ \t]*\[/.test(line));
+  const body = n < 0 ? rest : rest.slice(0, n);
+  return {
+    start: header.at,
+    end: n < 0 ? text.length : (rest[n]?.at ?? text.length),
+    notes: body.map(({ line }) => line).filter((line) => /^[ \t]*#/.test(line)),
+  };
 }
 
 /** A TOML value for one of the table's settings: a string, a number, a boolean or a list of
@@ -332,13 +391,7 @@ export function withStatusLine(text: string, path: string, table: Table | undefi
     );
   }
   // Comments inside a table seshi rewrites stay, under its header.
-  const notes = block
-    ? text
-        .slice(block.start, block.end)
-        .split("\n")
-        .slice(1)
-        .filter((line) => /^[ \t]*#/.test(line))
-    : [];
+  const notes = block?.notes ?? [];
   const written = table
     ? `${["[ui.status_line]", ...notes, ...Object.entries(table).map(([key, value]) => `${key} = ${tomlValue(value)}`)].join("\n")}\n`
     : "";
@@ -432,14 +485,10 @@ function planUninstall(context: InstallContext): { changes: FileChange[]; notes:
   const path = hookFilePath(context);
   const config = existsSync(path) ? readJsonConfig(path) : {};
   if (ourEvents(config, context).length > 0) {
-    const others = othersHooks(config, former);
-    const extra = Object.keys(config).some((key) => key !== "hooks");
+    const { table } = withoutOurHooks(hookTable(config, HOOK_FILE), ourHook(former));
+    const left = withHookTable(config, table);
     // Removed when nothing but seshi's was in it.
-    changes.push(
-      Object.keys(others).length > 0 || extra
-        ? { path, text: jsonText({ ...config, hooks: others }) }
-        : { path },
-    );
+    changes.push(Object.keys(left).length > 0 ? { path, text: jsonText(left) } : { path });
   }
   const toml = configPath(context);
   let read: ReturnType<typeof statusSettings> | undefined;
@@ -466,14 +515,14 @@ function planUninstall(context: InstallContext): { changes: FileChange[]; notes:
 
 export const grokInstaller: Installer = {
   legacyPrograms(context) {
-    const table = readJsonConfig(hookFilePath(context)).hooks;
+    // A table it can't read names no program; uninstall leaves that file as it is.
+    const hooks = readJsonConfig(hookFilePath(context)).hooks;
+    const table = isObject(hooks) ? hooks : {};
     return legacyHookPrograms(
       AGENT,
       GROK_EVENTS,
-      (event) => {
-        const groups = isObject(table) ? table[event] : undefined;
-        return Array.isArray(groups) ? groups.flatMap(commandsOf) : [];
-      },
+      (event) =>
+        eventHooks(table, event).map((hook) => (isObject(hook) ? hook.command : undefined)),
       legacyStatusLine(readStatus(configPath(context)).settings, statusTarget(context)),
       installedCommandLines(context, skillsDir(context)),
     );

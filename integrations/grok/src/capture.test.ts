@@ -12,6 +12,7 @@ import {
   hookFilePath,
   identifyGrokLog,
   locateGrokLog,
+  withStatusLine,
 } from "./capture";
 
 const SESSION = "01a00000-0000-7000-8000-000000000001";
@@ -194,6 +195,47 @@ describe("grok's installer", () => {
     expect(await grokInstaller.status(context)).toMatchObject({ installed: false });
   });
 
+  it("keeps a command someone added to seshi's own hook group", async () => {
+    await grokInstaller.install(context);
+    const file = () => JSON.parse(readFileSync(hookFilePath(context), "utf8"));
+    const mine = { type: "command", command: "say done" };
+    const edited = file();
+    edited.hooks.Stop[0].hooks.push(mine);
+    writeFileSync(hookFilePath(context), JSON.stringify(edited));
+    await grokInstaller.install(context);
+    expect(file().hooks.Stop).toEqual([
+      {
+        hooks: [
+          expect.objectContaining({ command: expect.stringContaining("hook grok Stop") }),
+          mine,
+        ],
+      },
+    ]);
+    await grokInstaller.uninstall(context);
+    expect(file()).toEqual({ hooks: { Stop: [{ hooks: [mine] }] } });
+  });
+
+  it("takes its hooks off events it no longer hooks, keeping others' there", async () => {
+    await grokInstaller.install(context);
+    const file = () => JSON.parse(readFileSync(hookFilePath(context), "utf8"));
+    const stale = file();
+    const ours = stale.hooks.Stop[0].hooks[0];
+    const mine = { type: "command", command: "say hi" };
+    stale.hooks.SessionStart = [
+      { hooks: [{ ...ours, command: ours.command.replace("Stop", "SessionStart") }, mine] },
+    ];
+    writeFileSync(hookFilePath(context), JSON.stringify(stale));
+    await grokInstaller.install(context);
+    expect(file().hooks.SessionStart).toEqual([{ hooks: [mine] }]);
+    expect(file().hooks.Stop[0].hooks[0].command).toContain("hook grok Stop");
+  });
+
+  it("names no old program from a hook file whose hooks it can't read", () => {
+    mkdirSync(join(home, ".grok", "hooks"), { recursive: true });
+    writeFileSync(hookFilePath(context), '{ "hooks": [] }');
+    expect(() => grokInstaller.legacyPrograms?.(context)).not.toThrow();
+  });
+
   it("removes its hook file when nothing else is in it", async () => {
     await grokInstaller.install(context);
     await grokInstaller.uninstall(context);
@@ -325,6 +367,39 @@ describe("grok's installer", () => {
       expect(report.changed).toEqual([hookFilePath(context), skill()]);
       expect(report.notes.join("\n")).toContain("seshi's status line is left in it");
       expect(existsSync(hookFilePath(context))).toBe(false);
+    });
+
+    it("reads past a table-like line inside a multi-line string", async () => {
+      const command = "cat <<'EOF'\n[build]\n# inside\nEOF\n";
+      write(
+        `[ui.status_line]\ntype = "command"\ncommand = '''\n${command}'''\n\n[models]\ndefault = "grok-4.5"\n`,
+      );
+      await grokInstaller.install(context);
+      expect(toml(config()).ui?.status_line).toEqual({
+        type: "command",
+        command: commandLine([...OURS.split(" "), "--chain", chain()]),
+        padding: 0,
+      });
+      expect(config()).not.toContain("# inside");
+      expect(config()).toContain('[models]\ndefault = "grok-4.5"');
+      await grokInstaller.uninstall(context);
+      expect(toml(config()).ui?.status_line).toEqual({ type: "command", command });
+      expect(config()).toContain('[models]\ndefault = "grok-4.5"');
+    });
+
+    it("reads triple quotes in a comment, a one-line string or an escape as text", () => {
+      const ours = { type: "command", command: OURS, padding: 0 };
+      for (const before of [
+        "# long commands can use ''' strings\n",
+        'note = \'say """ here\'\n',
+        'note = """a \\""" b"""\n',
+        'note = """ends in a quote""""\n',
+      ]) {
+        const text = `${before}[ui.status_line]\ntype = "command"\ncommand = "x"\n`;
+        expect(toml(withStatusLine(text, "config.toml", ours)).ui?.status_line, before).toEqual(
+          ours,
+        );
+      }
     });
 
     it("refuses to edit a status line set another way", async () => {
