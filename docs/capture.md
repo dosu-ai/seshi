@@ -50,7 +50,9 @@ Devin, Grok Build's editor, the grok CLI and Copilot can run Claude Code's hooks
 own. seshi ignores those calls, so they are not filed as Claude Code's, and says why in
 `capture.log` (`claude-code Stop: ignored a call from Devin (DEVIN_PROJECT_DIR is set)`). The grok
 CLI also runs `~/.cursor/hooks.json` when its `cursor_hook_entries` is on; seshi's Cursor hooks
-ignore those calls the same way, and its own hooks capture the session.
+ignore those calls the same way, and its own hooks capture the session. grok then reports a hook
+load error for seshi's `beforeReadFile` hook, which it can't run in Cursor's format yet; that's
+harmless.
 
 pi and OpenCode run no shell hooks: they load code at start-up, so seshi installs a file each
 loads, written whole (and rewritten by the next `install`, so edits do not last) and removed by
