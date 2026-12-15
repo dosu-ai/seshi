@@ -12,10 +12,9 @@
  * `SessionEnd` when the session ends, and `Command` for `/session-capture` (off, on, status, share,
  * unshare).
  *
- * Oh My Pi (`omp`), a fork of pi, keeps pi's extension API and session format in `~/.omp/agent`
- * (`PI_CONFIG_DIR` renames `.omp`): its session files start with a fixed-width `type: "title"` line,
- * and a subagent's is `<parent session file without .jsonl>/<agent id>.jsonl`. It is captured as
- * an agent of its own, `omp`, through the same extension. */
+ * Oh My Pi (`omp`), a fork of pi, keeps pi's extension API and session format in `~/.omp/agent`.
+ * Its session files start with a fixed-width `type: "title"` line, and a subagent's is
+ * `<parent session file without .jsonl>/<agent id>.jsonl`. */
 
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
@@ -155,8 +154,7 @@ function jsonLine(line: string): Record<string, unknown> | undefined {
   }
 }
 
-/** The header in a session file's first lines, past the `type: "title"` line Oh My Pi writes
- * first, and whether that line was there. */
+/** A session file's header, past Oh My Pi's title line, and whether that line was there. */
 function headerOf(
   head: string,
 ): { header: Record<string, unknown>; id: string; titled: boolean } | null {
@@ -193,7 +191,6 @@ function parentSessionId(value: string): string | undefined {
   return headerOf(fileHead(value))?.id;
 }
 
-/** A session file's header, and whether Oh My Pi's title line came first. */
 function sessionHeader(
   path: string,
   head: string,
@@ -255,7 +252,7 @@ function locateIn(root: string, sessionId: string): string | undefined {
   return undefined;
 }
 
-/** Where pi or Oh My Pi reads its extensions from, and what it is. */
+/** Where pi or Oh My Pi keeps its extensions. */
 interface ExtensionHome {
   readonly host: ExtensionHost;
   agentDir(host: CaptureHost): string;

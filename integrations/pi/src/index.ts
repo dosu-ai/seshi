@@ -75,9 +75,8 @@ export const pi = defineIntegration({
   capture: PI_CAPTURE,
 });
 
-/** Oh My Pi, a fork of pi, writes pi's session format: its sessions are read as pi's, and filed as
- * `omp`. Its files are told from pi's by where they are, not their records, so detection reads
- * one as pi's. */
+/** Oh My Pi's sessions: pi's format, filed as `omp`. Not detected, since a sample of its log
+ * reads as pi's; capture and `seshi upload` name it. */
 export const OMP_FORMAT: FormatAdapter = lettaAdapter({
   source: "omp",
   parser: "pi",
