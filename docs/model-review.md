@@ -100,7 +100,7 @@ decision prompt yourself.
 LLM: `provider = "typesafe"` runs TypeSafe's Jev (`POST /v1/systemone`), and
 `provider = "openai-decisions"` runs OpenAI's Decisions API (`POST /v1/decisions`, `gpt-6-luna`
 by default), and `provider = "gemini-decisions"` runs Google's Decisions API
-(`POST /v1beta/decisions`, `gemini-decision-1` by default, with a Gemini API key from Google AI
+(`POST /v1beta/decisions`, `gemini-decision-2` by default, with a Gemini API key from Google AI
 Studio). Each writes no text and answers each part with a probability for each label, so it is much faster and cheaper than an
 LLM, and it can only decide: the redactor must name its own provider and key.
 
