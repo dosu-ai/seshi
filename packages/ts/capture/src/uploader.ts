@@ -1442,6 +1442,7 @@ export class Uploader {
     scanned?: NonNullable<SessionState["folders_read"]>,
     sent?: SentCheck,
     paused = false,
+    capped = !whole,
   ): { text: string; end: number; check?: SentCheck } | null | "changed" | "replaced" {
     const length = size - start;
     if (length <= 0) return null;
@@ -1493,7 +1494,7 @@ export class Uploader {
       const full = bytes.lastIndexOf(0x0a);
       if (full === -1) return null;
       let cut = full;
-      if (!whole && cut + 1 > this.maxChunkBytes) {
+      if (capped && cut + 1 > this.maxChunkBytes) {
         const capped = bytes.lastIndexOf(0x0a, this.maxChunkBytes - 1);
         cut = capped === -1 ? bytes.indexOf(0x0a) : capped;
       }
@@ -1707,6 +1708,13 @@ export class Uploader {
     // A parent's log that changed since it was read for this session: the next pass reads it
     // again and judges the session by what it says now.
     if (parentLogs.some((log) => !unchangedLog(log))) return { stop: {} };
+    // A whole log goes up in pieces too when its agent's log can be sent in chunks: the first at
+    // offset 0, the rest as chunks of the session it starts, in this same pass. A session first
+    // seen long (a backfill, a moved file, a rebuild) is then never one upload past the server's
+    // caps ([limits] max_records_bytes, max_records), which would refuse it for good. Not after
+    // the server filtered its first piece (`held_at_size`): it goes whole, as it grew, so a
+    // short first piece is never filtered again and again.
+    const capped = !whole || (agent.chunkable && session.held_at_size === undefined);
     // Only from the file its history was read from, as it was read for this decision: the next
     // pass reads it again first. Another file that took its place since it was found pending:
     // the next pass sends it whole.
@@ -1719,6 +1727,7 @@ export class Uploader {
       scanned,
       session.sent_check,
       session.frozen !== undefined && session.sent_path === path,
+      capped,
     );
     if (!piece || piece === "changed" || piece === "replaced") return { stop: {} };
     // What goes up names only folders the session was judged by. Bytes rewritten in place since

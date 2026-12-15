@@ -1019,7 +1019,7 @@ describe("the upload protocol", () => {
   it("sends a long tail in chunks of at most maxChunkBytes", async () => {
     writeFileSync(transcript(), line("one") + line("two"));
     hooked();
-    await uploader({ maxChunkBytes: 60 }).pass();
+    await uploader().pass();
     appendFileSync(transcript(), line("three") + line("four") + line("five"));
     await uploader({ maxChunkBytes: 60 }).pass();
     expect(server.uploads.slice(1).map((u) => u.transcript)).toEqual([
@@ -1027,6 +1027,48 @@ describe("the upload protocol", () => {
       line("four"),
       line("five"),
     ]);
+  });
+
+  it("sends a long log's first upload in pieces too, in one pass: offset 0, then chunks", async () => {
+    const lines = ["one", "two", "three", "four"].map((t) => line(t));
+    writeFileSync(transcript(), lines.join(""));
+    hooked();
+    server.minLines = 1;
+    await uploader({ maxChunkBytes: 60 }).pass();
+    let offset = 0;
+    expect(server.uploads.map((u) => [u.offset, u.transcript])).toEqual(
+      lines.map((text) => {
+        const at = offset;
+        offset += Buffer.byteLength(text);
+        return [at, text];
+      }),
+    );
+    expect(server.sessions.get("s1")?.text).toBe(lines.join(""));
+    expect(session()).toMatchObject({ stored: true, file_offset: offset, server_offset: offset });
+  });
+
+  it("sends a log whole, as it grew, once the server filtered its first piece", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    // The server takes no session of fewer than two lines: the one-line first piece is filtered.
+    await uploader({ maxChunkBytes: 60 }).pass();
+    expect(server.uploads.map((u) => u.transcript)).toEqual([line("one")]);
+    expect(session()).toMatchObject({ stored: false });
+    appendFileSync(transcript(), line("three"));
+    hooked();
+    await uploader({ maxChunkBytes: 60 }).pass();
+    const all = line("one") + line("two") + line("three");
+    expect(server.uploads.slice(1).map((u) => [u.offset, u.transcript])).toEqual([[0, all]]);
+    expect(server.sessions.get("s1")?.text).toBe(all);
+  });
+
+  it("sends a log whole when its agent's log cannot be sent in chunks", async () => {
+    const whole: CaptureAgent = { ...agent, chunkable: false };
+    const all = line("one") + line("two") + line("three");
+    writeFileSync(transcript(), all);
+    hooked();
+    await uploader({ agents: [whole], maxChunkBytes: 60 }).pass();
+    expect(server.uploads.map((u) => [u.offset, u.transcript])).toEqual([[0, all]]);
   });
 
   it("passes every piece through the pre-redaction seam (F2.4)", async () => {
@@ -2527,10 +2569,14 @@ describe("a pause stops sessions where they are (F9.5, revised 15 Nov 2026)", ()
       }
       return server.ingest(upload, options);
     };
+    // A one-line first piece is a session here, as any 8 MiB one is.
+    server.minLines = 1;
     await uploader({ sink: async () => sink, maxChunkBytes: 60 }).pass();
+    // The whole log again, in pieces as long, up to where the pause stopped it.
     expect(server.uploads.slice(1).map((u) => [u.offset, u.transcript])).toEqual([
       [Buffer.byteLength(head), line("three")],
-      [0, head],
+      [0, line("one")],
+      [Buffer.byteLength(line("one")), line("two")],
     ]);
     expect(server.sessions.get("s1")?.text).toBe(head);
     expect(session()).toMatchObject({
@@ -2540,7 +2586,7 @@ describe("a pause stops sessions where they are (F9.5, revised 15 Nov 2026)", ()
     });
     await resume();
     await uploader().pass();
-    expect(server.uploads).toHaveLength(3);
+    expect(server.uploads).toHaveLength(4);
   });
 
   it("sends a moved transcript and its replace only up to where the session stopped", async () => {
@@ -3613,8 +3659,10 @@ describe("redacting tool calls (capture.redact_tool_calls)", () => {
       .join("");
     writeFileSync(transcript(), whole);
     hooked();
+    // A one-line first piece is a session here, as any 8 MiB one is.
+    server.minLines = 1;
     await redactingUploader({ preRedact, maxChunkBytes: 1 }).pass();
-    // Sent whole first; the rest goes in chunks once the server holds it.
+    // The whole log in pieces first; the rest goes in chunks once the server holds it.
     appendFileSync(transcript(), line(texts[4] as string) + line("six") + line("seven"));
     hooked();
     await redactingUploader({ preRedact, maxChunkBytes: 1 }).pass();
