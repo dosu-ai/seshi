@@ -688,19 +688,19 @@
       "additionalProperties": false
     },
     "limits": {
-      "description": "Size caps, past which a session is refused (422) or an OTLP request (413), and how much ingest one instance takes in at once (429).",
+      "description": "Size caps: past max_upload_bytes a session is refused (422), past the record caps it is stored as several traces, past the OTLP caps a request is refused (413); and how much ingest one instance takes in at once (429).",
       "default": {},
       "type": "object",
       "properties": {
         "max_records": {
           "default": 50000,
-          "description": "Records in one trace.",
+          "description": "Records in one trace; an upload with more is stored as several traces.",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "max_records_bytes": {
-          "description": "JSON bytes of one trace's records.",
+          "description": "JSON bytes of one trace's records; an upload with more is stored as several traces, and only one record larger than this is refused.",
           "default": "32MiB",
           "x-seshi-format": "bytes",
           "anyOf": [

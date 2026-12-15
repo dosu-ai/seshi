@@ -700,8 +700,9 @@ again (the client lost the answer) gets the same answer, status code included, a
 runs twice.
 
 `422` with a code is final for that upload (resending the same bytes cannot succeed), and
-nothing is stored: `unsupported_agent`, `too_large` (over `limits.max_upload_bytes`, or a
-trace over the record caps), `redacted`, `empty` (a blank transcript), `bad_chunk`,
+nothing is stored: `unsupported_agent`, `too_large` (over `limits.max_upload_bytes`, or one
+record larger than `limits.max_records_bytes`; an upload past the record caps is stored as
+several traces of the session instead), `redacted`, `empty` (a blank transcript), `bad_chunk`,
 `normalize_<code>`, `invalid`. A log the adapter reads but finds no conversation in yet (a
 session that has only started) is `filtered`, not an error. `413 too_large` is a request
 body that, decoded (gunzipped), is larger than any upload can need: twice
