@@ -98,6 +98,17 @@ bun scripts/bench/ingest.ts --backlog --sessions 60 --turns 1500 --result-chars 
 so the samples are the worker catching up alone. `--result-chars` adds that many characters to
 each tool result. The summary counts the LanceDB compactions the server logged, by trigger.
 
+`--session-mb` sends one session of about that many MB instead, to find the size of session a
+change lets the server take and what it costs: whole, as a backfill or a first upload sends it,
+or with `--chunk-mb` in pieces as the uploader sends a live session. The summary says whether
+the server stored it (`refused` names the error and the offset it stopped at), each piece's
+latency and the server's peak memory:
+
+```sh
+bun scripts/bench/ingest.ts --session-mb 128 --result-chars 8000              # whole
+bun scripts/bench/ingest.ts --session-mb 600 --chunk-mb 8 --result-chars 8000 # in pieces
+```
+
 ## Scenarios
 
 Where capture paths meet (a pause and a rebuild, a review stub and a replace, a resend after a

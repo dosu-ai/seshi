@@ -7,6 +7,15 @@
  *   bun scripts/bench/ingest.ts [--sessions 300] [--turns 40] [--concurrency 16]
  *     [--backend sqlite|lance] [--toml '<extra seshi.toml lines>'] [--label name]
  *     [--result-chars 0] [--backlog] [--timeout 600] [--out file.json]
+ *   bun scripts/bench/ingest.ts --session-mb 200 [--chunk-mb 8] [--result-chars 8000]
+ *
+ * With --session-mb the run is one session of about that many MB of transcript instead of many
+ * small ones (--sessions and --turns are ignored). It is sent whole, as a backfill or a first
+ * upload is, or with --chunk-mb in pieces of at most that many MB, as seshi's uploader sends a
+ * live session: the first at offset 0, each next from the `bytes_total` the last answer gave.
+ * The summary says whether the server took it (`refused` names the error), how long each piece
+ * took, and the server's peak memory: the numbers to compare when a change moves the size a
+ * session can have.
  *
  * With --backlog the sessions are uploaded to an API-only server first, and the worker starts
  * on them all at once afterwards: a backfill the worker is behind on, measured alone.
@@ -35,10 +44,25 @@ const { values } = parseArgs({
     out: { type: "string" },
     keep: { type: "boolean", default: false },
     backlog: { type: "boolean", default: false },
+    "session-mb": { type: "string", default: "0" },
+    "chunk-mb": { type: "string", default: "0" },
   },
 });
 
-const SESSIONS = Number(values.sessions);
+const MB = 1024 * 1024;
+/** One session of this many MB of transcript instead of `--sessions` of `--turns` (0: off). */
+const SESSION_MB = Number(values["session-mb"]);
+/** With `--session-mb`, the most MB one request carries; 0 sends the session whole. */
+const CHUNK_MB = Number(values["chunk-mb"]);
+for (const [flag, n] of [
+  ["session-mb", SESSION_MB],
+  ["chunk-mb", CHUNK_MB],
+] as const) {
+  if (!Number.isFinite(n) || n < 0) throw new Error(`--${flag} must be 0 or more, not ${n}`);
+}
+if (CHUNK_MB > 0 && SESSION_MB === 0) throw new Error("--chunk-mb needs --session-mb");
+
+const SESSIONS = SESSION_MB > 0 ? 1 : Number(values.sessions);
 const TURNS = Number(values.turns);
 /** Characters added to each tool result, for sessions whose events are large (0: none). */
 const RESULT_CHARS = Number(values["result-chars"]);
@@ -128,6 +152,28 @@ function transcript(session: string, turns: number): string {
     );
   }
   return `${lines.join("\n")}\n`;
+}
+
+/** A transcript of one session, of whole turns, of at least `bytes` bytes. */
+function sized(session: string, bytes: number): string {
+  const per = Buffer.byteLength(transcript(session, 1));
+  return transcript(session, Math.max(1, Math.ceil(bytes / per)));
+}
+
+/** `text` in pieces of whole lines, each at most `bytes` (a longer line alone); 0: one piece. */
+function split(text: string, bytes: number): string[] {
+  if (bytes <= 0) return [text];
+  const pieces: string[] = [];
+  let from = 0;
+  while (from < text.length) {
+    // Characters are bytes here: the transcript is ASCII.
+    let end = text.lastIndexOf("\n", Math.min(text.length, from + bytes) - 1);
+    if (end < from) end = text.indexOf("\n", from);
+    if (end === -1) end = text.length - 1;
+    pieces.push(text.slice(from, end + 1));
+    from = end + 1;
+  }
+  return pieces;
 }
 
 /** `chars` characters of distinct words, or nothing. */
@@ -271,15 +317,22 @@ ${values.toml}
       { length: SESSIONS },
       (_, i) => `${(i + 1).toString(16).padStart(8, "0")}-bench-0000-0000-000000000000`,
     );
-    const bodies = sessions.map((s) =>
-      JSON.stringify({
-        format: "claude-code",
-        encoding: "jsonl",
-        session_id: s,
-        transcript: transcript(s, TURNS),
-      }),
-    );
-    const bytes = bodies.reduce((n, b) => n + b.length, 0);
+    const bodies =
+      SESSION_MB > 0
+        ? []
+        : sessions.map((s) =>
+            JSON.stringify({
+              format: "claude-code",
+              encoding: "jsonl",
+              session_id: s,
+              transcript: transcript(s, TURNS),
+            }),
+          );
+    // One large session: its transcript, and the pieces it is sent in.
+    const large = SESSION_MB > 0 ? sized(sessions[0] as string, SESSION_MB * MB) : "";
+    const pieces = SESSION_MB > 0 ? split(large, CHUNK_MB * MB) : [];
+    const bytes =
+      SESSION_MB > 0 ? Buffer.byteLength(large) : bodies.reduce((n, b) => n + b.length, 0);
 
     // Upload phase.
     const statuses: Record<string, number> = {};
@@ -314,7 +367,61 @@ ${values.toml}
         }
       }
     };
-    const uploadAll = () => Promise.all(Array.from({ length: CONCURRENCY }, worker));
+    const uploadAll = () =>
+      SESSION_MB > 0
+        ? sendPieces()
+        : Promise.all(Array.from({ length: CONCURRENCY }, worker)).then(() => undefined);
+
+    // The large session, piece by piece, each from where the server says the log ends.
+    let refused: { status: number; code?: string; message?: string; at_mb: number } | undefined;
+    let sentBytes = 0;
+    const sendPieces = async () => {
+      let offset = 0;
+      for (const piece of pieces) {
+        for (;;) {
+          const start = performance.now();
+          const res = await fetch(`${url}/v1/sessions`, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${admin.org_key.token}`,
+              "x-seshi-user": "bench",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              format: "claude-code",
+              encoding: "jsonl",
+              session_id: sessions[0],
+              transcript: piece,
+              ...(offset > 0 ? { offset } : {}),
+            }),
+          });
+          const answer = (await res.json().catch(() => ({}))) as {
+            bytes_total?: number;
+            error?: { code?: string; message?: string };
+          };
+          statuses[res.status] = (statuses[res.status] ?? 0) + 1;
+          if (res.status === 429 || res.status === 503) {
+            retries++;
+            const after = Number(res.headers.get("retry-after") ?? "1");
+            await sleep((Number.isFinite(after) ? after : 1) * 1000);
+            continue;
+          }
+          latencies.push(performance.now() - start);
+          if (res.status >= 300) {
+            refused = {
+              status: res.status,
+              code: answer.error?.code,
+              message: answer.error?.message,
+              at_mb: +(offset / MB).toFixed(1),
+            };
+            return;
+          }
+          offset = answer.bytes_total ?? offset + Buffer.byteLength(piece);
+          sentBytes = offset;
+          break;
+        }
+      }
+    };
 
     // A backlog: the index caught up on nothing, then every session uploaded with no worker
     // running, then the worker started on them.
@@ -372,8 +479,9 @@ ${values.toml}
       status = await res.json();
       const jobs = (status as { jobs?: { name: string; backlog?: Record<string, number> }[] }).jobs;
       const search = jobs?.find((j) => j.name === "search-index");
-      if ((search?.backlog?.sessions ?? 0) >= SESSIONS) {
-        indexedAt = performance.now() - t0;
+      // A refused session is never indexed: nothing to wait for.
+      if (refused || (search?.backlog?.sessions ?? 0) >= SESSIONS) {
+        if (!refused) indexedAt = performance.now() - t0;
         break;
       }
       await sleep(500);
@@ -419,7 +527,16 @@ ${values.toml}
         peak: Math.round(Math.max(...rss) / 1048576),
         end: Math.round((rss.at(-1) ?? 0) / 1048576),
       },
-      ...(indexedAt === undefined ? { last_status: status } : {}),
+      ...(SESSION_MB > 0
+        ? {
+            session_mb: +(bytes / MB).toFixed(1),
+            chunk_mb: CHUNK_MB || undefined,
+            pieces: pieces.length,
+            stored_mb: +(sentBytes / MB).toFixed(1),
+            refused,
+          }
+        : {}),
+      ...(indexedAt === undefined && !refused ? { last_status: status } : {}),
     };
     console.log(JSON.stringify(summary, null, 2));
     if (values.out) writeFileSync(values.out, `${JSON.stringify({ summary, samples }, null, 1)}\n`);
