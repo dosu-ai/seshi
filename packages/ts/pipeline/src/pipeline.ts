@@ -67,6 +67,7 @@ import {
   getSession,
   getTrace,
   type IngestMetadata,
+  type IngestResult,
   ingest,
   recordProgress,
   type StubInput,
@@ -423,7 +424,7 @@ interface Slice {
 
 /** The JSON bytes of `record` as one element of the records array `ingest` measures. */
 function recordBytes(record: NormalizedRecord): number {
-  return Buffer.byteLength(JSON.stringify(record), "utf8");
+  return utf8Length(JSON.stringify(record));
 }
 
 /**
@@ -1307,17 +1308,50 @@ export class Pipeline {
       write = [...plan.write.slice(0, lead), ...decision.records];
     }
     const calls = redactLlmCalls(run.redactor, callsFor(write, plan.llm_calls));
-    const pull_requests = storedLinks(plan.pull_requests, write, run.redactor);
     const summary = withCounts(plan.summary, calls.counts);
-    const slices = sliceWrite(plan, write, this.resumedHash(run, plan), this.limits) ?? [
-      {
-        records: write,
-        ...(plan.continuation ? { continuation: plan.continuation } : {}),
-        normalized: plan.normalized,
-      },
-    ];
+    const note = "note" in decision ? decision.note : undefined;
+    // As one trace first: ingest refuses one past `[limits]` before it writes anything, and
+    // only then is the write measured and split.
+    const one: Slice = {
+      records: write,
+      ...(plan.continuation ? { continuation: plan.continuation } : {}),
+      normalized: plan.normalized,
+    };
+    let slices = [one];
+    let written: { final: IngestResult; records: number; events: number; stored: boolean };
+    try {
+      written = await this.writeSlices(run, plan, slices, write, calls.calls, summary);
+    } catch (err) {
+      if (!(err instanceof IngestRejected && err.code === "too_large")) throw err;
+      const split = sliceWrite(plan, write, this.resumedHash(run, plan), this.limits);
+      if (!split) throw err;
+      slices = split;
+      written = await this.writeSlices(run, plan, slices, write, calls.calls, summary);
+    }
+    const { final, records, events, stored } = written;
+    if (final.status === "stored" && note) {
+      await this.writeNote(run, final.content_hash, decision, note);
+    }
+    return {
+      ...final,
+      ...(slices.length > 1 ? { status: stored ? "stored" : final.status, records, events } : {}),
+      ...shippedOf(plan.normalized),
+    };
+  }
 
-    let result: Awaited<ReturnType<typeof ingest>> | undefined;
+  /** `slices` written in order, each its own trace; what the last answered, and what all of
+   * them wrote. */
+  private async writeSlices(
+    run: Run,
+    plan: Plan,
+    slices: readonly Slice[],
+    write: readonly NormalizedRecord[],
+    allCalls: LlmCall[] | undefined,
+    summary: RedactionSummary | undefined,
+  ): Promise<{ final: IngestResult; records: number; events: number; stored: boolean }> {
+    const { envelope } = run;
+    const pull_requests = storedLinks(plan.pull_requests, write, run.redactor);
+    let result: IngestResult | undefined;
     let records = 0;
     let events = 0;
     let stored = false;
@@ -1338,7 +1372,7 @@ export class Pipeline {
               throw new StalePlan();
             }
           };
-      const sliceCalls = slices.length > 1 ? callsFor(slice.records, calls.calls) : calls.calls;
+      const sliceCalls = callsFor(slice.records, allCalls);
       result = await ingest({
         store: this.store,
         owner: run.owner,
@@ -1387,16 +1421,7 @@ export class Pipeline {
       events += result.events;
       if (result.status === "stored") stored = true;
     }
-    const final = result as Awaited<ReturnType<typeof ingest>>;
-    const note = "note" in decision ? decision.note : undefined;
-    if (final.status === "stored" && note) {
-      await this.writeNote(run, final.content_hash, decision, note);
-    }
-    return {
-      ...final,
-      ...(slices.length > 1 ? { status: stored ? "stored" : final.status, records, events } : {}),
-      ...shippedOf(plan.normalized),
-    };
+    return { final: result as IngestResult, records, events, stored };
   }
 
   /** The prefix hash of the session's log where `plan` continues it, resumed from the state the
