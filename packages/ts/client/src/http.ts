@@ -419,14 +419,14 @@ export class HttpSeshi implements Seshi {
     const known = ndjsonKnown(this.transport);
     let takes = known.get(this.server);
     if (!takes) {
-      // Not answered (the server restarting): JSON this time, and asked again next time.
-      takes = authConfig(this.transport).then(
-        (config) => config.uploads?.includes("ndjson") === true,
-        () => {
+      // Not answered, or not readably (the server restarting): JSON this time, and asked again
+      // next time.
+      takes = authConfig(this.transport)
+        .then((config) => config.uploads?.includes("ndjson") === true)
+        .catch(() => {
           known.delete(this.server);
           return false;
-        },
-      );
+        });
       known.set(this.server, takes);
     }
     return takes;
