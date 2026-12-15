@@ -102,7 +102,7 @@ each tool result. The summary counts the LanceDB compactions the server logged, 
 change lets the server take and what it costs: whole, as a backfill or a first upload sends it,
 or with `--chunk-mb` in pieces as the uploader sends a live session. The summary says whether
 the server stored it (`refused` names the error and the offset it stopped at), each piece's
-latency and the server's peak memory:
+latency (`piece_ms`) and the server's peak memory:
 
 ```sh
 bun scripts/bench/ingest.ts --session-mb 128 --result-chars 8000              # whole

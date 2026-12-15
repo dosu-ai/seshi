@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { spawn } from "node:child_process";
 /**
  * Benchmark a backfill against a real `seshi serve`: many sessions uploaded at once, then the
  * worker indexing them for search. It samples the server's CPU and memory the whole time and
@@ -11,12 +10,13 @@ import { spawn } from "node:child_process";
  *   bun scripts/bench/ingest.ts --session-mb 200 [--chunk-mb 8] [--result-chars 8000]
  *
  * With --session-mb the run is one session of about that many MB of transcript instead of many
- * small ones (--sessions and --turns are ignored). It is sent whole, as a backfill or a first
- * upload is, or with --chunk-mb in pieces of at most that many MB, as seshi's uploader sends a
- * live session: the first at offset 0, each next from the `bytes_total` the last answer gave.
- * The summary says whether the server took it (`refused` names the error), how long each piece
- * took, and the server's peak memory: the numbers to compare when a change moves the size a
- * session can have.
+ * small ones (--sessions, --turns and --concurrency are ignored). It is sent whole, as a
+ * backfill or a first upload is, or with --chunk-mb in pieces of at most that many MB, as
+ * seshi's uploader sends a live session: the first at offset 0, each next from the
+ * `bytes_total` the last answer gave.
+ * The summary says whether the server took it (`refused` names the error, status 0 for a
+ * connection it closed), how long each piece took (`piece_ms`), and the server's peak memory:
+ * the numbers to compare when a change moves the size a session can have.
  *
  * With --backlog the sessions are uploaded to an API-only server first, and the worker starts
  * on them all at once afterwards: a backfill the worker is behind on, measured alone.
@@ -25,6 +25,7 @@ import { spawn } from "node:child_process";
  * Retry-After (1 s without one). Everything lives in a temporary folder, removed at the end.
  * Linux only: it reads /proc for the server's CPU time and resident memory.
  */
+import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -93,14 +94,16 @@ function freePort(): Promise<number> {
 
 /** A Claude Code transcript of `turns` turns, each about 1.5 KB (plus `RESULT_CHARS` in each
  * tool result): a user ask, an assistant answer with a tool call, its result. Distinct words
- * per session so the index has work. */
-function transcript(session: string, turns: number): string {
+ * per session so the index has work. With `size`, as many whole turns as reach `size.bytes`
+ * instead, then one more user line saying `size.end`. */
+function transcript(session: string, turns: number, size?: { bytes: number; end: string }): string {
   const lines: string[] = [];
+  let bytes = 0;
   const start = Date.parse("2026-11-01T00:00:00Z");
   let tick = 0;
   const stamp = () => new Date(start + 1000 * tick++).toISOString();
   const cwd = "/home/bench/project";
-  for (let i = 0; i < turns; i++) {
+  for (let i = 0; size ? bytes < size.bytes : i < turns; i++) {
     const words = Array.from({ length: 60 }, (_, w) => `w${session.slice(0, 6)}x${i}y${w}`).join(
       " ",
     );
@@ -150,14 +153,21 @@ function transcript(session: string, turns: number): string {
         },
       }),
     );
+    // Characters are bytes: the transcript is ASCII.
+    for (const line of lines.slice(-3)) bytes += line.length + 1;
+  }
+  if (size) {
+    lines.push(
+      JSON.stringify({
+        type: "user",
+        uuid: `${session}-end`,
+        timestamp: stamp(),
+        sessionId: session,
+        message: { role: "user", content: size.end },
+      }),
+    );
   }
   return `${lines.join("\n")}\n`;
-}
-
-/** A transcript of one session, of whole turns, of at least `bytes` bytes. */
-function sized(session: string, bytes: number): string {
-  const per = Buffer.byteLength(transcript(session, 1));
-  return transcript(session, Math.max(1, Math.ceil(bytes / per)));
 }
 
 /** `text` in pieces of whole lines, each at most `bytes` (a longer line alone); 0: one piece. */
@@ -328,120 +338,96 @@ ${values.toml}
               transcript: transcript(s, TURNS),
             }),
           );
-    // One large session: its transcript, and the pieces it is sent in.
     // One large session, ending with a user line that names a word no other line has: a search
     // finds it once the index has read the last piece, whatever piece the cut leaves it in.
     // (A plain word: a long random one would look like a secret and be redacted.)
     const lastWord = "benchfinalturn";
-    const body = SESSION_MB > 0 ? sized(sessions[0] as string, SESSION_MB * MB) : "";
-    const lastTurnAt = body
-      ? (
-          JSON.parse(body.slice(body.lastIndexOf("\n", body.length - 2) + 1)) as {
-            timestamp: string;
-          }
-        ).timestamp
-      : "";
-    const large = body
-      ? `${body}${JSON.stringify({
-          type: "user",
-          uuid: `${sessions[0]}-end`,
-          timestamp: new Date(Date.parse(lastTurnAt) + 1000).toISOString(),
-          sessionId: sessions[0],
-          message: { role: "user", content: `That is all for now: ${lastWord}` },
-        })}\n`
-      : "";
-    const pieces = SESSION_MB > 0 ? split(large, CHUNK_MB * MB) : [];
-    const bytes =
-      SESSION_MB > 0 ? Buffer.byteLength(large) : bodies.reduce((n, b) => n + b.length, 0);
+    const pieces =
+      SESSION_MB > 0
+        ? split(
+            transcript(sessions[0] as string, 0, {
+              bytes: SESSION_MB * MB,
+              end: `That is all for now: ${lastWord}`,
+            }),
+            CHUNK_MB * MB,
+          )
+        : [];
+    const bytes = (SESSION_MB > 0 ? pieces : bodies).reduce((n, b) => n + b.length, 0);
 
-    // Upload phase.
+    // Upload phase: each request retried on 429 and 503 after the server's Retry-After, as
+    // seshi's uploader does.
     const statuses: Record<string, number> = {};
     const latencies: number[] = [];
     let retries = 0;
+    const post = async (body: string): Promise<{ status: number; answer: unknown }> => {
+      for (;;) {
+        const start = performance.now();
+        const res = await fetch(`${url}/v1/sessions`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${admin.org_key.token}`,
+            "x-seshi-user": "bench",
+            "content-type": "application/json",
+          },
+          body,
+        });
+        const answer = await res.json().catch(() => ({}));
+        statuses[res.status] = (statuses[res.status] ?? 0) + 1;
+        if (res.status === 429 || res.status === 503) {
+          retries++;
+          const after = Number(res.headers.get("retry-after") ?? "1");
+          await sleep((Number.isFinite(after) ? after : 1) * 1000);
+          continue;
+        }
+        latencies.push(performance.now() - start);
+        return { status: res.status, answer };
+      }
+    };
     let next = 0;
     const worker = async () => {
-      for (;;) {
-        const i = next++;
-        if (i >= bodies.length) return;
-        for (;;) {
-          const start = performance.now();
-          const res = await fetch(`${url}/v1/sessions`, {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${admin.org_key.token}`,
-              "x-seshi-user": "bench",
-              "content-type": "application/json",
-            },
-            body: bodies[i],
-          });
-          await res.arrayBuffer();
-          statuses[res.status] = (statuses[res.status] ?? 0) + 1;
-          if (res.status === 429 || res.status === 503) {
-            retries++;
-            const after = Number(res.headers.get("retry-after") ?? "1");
-            await sleep((Number.isFinite(after) ? after : 1) * 1000);
-            continue;
-          }
-          latencies.push(performance.now() - start);
-          break;
+      for (let i = next++; i < bodies.length; i = next++) await post(bodies[i] as string);
+    };
+
+    // The large session, piece by piece, each from where the server says the log ends.
+    let refused: { status: number; code?: string; message?: string; at_mb: number } | undefined;
+    let offset = 0;
+    const sendPieces = async () => {
+      for (const piece of pieces) {
+        const body = JSON.stringify({
+          format: "claude-code",
+          encoding: "jsonl",
+          session_id: sessions[0],
+          transcript: piece,
+          ...(offset > 0 ? { offset } : {}),
+        });
+        let sent: Awaited<ReturnType<typeof post>>;
+        try {
+          sent = await post(body);
+        } catch (err) {
+          // A server refusing a long body can close the connection before it is all sent.
+          refused = { status: 0, message: String(err), at_mb: +(offset / MB).toFixed(1) };
+          return;
         }
+        const answer = sent.answer as {
+          bytes_total?: number;
+          error?: { code?: string; message?: string };
+        };
+        if (sent.status >= 300) {
+          refused = {
+            status: sent.status,
+            code: answer.error?.code,
+            message: answer.error?.message,
+            at_mb: +(offset / MB).toFixed(1),
+          };
+          return;
+        }
+        offset = answer.bytes_total ?? offset + piece.length;
       }
     };
     const uploadAll = () =>
       SESSION_MB > 0
         ? sendPieces()
         : Promise.all(Array.from({ length: CONCURRENCY }, worker)).then(() => undefined);
-
-    // The large session, piece by piece, each from where the server says the log ends.
-    let refused: { status: number; code?: string; message?: string; at_mb: number } | undefined;
-    let sentBytes = 0;
-    const sendPieces = async () => {
-      let offset = 0;
-      for (const piece of pieces) {
-        for (;;) {
-          const start = performance.now();
-          const res = await fetch(`${url}/v1/sessions`, {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${admin.org_key.token}`,
-              "x-seshi-user": "bench",
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              format: "claude-code",
-              encoding: "jsonl",
-              session_id: sessions[0],
-              transcript: piece,
-              ...(offset > 0 ? { offset } : {}),
-            }),
-          });
-          const answer = (await res.json().catch(() => ({}))) as {
-            bytes_total?: number;
-            error?: { code?: string; message?: string };
-          };
-          statuses[res.status] = (statuses[res.status] ?? 0) + 1;
-          if (res.status === 429 || res.status === 503) {
-            retries++;
-            const after = Number(res.headers.get("retry-after") ?? "1");
-            await sleep((Number.isFinite(after) ? after : 1) * 1000);
-            continue;
-          }
-          latencies.push(performance.now() - start);
-          if (res.status >= 300) {
-            refused = {
-              status: res.status,
-              code: answer.error?.code,
-              message: answer.error?.message,
-              at_mb: +(offset / MB).toFixed(1),
-            };
-            return;
-          }
-          offset = answer.bytes_total ?? offset + Buffer.byteLength(piece);
-          sentBytes = offset;
-          break;
-        }
-      }
-    };
 
     // A backlog: the index caught up on nothing, then every session uploaded with no worker
     // running, then the worker started on them.
@@ -490,34 +476,36 @@ ${values.toml}
     }
 
     // Index phase: wait until search has every session, and the indexer has nothing waiting.
+    // A refused session is never indexed: nothing to wait for.
     const asAdmin = { authorization: `Bearer ${admin.admin.token}` };
-    const upToDate = async (): Promise<boolean> => {
-      if (SESSION_MB === 0 || refused) return true;
-      const res = await fetch(
-        `${url}/v1/search?q=${lastWord}&owner=bench&since=2000-01-01T00:00:00Z`,
-        { headers: asAdmin },
-      );
-      if (!res.ok) return false;
-      const answer = (await res.json()) as { results?: unknown[] };
-      return (answer.results?.length ?? 0) > 0;
-    };
     let indexedAt: number | undefined;
     let status: unknown;
-    while (performance.now() - t0 < TIMEOUT_MS) {
-      const res = await fetch(`${url}/v1/admin/jobs`, {
-        headers: { authorization: `Bearer ${admin.admin.token}` },
-      });
+    let searchedAt = 0;
+    while (!refused && performance.now() - t0 < TIMEOUT_MS) {
+      const res = await fetch(`${url}/v1/admin/jobs`, { headers: asAdmin });
       status = await res.json();
       const jobs = (status as { jobs?: { name: string; backlog?: Record<string, number> }[] }).jobs;
       const search = jobs?.find((j) => j.name === "search-index");
-      // A refused session is never indexed: nothing to wait for. Otherwise every session is in
-      // the index and, for the one large session, a search finds its last line's word: the
-      // session's row is there from its first piece on, so neither it nor the index's counts
-      // say whether the index has read the last piece. This needs user messages indexed (the
-      // default `[search] events`); without them the wait runs to --timeout.
-      const indexed = (search?.backlog?.sessions ?? 0) >= SESSIONS && (await upToDate());
-      if (refused || indexed) {
-        if (!refused) indexedAt = performance.now() - t0;
+      let indexed = (search?.backlog?.sessions ?? 0) >= SESSIONS;
+      // The one large session's row is there from its first piece on, so neither it nor the
+      // index's counts say whether the index has read the last piece: a search for its last
+      // line's word does. It needs user messages indexed (the default `[search] events`);
+      // without them the wait runs to --timeout. At most every 2 s, to keep the load it adds
+      // to the server measured small.
+      if (indexed && SESSION_MB > 0) {
+        indexed = false;
+        if (performance.now() - searchedAt >= 2000) {
+          searchedAt = performance.now();
+          const found = await fetch(
+            `${url}/v1/search?q=${lastWord}&owner=bench&since=2000-01-01T00:00:00Z`,
+            { headers: asAdmin },
+          );
+          const answer = found.ok ? ((await found.json()) as { results?: unknown[] }) : {};
+          indexed = (answer.results?.length ?? 0) > 0;
+        }
+      }
+      if (indexed) {
+        indexedAt = performance.now() - t0;
         break;
       }
       await sleep(500);
@@ -531,16 +519,17 @@ ${values.toml}
 
     const cpus = samples.map((s) => s.cpu).sort((a, b) => a - b);
     const rss = samples.map((s) => s.rss);
+    const pieceMs = latencies.map(Math.round);
     const lat = latencies.sort((a, b) => a - b);
     const summary = {
       label: values.label || undefined,
       backend: values.backend,
       toml: values.toml || undefined,
       sessions: SESSIONS,
-      turns: TURNS,
+      turns: SESSION_MB > 0 ? undefined : TURNS,
       result_chars: RESULT_CHARS || undefined,
-      concurrency: CONCURRENCY,
-      upload_mb: +(bytes / 1048576).toFixed(1),
+      concurrency: SESSION_MB > 0 ? undefined : CONCURRENCY,
+      upload_mb: +(bytes / MB).toFixed(1),
       upload_s: +((backlogUpload ?? uploadedAt) / 1000).toFixed(1),
       backlog: values.backlog || undefined,
       indexed_s: indexedAt === undefined ? null : +(indexedAt / 1000).toFixed(1),
@@ -560,15 +549,15 @@ ${values.toml}
       },
       compactions: compactions(readFileSync(log).subarray(logFrom).toString("utf8")),
       rss_mb: {
-        peak: Math.round(Math.max(...rss) / 1048576),
-        end: Math.round((rss.at(-1) ?? 0) / 1048576),
+        peak: Math.round(Math.max(...rss) / MB),
+        end: Math.round((rss.at(-1) ?? 0) / MB),
       },
       ...(SESSION_MB > 0
         ? {
-            session_mb: +(bytes / MB).toFixed(1),
             chunk_mb: CHUNK_MB || undefined,
             pieces: pieces.length,
-            stored_mb: +(sentBytes / MB).toFixed(1),
+            piece_ms: pieceMs,
+            stored_mb: +(offset / MB).toFixed(1),
             refused,
           }
         : {}),
