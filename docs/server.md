@@ -577,6 +577,25 @@ id; turning it back on uploads it as a new session (`<id>~1`).
 }
 ```
 
+The same upload can be sent as NDJSON, which spares the server holding the transcript as
+JSON: `Content-Type: application/x-ndjson`, a first line with every field above but
+`transcript` as one JSON object, then the transcript itself, byte for byte as it is on disk
+(gzipped or not, as any body). A JSON upload's transcript is escaped inside a string that the
+server reads whole, copies and parses, about five times the body in memory; an NDJSON body is
+decoded as it arrives and only its first line is parsed. Its cap is `max_upload_bytes` plus
+1 MiB. A server that takes it lists `ndjson` in `uploads` (`GET /v1/auth/config`); the uploader
+and `HttpSeshi` send a `jsonl` log of 1 MiB or more that way to such a server, and JSON to any
+other.
+
+```
+POST /v1/sessions
+Content-Type: application/x-ndjson
+
+{"format":"claude-code","session_id":"…","project":"github.com/acme/widget"}
+{"type":"user","message":{…}}
+{"type":"assistant","message":{…}}
+```
+
 The server builds the envelope the upload stands for (source id `upload`) and runs it through
 the pipeline. Nothing is written until every stage has run. Before any of them, a session whose
 `repo` the org's exclude list names ([config.md](config.md#the-orgs-exclude-list-capture-exclude))
