@@ -9,10 +9,12 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   applyFileChanges,
+  attachStatusLine,
   type CaptureAgent,
   type CaptureHost,
   claudeStyleHooks,
   commandLine,
+  detachStatusLine,
   expandTilde,
   type FileChange,
   type HookCapture,
@@ -27,13 +29,19 @@ import {
   isSeshiHook,
   jsonText,
   legacyHookPrograms,
+  legacyStatusLine,
   onPath,
   plannedJson,
+  plannedText,
   planSkill,
   readJsonConfig,
+  readTextFile,
   removeSkill,
+  type StatusLineTarget,
   skillStatus,
+  statusLineNotes,
   type TranscriptInfo,
+  writeFileAtomic,
   writeJsonConfig,
 } from "@seshi/kit";
 
@@ -228,19 +236,147 @@ function ourEvents(config: Record<string, unknown>, context: InstallContext): st
   });
 }
 
+/** grok's own config, whose `[ui.status_line]` takes Claude Code's fields (`type`, `command`,
+ * `padding`) and gets its payload. seshi changes only that table. */
+export function configPath(host: CaptureHost): string {
+  return join(grokHome(host), "config.toml");
+}
+
+function statusTarget(host: CaptureHost): StatusLineTarget {
+  return {
+    label: "grok",
+    chain: join(grokHome(host), "seshi-statusline.json"),
+    args: ["--agent", AGENT],
+  };
+}
+
+type Table = Record<string, unknown>;
+
+/** The `[ui.status_line]` table's lines in `text`: from its header to the next table or the end. */
+function statusLineBlock(text: string): { start: number; end: number } | null {
+  const header = /^[ \t]*\[[ \t]*ui[ \t]*\.[ \t]*status_line[ \t]*\][ \t]*(#.*)?$/m.exec(text);
+  if (!header) return null;
+  const after = header.index + header[0].length;
+  const next = /^[ \t]*\[/m.exec(text.slice(after));
+  return { start: header.index, end: next ? after + next.index : text.length };
+}
+
+/** A TOML value for one of the table's settings: a string, a number, a boolean or a list of
+ * strings, which is all grok reads there. */
+function tomlValue(value: unknown): string {
+  if (typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
+    return `[${value.map((item) => JSON.stringify(item)).join(", ")}]`;
+  }
+  throw new Error(
+    `grok's [ui.status_line] holds a value seshi cannot write: ${JSON.stringify(value)}`,
+  );
+}
+
+function parsedStatusLine(text: string, path: string): Table | undefined {
+  let parsed: unknown;
+  try {
+    parsed = Bun.TOML.parse(text);
+  } catch (err) {
+    throw new Error(
+      `${path} is not valid TOML (${(err as Error).message}); fix it, then run again`,
+    );
+  }
+  const ui = isObject(parsed) ? parsed.ui : undefined;
+  const line = isObject(ui) ? ui.status_line : undefined;
+  return isObject(line) ? line : undefined;
+}
+
+/** `text` with `[ui.status_line]` set to `table` (removed when undefined), checked by parsing it
+ * back; the rest of the file is left as written. */
+export function withStatusLine(text: string, path: string, table: Table | undefined): string {
+  const block = statusLineBlock(text);
+  if (!block && parsedStatusLine(text, path) !== undefined) {
+    throw new Error(
+      `${path} sets ui.status_line outside a [ui.status_line] table; edit it by hand`,
+    );
+  }
+  const written = table
+    ? `[ui.status_line]\n${Object.entries(table)
+        .map(([key, value]) => `${key} = ${tomlValue(value)}`)
+        .join("\n")}\n`
+    : "";
+  let next: string;
+  if (block) {
+    let head = text.slice(0, block.start);
+    const tail = text.slice(block.end);
+    // The blank line install put before a table it added at the end goes with it.
+    if (!written && !tail && head.endsWith("\n\n")) head = head.slice(0, -1);
+    next = head + written + (written && tail ? "\n" : "") + tail;
+  } else if (!table) next = text;
+  else
+    next = `${text}${text === "" || text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n"}${written}`;
+  if (JSON.stringify(parsedStatusLine(next, path)) !== JSON.stringify(table)) {
+    throw new Error(`could not edit [ui.status_line] in ${path} safely; edit it by hand`);
+  }
+  return next;
+}
+
+/** grok's status line as the kit's helpers take it: absent when off, as grok reads `disabled`. */
+function statusSettings(path: string): { text: string; settings: Record<string, unknown> } {
+  const text = readTextFile(path) ?? "";
+  const line = parsedStatusLine(text, path);
+  const off = !line || /^(disabled|off|none|hidden)$/.test(String(line.type ?? "disabled"));
+  return { text, settings: off ? {} : { statusLine: line } };
+}
+
+const isBuiltin = (settings: Record<string, unknown>) =>
+  isObject(settings.statusLine) && settings.statusLine.type === "builtin";
+
+const BUILTIN_NOTE =
+  "grok's status line is its built-in row, which seshi leaves as it is: set [ui.status_line] type = \"command\" in grok's config.toml, then run seshi capture install grok to show Session Capture";
+
+/** The config with seshi's status line in it, and someone else's to keep beside it. */
+function statusLineConfig(context: InstallContext) {
+  const path = configPath(context);
+  const { text, settings } = statusSettings(path);
+  const target = statusTarget(context);
+  if (isBuiltin(settings)) return { path, text, next: text, target, notes: [BUILTIN_NOTE] };
+  const attached = attachStatusLine(
+    settings,
+    context.command,
+    target,
+    installedCommandLines(context, skillsDir(context)),
+  );
+  const next = withStatusLine(text, path, settings.statusLine as Table);
+  return { path, text, next, target, ...attached };
+}
+
 /** The changes uninstall makes, worked out without making them. */
 function planUninstall(context: InstallContext): FileChange[] {
+  const changes: FileChange[] = [];
+  const former = installedCommandLines(context, skillsDir(context));
   const path = hookFilePath(context);
   const config = existsSync(path) ? readJsonConfig(path) : {};
-  if (ourEvents(config, context).length === 0) return [];
-  const others = othersHooks(config, installedCommandLines(context, skillsDir(context)));
-  const extra = Object.keys(config).some((key) => key !== "hooks");
-  // Removed when nothing but seshi's was in it.
-  return [
-    Object.keys(others).length > 0 || extra
-      ? { path, text: jsonText({ ...config, hooks: others }) }
-      : { path },
-  ];
+  if (ourEvents(config, context).length > 0) {
+    const others = othersHooks(config, former);
+    const extra = Object.keys(config).some((key) => key !== "hooks");
+    // Removed when nothing but seshi's was in it.
+    changes.push(
+      Object.keys(others).length > 0 || extra
+        ? { path, text: jsonText({ ...config, hooks: others }) }
+        : { path },
+    );
+  }
+  const toml = configPath(context);
+  if (existsSync(toml)) {
+    const { text, settings } = statusSettings(toml);
+    const status = detachStatusLine(settings, statusTarget(context), context.command, former);
+    if (status.touched) {
+      changes.push({
+        path: toml,
+        text: withStatusLine(text, toml, settings.statusLine as Table | undefined),
+      });
+    }
+    changes.push(...status.remove.map((file) => ({ path: file })));
+  }
+  return changes;
 }
 
 export const grokInstaller: Installer = {
@@ -253,7 +389,7 @@ export const grokInstaller: Installer = {
         const groups = isObject(table) ? table[event] : undefined;
         return Array.isArray(groups) ? groups.flatMap(commandsOf) : [];
       },
-      () => false,
+      legacyStatusLine(statusSettings(configPath(context)).settings, statusTarget(context)),
       installedCommandLines(context, skillsDir(context)),
     );
   },
@@ -262,12 +398,26 @@ export const grokInstaller: Installer = {
 
   async install(context: InstallContext): Promise<InstallReport> {
     const hooks = hookFilePath(context);
+    const status = statusLineConfig(context);
     const hooked = writeJsonConfig(hooks, hookFile(readJsonConfig(hooks), context));
+    const chained =
+      status.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
+    const lined = status.next !== status.text;
+    if (lined) writeFileAtomic(status.path, status.next);
     const skill = installSkill(skillsDir(context), context.command);
-    return { changed: [...(hooked ? [hooks] : []), ...skill.changed], notes: skill.notes };
+    return {
+      changed: [
+        ...(hooked ? [hooks] : []),
+        ...(lined ? [status.path] : []),
+        ...(chained ? [status.target.chain] : []),
+        ...skill.changed,
+      ],
+      notes: [...status.notes, ...skill.notes],
+    };
   },
 
   async plan(context: InstallContext): Promise<InstallPlan> {
+    const status = statusLineConfig(context);
     const skill = planSkill(skillsDir(context), context.command);
     return {
       files: [
@@ -276,9 +426,21 @@ export const grokInstaller: Installer = {
           hookFile(readJsonConfig(hookFilePath(context)), context),
           "seshi's hooks",
         ),
+        ...(status.next !== status.text
+          ? [plannedText(status.path, status.next, "seshi's status line")]
+          : []),
+        ...(status.chain
+          ? [
+              plannedJson(
+                status.target.chain,
+                status.chain,
+                "your status line, which seshi's runs first",
+              ),
+            ]
+          : []),
         ...skill.files,
       ],
-      notes: skill.notes,
+      notes: [...status.notes, ...skill.notes],
     };
   },
 
@@ -295,6 +457,7 @@ export const grokInstaller: Installer = {
     const ours = present ? ourEvents(readJsonConfig(path), context) : [];
     const missing = GROK_EVENTS.filter((event) => !ours.includes(event));
     const skill = skillStatus(skillsDir(context));
+    const { settings } = statusSettings(configPath(context));
     return {
       installed: present && missing.length === 0,
       files: [{ path, present, ours: ours.length > 0 }, skill.file],
@@ -302,6 +465,15 @@ export const grokInstaller: Installer = {
         ...(ours.length > 0 && missing.length > 0
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install ${AGENT}`]
           : []),
+        ...(isBuiltin(settings)
+          ? [BUILTIN_NOTE]
+          : statusLineNotes(
+              settings,
+              statusTarget(context),
+              AGENT,
+              context.command,
+              installedCommandLines(context, skillsDir(context)),
+            )),
         ...skill.notes,
       ],
     };

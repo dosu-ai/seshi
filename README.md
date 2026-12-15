@@ -176,7 +176,7 @@ Everything else is in [docs/](docs/README.md).
 | Factory Droid CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
 | Grok Build editor (formerly Cursor) | ✓ | Status bar extension | `/session-capture`, or a click on the status bar | ✓ |
 | Grok Build CLI (formerly Cursor CLI) | ✓ | Status line | `/session-capture` | ✓ |
-| grok CLI, xAI's terminal agent (preview) | ✓ | `/session-capture status` | `/session-capture` | ✓ |
+| grok CLI, xAI's terminal agent (preview) | ✓ | Status line | `/session-capture` | ✓ |
 | OpenCode (1.x and 2.x) | ✓ | Beside the prompt; a notice when the session starts | `/session-capture` | ✓ |
 | pi | ✓ | Footer | `/session-capture` | ✓ |
 | Oh My Pi, OpenClaw | — | — | — | ✓ |

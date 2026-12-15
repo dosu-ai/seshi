@@ -1,7 +1,8 @@
 # grok CLI capture
 
-`seshi capture install grok` writes `~/.grok/hooks/seshi.json`, a hook file of seshi's own, and
-the `/session-capture` skill into `~/.grok/skills/`. grok runs the hooks at Stop, StopCancelled,
+`seshi capture install grok` writes `~/.grok/hooks/seshi.json`, a hook file of seshi's own, the
+status line into `[ui.status_line]` of `~/.grok/config.toml`, and the `/session-capture` skill
+into `~/.grok/skills/`. grok runs the hooks at Stop, StopCancelled,
 SubagentStop, PreCompact and SessionEnd, and seshi uploads
 `~/.grok/sessions/<folder, URL-encoded>/<id>/updates.jsonl`. A subagent is a session of its own,
 linked to the one whose folder holds `subagents/<id>/`. grok runs with a custom model and no xAI
@@ -9,8 +10,10 @@ account, so `scripts/grok-model.ts` stands in for it; not part of CI.
 
 ## Sub-features
 
-- `gk-install`: install writes the hook file and the skill and keeps the person's own hooks in
-  it; `capture uninstall grok` removes seshi's, and the file when nothing else is in it.
+- `gk-install`: install writes the hook file, the status line and the skill, keeps the person's
+  own hooks and runs their status line first; `capture uninstall grok` removes seshi's and puts
+  their status line back. grok's built-in row is left as it is.
+- `gk-status`: the interactive `grok` shows `Session Capture ◉` in its status row.
 - `gk-live`: a grok session reaches the store: its prompts as the person's, grok's own notes to
   the model labelled `synthetic`, each tool call with its result, a command that exited non-zero
   failed, and reasoning.

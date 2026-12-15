@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { type CaptureHost, hookHandler, type InstallContext } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  configPath,
   GROK_CAPTURE,
   GROK_EVENTS,
   grokInstaller,
@@ -140,7 +141,11 @@ describe("grok's installer", () => {
     const theirs = { hooks: [{ type: "command", command: "say done" }] };
     writeFileSync(hooks, JSON.stringify({ hooks: { Stop: [theirs] } }));
 
-    expect((await grokInstaller.install(context)).changed).toEqual([hooks, skill()]);
+    expect((await grokInstaller.install(context)).changed).toEqual([
+      hooks,
+      configPath(context),
+      skill(),
+    ]);
     const written = JSON.parse(readFileSync(hooks, "utf8"));
     expect(Object.keys(written.hooks).sort()).toEqual([...GROK_EVENTS].sort());
     expect(written.hooks.Stop).toEqual([
@@ -151,7 +156,11 @@ describe("grok's installer", () => {
     expect(await grokInstaller.status(context)).toMatchObject({ installed: true, notes: [] });
     expect((await grokInstaller.install(context)).changed).toEqual([]);
 
-    expect((await grokInstaller.uninstall(context)).changed).toEqual([hooks, skill()]);
+    expect((await grokInstaller.uninstall(context)).changed).toEqual([
+      hooks,
+      configPath(context),
+      skill(),
+    ]);
     expect(JSON.parse(readFileSync(hooks, "utf8"))).toEqual({ hooks: { Stop: [theirs] } });
     expect(existsSync(skill())).toBe(false);
     expect(await grokInstaller.status(context)).toMatchObject({ installed: false });
@@ -161,5 +170,82 @@ describe("grok's installer", () => {
     await grokInstaller.install(context);
     await grokInstaller.uninstall(context);
     expect(existsSync(hookFilePath(context))).toBe(false);
+  });
+
+  describe("status line", () => {
+    const OURS = "/opt/seshi/bin/seshi statusline --agent grok";
+    const config = () => readFileSync(configPath(context), "utf8");
+    const toml = (text: string) => Bun.TOML.parse(text) as { ui?: { status_line?: unknown } };
+    const write = (text: string) => {
+      mkdirSync(join(home, ".grok"), { recursive: true });
+      writeFileSync(configPath(context), text);
+    };
+    const chain = () => join(home, ".grok", "seshi-statusline.json");
+
+    it("adds [ui.status_line] to grok's config and takes it out, leaving the rest as written", async () => {
+      const before = '[models]\ndefault = "grok-4.5" # mine\n\n[ui]\ntheme = "dark"\n';
+      write(before);
+      await grokInstaller.install(context);
+      expect(config().startsWith(before)).toBe(true);
+      expect(toml(config()).ui?.status_line).toEqual({
+        type: "command",
+        command: OURS,
+        padding: 0,
+      });
+      expect(await grokInstaller.status(context)).toMatchObject({ installed: true, notes: [] });
+      await grokInstaller.uninstall(context);
+      expect(config()).toBe(before);
+    });
+
+    it("runs someone else's status line first, and puts it back", async () => {
+      const before =
+        '[ui.status_line]\ntype = "command"\ncommand = "~/.grok/line.sh"\nrefresh_interval = 30\n\n[models]\ndefault = "grok-4.5"\n';
+      write(before);
+      const report = await grokInstaller.install(context);
+      expect(report.changed).toContain(chain());
+      expect(toml(config()).ui?.status_line).toEqual({
+        type: "command",
+        command: `${OURS} --chain ${chain()}`,
+        refresh_interval: 30,
+        padding: 0,
+      });
+      expect(JSON.parse(readFileSync(chain(), "utf8")).statusLine).toEqual({
+        type: "command",
+        command: "~/.grok/line.sh",
+        refresh_interval: 30,
+      });
+      expect(config()).toContain('[models]\ndefault = "grok-4.5"\n');
+      await grokInstaller.uninstall(context);
+      expect(toml(config()).ui?.status_line).toEqual({
+        type: "command",
+        command: "~/.grok/line.sh",
+        refresh_interval: 30,
+      });
+      expect(existsSync(chain())).toBe(false);
+    });
+
+    it("leaves grok's built-in row, and says how to show Session Capture", async () => {
+      const before = '[ui.status_line]\ntype = "builtin"\nitems = ["cwd", "model"]\n';
+      write(before);
+      const report = await grokInstaller.install(context);
+      expect(config()).toBe(before);
+      expect(report.notes.join("\n")).toContain("built-in row");
+      expect((await grokInstaller.status(context)).notes.join("\n")).toContain("built-in row");
+    });
+
+    it("takes the row a disabled one leaves", async () => {
+      write('[ui.status_line]\ntype = "disabled"\n');
+      await grokInstaller.install(context);
+      expect(toml(config()).ui?.status_line).toEqual({
+        type: "command",
+        command: OURS,
+        padding: 0,
+      });
+    });
+
+    it("refuses to edit a status line set another way", async () => {
+      write('[ui]\nstatus_line = { type = "command", command = "x" }\n');
+      await expect(grokInstaller.install(context)).rejects.toThrow("edit it by hand");
+    });
   });
 });
