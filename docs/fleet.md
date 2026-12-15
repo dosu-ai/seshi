@@ -226,7 +226,7 @@ it reports only the machine's side.
 
 The login entry runs with the OS's default environment, so it wires up each agent in its default
 folder (`~/.claude`, `~/.codex`, …). A user who moves one with `CLAUDE_CONFIG_DIR`,
-`CODEX_HOME` or `COPILOT_HOME` runs `seshi capture install` from their own shell for that agent.
+`CODEX_HOME`, `COPILOT_HOME` or Oh My Pi's `PI_CONFIG_DIR` runs `seshi capture install` from their own shell for that agent.
 
 `seshi managed reconcile [--dry-run] [--json]` does by hand what the login entry does. It refuses
 to run as root: it writes into one user's agent configs, which must stay theirs.
