@@ -273,11 +273,12 @@ function isNdjson(request: Request): boolean {
   return type === NDJSON_UPLOAD;
 }
 
+/** An NDJSON body of more bytes than this (inflated) is followed by a garbage collection. */
+const NDJSON_COLLECT_FROM = 32 * 1024 * 1024;
+
 /** An NDJSON upload's fields, with the rest of the body as its `transcript`. The body is never
  * held as JSON: its bytes become the transcript's text as they arrive (decoded chunk by chunk,
  * so a raw upload's bytes are not kept beside the text), and the first line alone is parsed. */
-/** An NDJSON body longer than this is followed by a garbage collection (`collectGarbage`). */
-const NDJSON_COLLECT_FROM = 32 * 1024 * 1024;
 
 async function readNdjsonUpload(
   request: Request,
@@ -293,7 +294,11 @@ async function readNdjsonUpload(
   // Decoded as it arrives (inflated first, when gzipped), never held as bytes and text at once.
   const parts: string[] = [];
   const decoder = new TextDecoder();
-  const take = (chunk: Uint8Array) => parts.push(decoder.decode(chunk, { stream: true }));
+  let bytes = 0;
+  const take = (chunk: Uint8Array) => {
+    bytes += chunk.byteLength;
+    parts.push(decoder.decode(chunk, { stream: true }));
+  };
   const stream = request.body;
   if (stream && encoding === "gzip") {
     await inflateCapped(
@@ -327,10 +332,10 @@ async function readNdjsonUpload(
   parts.push(decoder.decode());
   const text = parts.join("");
   parts.length = 0;
+  // The decoded parts, now joined into one string, are garbage the runtime would keep until its
+  // heap grew: for a long body, as much again as the log.
+  if (bytes > NDJSON_COLLECT_FROM) collectGarbage();
   const newline = text.indexOf("\n");
-  // The search joined the decoded parts into one string: a long body's parts are garbage the
-  // runtime would keep until its heap grew, as much again as the log.
-  if (text.length > NDJSON_COLLECT_FROM) collectGarbage();
   if (newline < 0) {
     throw new HttpError(400, "bad_json", "an NDJSON upload starts with a line of its fields");
   }
