@@ -375,8 +375,6 @@ ${values.toml}
     // The large session, piece by piece, each from where the server says the log ends.
     let refused: { status: number; code?: string; message?: string; at_mb: number } | undefined;
     let sentBytes = 0;
-    /** The events the stored pieces' traces hold, by the server's answers. */
-    let sentEvents = 0;
     const sendPieces = async () => {
       let offset = 0;
       for (const piece of pieces) {
@@ -399,7 +397,6 @@ ${values.toml}
           });
           const answer = (await res.json().catch(() => ({}))) as {
             bytes_total?: number;
-            events?: number;
             error?: { code?: string; message?: string };
           };
           statuses[res.status] = (statuses[res.status] ?? 0) + 1;
@@ -419,7 +416,6 @@ ${values.toml}
             };
             return;
           }
-          sentEvents += answer.events ?? 0;
           offset = answer.bytes_total ?? offset + Buffer.byteLength(piece);
           sentBytes = offset;
           break;
@@ -474,6 +470,27 @@ ${values.toml}
     }
 
     // Index phase: wait until search has every session, and the indexer has nothing waiting.
+    const asAdmin = { authorization: `Bearer ${admin.admin.token}` };
+    /** A word only the large session's last turn says (`w<session>x<turn>y0`): a search finds
+     * it once the index has read the last piece (undefined: none to wait for). */
+    const lastLine = large.trimEnd().slice(large.trimEnd().lastIndexOf("\n") + 1);
+    const lastTurn = /-r(\d+)$/.exec(
+      (JSON.parse(lastLine || "{}") as { uuid?: string }).uuid ?? "",
+    );
+    const lastWord =
+      SESSION_MB > 0 && !refused && lastTurn
+        ? `w${(sessions[0] as string).slice(0, 6)}x${lastTurn[1]}y0`
+        : undefined;
+    const upToDate = async (): Promise<boolean> => {
+      if (lastWord === undefined) return true;
+      const res = await fetch(
+        `${url}/v1/search?q=${lastWord}&owner=bench&since=2000-01-01T00:00:00Z`,
+        { headers: asAdmin },
+      );
+      if (!res.ok) return false;
+      const answer = (await res.json()) as { results?: unknown[] };
+      return (answer.results?.length ?? 0) > 0;
+    };
     let indexedAt: number | undefined;
     let status: unknown;
     while (performance.now() - t0 < TIMEOUT_MS) {
@@ -484,12 +501,11 @@ ${values.toml}
       const jobs = (status as { jobs?: { name: string; backlog?: Record<string, number> }[] }).jobs;
       const search = jobs?.find((j) => j.name === "search-index");
       // A refused session is never indexed: nothing to wait for. Otherwise every session is in
-      // the index and, for one sent in pieces, every event the pieces' traces hold: the
-      // session's row is there from its first piece on, and a pass can end, the index caught
-      // up, before it read the last one.
-      const backlog = search?.backlog;
-      const caughtUp = (backlog?.events ?? 0) >= sentEvents;
-      if (refused || ((backlog?.sessions ?? 0) >= SESSIONS && caughtUp)) {
+      // the index and, for the one large session, a search finds its last turn: the session's
+      // row is there from its first piece on, and its counts and times come from the session's
+      // metadata, so neither says whether the index has read the last piece.
+      const indexed = (search?.backlog?.sessions ?? 0) >= SESSIONS && (await upToDate());
+      if (refused || indexed) {
         if (!refused) indexedAt = performance.now() - t0;
         break;
       }
