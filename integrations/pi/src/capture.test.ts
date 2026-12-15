@@ -336,6 +336,31 @@ describe("Oh My Pi", () => {
     expect(OMP_CAPTURE).toMatchObject({ name: "omp", format: "omp", chunkable: true });
   });
 
+  it("reads a parent's id from its file when the file is a subagent's, named for its agent", () => {
+    const session = join(home, ".omp", "agent", "sessions", "-repo-app", `2026-12-15_${PARENT}`);
+    mkdirSync(session, { recursive: true });
+    const sub = join(session, "explore-1.jsonl");
+    writeFileSync(
+      sub,
+      `${title}\n${JSON.stringify({ type: "session", id: "sub-1", parentSession: PARENT })}\n`,
+    );
+    const nested = JSON.stringify({ type: "session", id: "sub-2", parentSession: sub });
+    expect(
+      identifyOmpSession(join(session, "explore-1", "read-2.jsonl"), `${title}\n${nested}\n`),
+    ).toMatchObject({
+      session_id: "sub-2",
+      parent_session_id: "sub-1",
+    });
+    const stop = { ...payload("Stop"), parent_session: sub };
+    expect(hookHandler(OMP_CAPTURE, "Stop")?.parse(stop, host)?.captures[0]).toMatchObject({
+      parent_session_id: "sub-1",
+    });
+    const gone = { ...payload("Stop"), parent_session: join(session, "gone.jsonl") };
+    expect(hookHandler(OMP_CAPTURE, "Stop")?.parse(gone, host)?.captures[0]).not.toHaveProperty(
+      "parent_session_id",
+    );
+  });
+
   it("finds a session by id in its own folder, and takes its hooks' payloads", () => {
     const folder = join(home, ".omp", "agent", "sessions", "-repo-app");
     mkdirSync(folder, { recursive: true });

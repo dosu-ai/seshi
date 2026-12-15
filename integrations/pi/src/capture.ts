@@ -17,7 +17,7 @@
  * and a subagent's is `<parent session file without .jsonl>/<agent id>.jsonl`. It is captured as
  * an agent of its own, `omp`, through the same extension. */
 
-import { existsSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import {
   CAPTURE_COMMAND,
@@ -155,28 +155,55 @@ function jsonLine(line: string): Record<string, unknown> | undefined {
   }
 }
 
-/** A header's `parentSession` as a session id: pi writes the parent's file, Oh My Pi a file or
- * an id. */
-function parentSessionId(value: string): string | undefined {
-  return sessionIdOfFile(value) ?? (/^[\w-]+$/.test(value) ? value : undefined);
-}
-
-/** A session file's header, past the `type: "title"` line Oh My Pi writes first, and whether that
- * line was there. */
-function sessionHeader(
-  path: string,
+/** The header in a session file's first lines, past the `type: "title"` line Oh My Pi writes
+ * first, and whether that line was there. */
+function headerOf(
   head: string,
-): { info: TranscriptInfo; titled: boolean } | null {
-  if (!path.endsWith(".jsonl")) return null;
+): { header: Record<string, unknown>; id: string; titled: boolean } | null {
   const [first = "", second = ""] = head.split("\n", 2);
   let header = jsonLine(first);
   const titled = header?.type === "title";
   if (titled) header = jsonLine(second);
   if (header?.type !== "session" || typeof header.id !== "string" || header.id === "") return null;
+  return { header, id: header.id, titled };
+}
+
+/** The first bytes of `path`, enough for its header; empty when it can't be read. */
+function fileHead(path: string, bytes = 64 * 1024): string {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(bytes);
+    return buffer.subarray(0, readSync(fd, buffer, 0, bytes, 0)).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** A header's `parentSession` as a session id: pi writes the parent's file, Oh My Pi a file or
+ * an id. An Oh My Pi subagent's file is named for its agent, not its session, so a parent named by
+ * such a file is read for its id. */
+function parentSessionId(value: string): string | undefined {
+  const named = sessionIdOfFile(value) ?? (/^[\w-]+$/.test(value) ? value : undefined);
+  if (named || !isAbsolute(value) || !value.endsWith(".jsonl")) return named;
+  return headerOf(fileHead(value))?.id;
+}
+
+/** A session file's header, and whether Oh My Pi's title line came first. */
+function sessionHeader(
+  path: string,
+  head: string,
+): { info: TranscriptInfo; titled: boolean } | null {
+  if (!path.endsWith(".jsonl")) return null;
+  const found = headerOf(head);
+  if (!found) return null;
+  const { header, titled } = found;
   const parent =
     typeof header.parentSession === "string" ? parentSessionId(header.parentSession) : undefined;
   const info: TranscriptInfo = {
-    session_id: header.id,
+    session_id: found.id,
     ...(typeof header.cwd === "string" && header.cwd !== "" ? { cwd: header.cwd } : {}),
     ...(typeof header.timestamp === "string" ? { started_at: header.timestamp } : {}),
     ...(parent ? { parent_session_id: parent } : {}),
