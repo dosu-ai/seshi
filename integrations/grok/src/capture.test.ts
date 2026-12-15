@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CaptureHost, hookHandler, type InstallContext } from "@seshi/kit";
+import { type CaptureHost, commandLine, hookHandler, type InstallContext } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   configPath,
@@ -233,7 +233,7 @@ describe("grok's installer", () => {
       expect(report.changed).toContain(chain());
       expect(toml(config()).ui?.status_line).toEqual({
         type: "command",
-        command: `${OURS} --chain ${chain()}`,
+        command: commandLine([...OURS.split(" "), "--chain", chain()]),
         refresh_interval: 30,
         padding: 0,
       });
