@@ -783,7 +783,11 @@ time and its memory follows the piece, not the log. The answer is the last piece
 the session's head; `bytes_total`, `records_total` and `prefix_sha256` are the whole log's), as
 a client sending the log in chunks would get. A resend after a failure part way carries on after
 the last piece written, and one after success is answered as the first time. When the session
-filter turns the first piece away, the log is written whole, as before.
+filter turns the first piece away, the log is written whole, as before; so is it when a model
+review is on (it judges the session as sent, not a piece at a time), when the resend is cut
+elsewhere (another piece size), and when another write moves the session while the pieces go
+in. As with a client's chunks, a piece the server refuses for good (a line its format cannot
+read) leaves the pieces before it stored.
 
 The cut between chunks is the client's: a line boundary, anywhere. A log that the harness
 rewrote in place (Claude Code and Codex rewrite nothing; a harness that compacts its history
