@@ -147,8 +147,10 @@ describe("usageCost", () => {
 describe("inputHoldsCache", () => {
   const usage = { input_tokens: 21_000, cache_read_input_tokens: 20_000, output_tokens: 10 };
 
-  it("goes by the format: Claude Code's usage is Anthropic's, the others count cache in input", () => {
+  it("goes by the format: Claude Code's and pi's usage is Anthropic's, the others count cache in input", () => {
     expect(inputHoldsCache(usage, "claude-code")).toBe(false);
+    // pi takes cached tokens out of every provider's input, OpenAI's included.
+    expect(inputHoldsCache(usage, "pi", "gpt-5.5")).toBe(false);
     for (const format of ["codex", "datadog-trajectory", "claude-platform", "otlp"]) {
       expect(inputHoldsCache(usage, format)).toBe(true);
     }
