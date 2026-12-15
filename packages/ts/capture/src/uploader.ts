@@ -434,7 +434,7 @@ interface Retry {
   forceWhole: boolean;
   recoveries: number;
   /** The whole log in one upload, not a capped first piece: the server holds more of it. */
-  uncapped?: boolean;
+  uncapped: boolean;
 }
 
 /** One send: the session as read before it, what it carries and how. */
@@ -446,7 +446,7 @@ interface Attempt {
   rebuild: Rebuild | undefined;
   piece: { text: string; end: number };
   /** A whole log's first piece, cut at the chunk cap: the rest follows as chunks. */
-  capped: boolean;
+  firstPiece: boolean;
   /** `sent_check` of the file the piece came from, up to its end. */
   check: SentCheck | undefined;
   secret: string;
@@ -1446,7 +1446,7 @@ export class Uploader {
     scanned?: NonNullable<SessionState["folders_read"]>,
     sent?: SentCheck,
     paused = false,
-    capped = !whole,
+    capped = false,
   ): { text: string; end: number; check?: SentCheck } | null | "changed" | "replaced" {
     const length = size - start;
     if (length <= 0) return null;
@@ -1500,12 +1500,16 @@ export class Uploader {
         return { text, end: start + bytes.length };
       }
       let full = bytes.lastIndexOf(0x0a);
-      if (full === -1 && window < length) {
+      // The rest of the log after all, when the window holds no place it may be cut.
+      const widen = (): boolean => {
+        if (bytes.length >= length) return false;
         const rest = read(length);
-        if (rest === "changed") return "changed";
+        if (rest === "changed") return true;
         bytes = rest;
         full = bytes.lastIndexOf(0x0a);
-      }
+        return false;
+      };
+      if (full === -1 && widen()) return "changed";
       if (full === -1) return null;
       let cut = full;
       if (capped && cut + 1 > this.maxChunkBytes) {
@@ -1525,12 +1529,7 @@ export class Uploader {
       let kept = upTo(cut);
       // Nowhere it may be cut within the cap (a turn's answers longer than it): the first place
       // past it that it may be, not the last.
-      if (kept === 0 && bytes.length < length) {
-        const rest = read(length);
-        if (rest === "changed") return "changed";
-        bytes = rest;
-        full = bytes.lastIndexOf(0x0a);
-      }
+      if (kept === 0 && widen()) return "changed";
       if (kept === 0 && cut < full) kept = upTo(full, true);
       if (kept === 0) return null;
       const end = start + kept;
@@ -1638,7 +1637,7 @@ export class Uploader {
     const parentLogs = how.parentLogs ?? [];
     const scanned = how.scanned;
     let uploaded = 0;
-    let retry: Retry = { replace: false, forceWhole: false, recoveries: 0 };
+    let retry: Retry = { replace: false, forceWhole: false, recoveries: 0, uncapped: false };
     let rebuilding = false;
     for (;;) {
       const current = readState(this.paths);
@@ -1728,20 +1727,21 @@ export class Uploader {
     // A parent's log that changed since it was read for this session: the next pass reads it
     // again and judges the session by what it says now.
     if (parentLogs.some((log) => !unchangedLog(log))) return { stop: {} };
-    // A whole log goes up in pieces too when its agent's log can be sent in chunks: the first
-    // at offset 0, the rest as chunks of the session it starts, in this same pass. A session
-    // first seen long (a backfill, a resend after the server lost it) is then never one upload
-    // past the server's caps ([limits] max_records_bytes, max_records), which would refuse it
-    // for good. Never a replace or a rebuild: those stay one upload, so the server's copy is
-    // never cut to a first piece. Nor after the server filtered a first piece (`held_at_size`):
-    // the whole log is judged next. Nor once the server answered a first piece with more of the
-    // session than it carried (`uncapped`).
+    // A new session's whole log goes up in pieces too when its agent's log can be sent in
+    // chunks: the first at offset 0, the rest as chunks of the session it starts, in this same
+    // pass. A session first seen long (a backfill) is then never one upload past the server's
+    // caps ([limits] max_records_bytes, max_records), which would refuse it for good. Not a
+    // session the server holds, a replace or a rebuild: those stay one upload, so the server's
+    // copy is never cut to a first piece. Nor after the server filtered a first piece
+    // (`held_at_size`): the whole log is judged next. Nor once the server turned a first piece
+    // away as not extending its copy (`uncapped`: this machine's state was lost).
     const capped =
       !whole ||
       (agent.chunkable &&
+        session.stored !== true &&
         !replacing &&
         rebuild === undefined &&
-        retry.uncapped !== true &&
+        !retry.uncapped &&
         session.held_at_size === undefined);
     // Only from the file its history was read from, as it was read for this decision: the next
     // pass reads it again first. Another file that took its place since it was found pending:
@@ -1779,7 +1779,7 @@ export class Uploader {
         replacing,
         rebuild,
         piece,
-        capped: whole && capped && piece.end < limit,
+        firstPiece: whole && capped && piece.end < limit,
         check: agent.chunkable ? piece.check : undefined,
         secret,
         redactToolCalls,
@@ -1845,14 +1845,9 @@ export class Uploader {
   }
 
   private onAccepted(attempt: Attempt, sent: Sent, path: string, retry: Retry): Handled {
-    const { whole, replacing, rebuild, piece, limit, capped } = attempt;
+    const { whole, replacing, rebuild, piece, limit, firstPiece } = attempt;
     const { result, redacted, keptLength } = sent;
     const stored = result.bytes_total > 0;
-    // A server that answers a capped first piece with more of the session than it carried holds
-    // more of it (this machine's state was lost): the whole log goes, for it to compare.
-    if (capped && stored && result.bytes_total !== bytesOf(redacted.text)) {
-      return { saves: [], next: { again: { ...retry, forceWhole: true, uncapped: true } } };
-    }
     const now = this.now().toISOString();
     return {
       saves: [
@@ -1890,7 +1885,7 @@ export class Uploader {
             s.server_offset = 0;
             // A capped first piece: held at its end, so the next pass sends the whole log for
             // the filter to judge.
-            s.held_at_size = capped ? piece.end : limit;
+            s.held_at_size = firstPiece ? piece.end : limit;
             delete s.sent_path;
             delete s.sent_check;
             delete s.shipped;
@@ -1903,7 +1898,7 @@ export class Uploader {
       next:
         !stored || piece.end >= limit
           ? { stop: {} }
-          : { again: { ...retry, replace: false, forceWhole: false } },
+          : { again: { ...retry, replace: false, forceWhole: false, uncapped: false } },
     };
   }
 
@@ -1927,7 +1922,7 @@ export class Uploader {
     }
     // A capped first piece the server's copy does not start with: it holds more of the session
     // (this machine's state was lost), so the whole log goes, for the server to compare.
-    if (err instanceof SessionConflict && attempt.capped) {
+    if (err instanceof SessionConflict && attempt.firstPiece) {
       return { saves: [], next: { again: { ...retry, forceWhole: true, uncapped: true } } };
     }
     if (

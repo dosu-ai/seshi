@@ -386,9 +386,7 @@ export class World {
       git: async () => ({ email: "alice@acme.com", name: "Alice" }),
       now: this.clock.now,
       random: this.random,
-      ...(this.scenario.setup.chunk_bytes
-        ? { maxChunkBytes: this.scenario.setup.chunk_bytes }
-        : {}),
+      maxChunkBytes: this.scenario.setup.chunk_bytes,
     });
     const summary = await uploader.pass({ sweep });
     this.lastPass = summary;
