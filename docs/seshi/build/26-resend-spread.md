@@ -2,8 +2,9 @@
 
 21 resends a session whole with `rebuild` when the server lists it as stale (X4.9). Every
 Letta-based format (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Pi, ATIF) carries
-`@letta-ai/trajectory`'s `NORMALIZER_VERSION` in its version, so one bump of it makes nearly
-every captured session stale at once, and every uploader resent all of them within the hour of
+`TRAJECTORY_VERSION`, the `@letta-ai/trajectory` release whose records are stored, in its version
+(it was the installed library's `NORMALIZER_VERSION` when this was built), so one raise of it
+makes nearly every captured session stale at once, and every uploader resent all of them within the hour of
 its stale check, each reviewed again by the provider when a policy applies.
 
 ## What was built

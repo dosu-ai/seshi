@@ -1,3 +1,4 @@
+import { NORMALIZER_VERSION } from "@letta-ai/trajectory";
 import type {
   Chunk,
   FormatAdapter,
@@ -11,11 +12,12 @@ import type {
 import { pullRequestsInRecords, VERSION } from "@seshi/model";
 import { asTranscript } from "./calls";
 import { detectFormat } from "./detect";
-import { TRAJECTORY_VERSION } from "./letta";
 
+/** What wrote a trace: this release and the `@letta-ai/trajectory` release installed. Not what
+ * makes a session stale, which is each format's own version (`TRAJECTORY_VERSION`). */
 export const NORMALIZER = {
   name: "@dosu/seshi",
-  version: `${VERSION}+trajectory.${TRAJECTORY_VERSION}`,
+  version: `${VERSION}+trajectory.${NORMALIZER_VERSION}`,
 } as const;
 
 const FIRST_VERSION = "1";
