@@ -915,11 +915,16 @@ makes its folder Administrators' own, users reading only. See [fleet.md](fleet.m
 `seshi login --server <url>` writes `server` here, and `--user` writes `user`. Secrets go
 in a separate **plaintext** `credentials.json` next to this file by default. Seshi writes it
 with mode 0600 (owner read/write; on Windows the user's profile permissions apply). Protect
-backups too. `logins.json` holds the non-secret [login details](cli.md#signing-in).
+backups too. Keep `logins.json` private as well: the [login details](cli.md#signing-in)
+can include an IdP's client secret. Seshi withholds tool results for reads of both files
+under the `seshi` folder when it redacts transcripts.
 
 Set `keychain = true` or `SESHI_KEYCHAIN=true` to use the OS keychain instead. If it cannot
 store a secret, seshi falls back to the file. Turning it on does not move existing file
-credentials into the keychain: sign in or set the key again to store it there. On macOS,
+credentials into the keychain: sign in or set the key again to store it there. An existing
+file value takes precedence over a stale keychain copy. Renewing a sign-in with the keychain
+enabled can put just the new session and refresh tokens there. Returning to the default
+moves those tokens back to the file without replacing the device token. On macOS,
 each ad-hoc signed release can prompt again for each item. A running uploader remembers
 reads for up to 15 minutes or until `logins.json` changes.
 
@@ -929,18 +934,21 @@ and a recorded session or device token is missing from the file. Bucket and revi
 have no login record, so seshi checks for each by name when first needed. macOS may ask
 for access during the move. Seshi waits up to three seconds for keychain operations per
 account opening. It keeps existing file values and removes only entries it copied, after
-saving the file and updating the login. Explicit `keychain = false` or `SESHI_KEYCHAIN=false`
+syncing the credentials, any updated login and their folder to disk. If it can't confirm
+that the writes are durable, it keeps the originals. Explicit `keychain = false` or `SESHI_KEYCHAIN=false`
 skips even this check; use that on machines where the keychain must never be accessed.
 With it off, `seshi logout` removes the login and its file credentials but cannot delete
-old keychain entries. Log out with `SESHI_KEYCHAIN=true` before switching if you want
+old keychain entries. It warns on stderr when entries may remain. Log out with
+`SESHI_KEYCHAIN=true` before switching if you want
 seshi to remove them without migrating them.
 
 If reading a key is denied or times out, seshi warns once and leaves the originals in place.
 If the uploader ran first, look for the warning in its log.
 Run `seshi login`, `seshi init --serverless` or `seshi review key set <provider>` again,
 or unlock the keychain and remove `keychain-migration.json` beside the CLI config to retry
-pending moves. This file records attempts, not credentials. If cleanup failed, check for
-remaining entries under the service `seshi` in the OS keychain.
+pending moves. This file records attempts, not credentials. Keep `keychain-slots.json`:
+it maps names to new keychain entries so a delayed deletion can't remove a replacement.
+If cleanup failed, check the service `seshi` in the OS keychain and remove only obsolete entries.
 
 ### Serverless mode
 

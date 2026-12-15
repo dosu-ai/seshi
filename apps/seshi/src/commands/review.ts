@@ -13,7 +13,7 @@ import {
   ReviewSetupError,
 } from "@seshi/review";
 import { EXIT } from "../cli/exit";
-import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
+import { CREDENTIAL_USAGE, emit, fail, helpOrUsageError, takeJson } from "../cli/output";
 import type { CommandContext } from "./index";
 import { configFlags } from "./serve-settings";
 import { cwdConfigHint, SERVER_OPTIONS, serverFailure } from "./server-instance";
@@ -21,6 +21,8 @@ import { cwdConfigHint, SERVER_OPTIONS, serverFailure } from "./server-instance"
 const USAGE = [
   "usage: seshi review eval [--policy <id>] [--fixtures <file or folder>] [--config <file>] [--set path=value]… [--json]",
   "       seshi review key set <provider> [--key -]   store a model review key on this machine (serverless mode)",
+  "",
+  CREDENTIAL_USAGE,
 ].join("\n");
 
 const PROVIDER = /^[a-z][a-z0-9-]{0,39}$/;

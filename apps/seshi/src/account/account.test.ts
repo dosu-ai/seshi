@@ -1,17 +1,20 @@
-import {
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureRuntime } from "../capture-runtime";
 import type { CommandContext } from "../commands/index";
+import { run as logout } from "../commands/logout";
+import { backendSource } from "../commands/mcp";
 import { readBucketKey, readReviewKey, saveBucketKey, saveReviewKey } from "../serverless/keys";
 import { openServerlessStore } from "../serverless/open";
 import { accountCredential, fallbackWarning, inspectAccount, openAccount } from "./account";
@@ -156,6 +159,47 @@ describe("openAccount: where secrets go", () => {
     expect(existsSync(attempts)).toBe(false);
   });
 
+  it("retries MCP account opening after a TOML error without restarting", async () => {
+    cliConfig("server = [");
+    const source = backendSource(ctx(), {});
+    await expect(source()).rejects.toThrow(/toml/i);
+    cliConfig(`server = "${server}"\n`);
+    await (await openAccount(ctx())).logins.save(login, { token: "current" });
+    const { backend } = await source();
+    expect(backend.mode).toBe("server");
+    await backend.close();
+  });
+
+  it("never steals the login lock from a live writer waiting on a keychain dialog", async () => {
+    const on = ctx({ SESHI_KEYCHAIN: "true" });
+    const a = await openAccount(on);
+    const b = await openAccount(on);
+    await a.logins.save({ ...login, mode: "oidc" }, { session: "first" });
+    const writing = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const set = fake.set;
+    fake.set = async (args) => {
+      writing.resolve();
+      await resume.promise;
+      return set(args);
+    };
+    const renewal = a.logins.update(server, {}, { session: "renewed" });
+    await writing.promise;
+    // Advance the lock's age, not the test clock, past the ten-second stale threshold.
+    const old = new Date(Date.now() - 10_200);
+    utimesSync(`${logins}.~lock`, old, old);
+    const removal = b.logins.remove(server);
+    await Bun.sleep(60);
+    const stillSignedIn = b.logins.get(server);
+    resume.resolve();
+    await renewal;
+    expect(await removal).toBe(true);
+    expect(stillSignedIn).toBeDefined();
+    expect(b.logins.get(server)).toBeUndefined();
+    expect(await b.logins.secret(server, "session")).toBeNull();
+    expect(items.size).toBe(0);
+  });
+
   it("says whether the configured username came from SESHI_USER or the file", async () => {
     cliConfig('user = "alice"\n');
     expect((await openAccount(ctx())).user).toEqual({ user: "alice", from: "config" });
@@ -186,6 +230,31 @@ describe("openAccount: where secrets go", () => {
     expect(remoteAcc.secrets).toBeInstanceOf(FileSecrets);
   });
 });
+
+// Windows can refuse opening a directory for fsync. There, a copy is still usable
+// but the OS must keep the original and the user must see a cleanup warning.
+function canSyncDirectory(): boolean {
+  try {
+    const fd = fs.openSync(tmpdir(), "r");
+    try {
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+const cleanup = canSyncDirectory();
+function expectCleanup(count: number) {
+  expect(warnings).toEqual(
+    cleanup ? [] : Array(count).fill(expect.stringContaining("old entries may remain")),
+  );
+}
+function deletion(name: string) {
+  return cleanup ? [`delete ${name}`] : [];
+}
 
 describe("one-time keychain migration", () => {
   it("commits each login and all its secrets before cleanup; skips proxy and file profiles", async () => {
@@ -229,7 +298,8 @@ describe("one-time keychain migration", () => {
       return items.delete(name);
     };
     const account = await openAccount(ctx());
-    expect(deleted.sort()).toEqual(Object.keys(original).sort());
+    expect(deleted.sort()).toEqual(cleanup ? Object.keys(original).sort() : []);
+    expect(items.size).toBe(cleanup ? 0 : Object.keys(original).length);
     expect(calls.sort()).toEqual(
       Object.keys(original)
         .map((name) => `get ${name}`)
@@ -246,7 +316,7 @@ describe("one-time keychain migration", () => {
     const reopened = await openAccount(ctx());
     expect((await accountCredential(reopened, oidc, "upload")).token).toBe("upload-credential");
     expect(calls).toEqual([]);
-    expect(warnings).toEqual([]);
+    expectCleanup(3);
   });
 
   it("keeps existing file values, including an unrelated secret and a split login", async () => {
@@ -261,7 +331,9 @@ describe("one-time keychain migration", () => {
     expect(await account.logins.secret(server, "device")).toBe("device");
     expect(await file.get("other")).toBe("keep");
     expect(items.get(`${server} session`)).toBe("old");
-    expect(warnings).toEqual([]);
+    expectCleanup(1);
+    await logout({ ...ctx(), argv: ["--all"] });
+    expect(warnings.at(-1)).toContain("may remain in the OS keychain");
   });
 
   it("recovers the keychain half when one fallback write marked the whole login as file", async () => {
@@ -277,6 +349,10 @@ describe("one-time keychain migration", () => {
     );
     expect(saved.stored_in).toBe("file");
     expect(items.get(`${server} device`)).toBe("uploader");
+    expect(saved.keychain_parts).toEqual(["device"]);
+    // Reproduce the old on-disk format, which had no per-secret placement.
+    const { keychain_parts: _parts, generation: _generation, ...prior } = saved;
+    legacy(prior);
     calls.length = 0;
     const account = await openAccount(ctx());
     expect((await accountCredential(account, server, "upload")).token).toBe("uploader");
@@ -284,13 +360,13 @@ describe("one-time keychain migration", () => {
     expect(calls).toEqual([
       `get ${server} refresh`,
       `get ${server} device`,
-      `delete ${server} device`,
+      ...deletion(`${server} device`),
     ]);
     rmSync(attempts);
     calls.length = 0;
     await openAccount(ctx());
     expect(calls).toEqual([]);
-    expect(warnings).toEqual([]);
+    expectCleanup(1);
   });
 
   it("does not probe for a bucket key when the store config supplies credentials", async () => {
@@ -323,12 +399,12 @@ describe("one-time keychain migration", () => {
     expect(await readReviewKey(reopened.secrets, provider)).toBe("model-key");
     expect(calls).toEqual([
       `get bucket ${bucket}`,
-      `delete bucket ${bucket}`,
+      ...deletion(`bucket ${bucket}`),
       `get review ${provider}`,
-      `delete review ${provider}`,
+      ...deletion(`review ${provider}`),
     ]);
-    expect(items.size).toBe(0);
-    expect(warnings).toEqual([]);
+    expect(items.size).toBe(cleanup ? 0 : 2);
+    expectCleanup(2);
   });
 
   it("does not delete a replacement review key written during migration", async () => {
@@ -345,13 +421,148 @@ describe("one-time keychain migration", () => {
     };
     await readReviewKey(migrating.secrets, provider);
     await replacement;
-    expect(items.get(name)).toBe("replacement");
+    expect([...items.values()]).toEqual(["replacement"]);
     fake.get = get;
     const reopened = await openAccount(ctx());
     expect(await readReviewKey(reopened.secrets, provider)).toBe("replacement");
-    expect(items.size).toBe(0);
-    expect(warnings).toEqual([]);
+    expect(items.size).toBe(cleanup ? 0 : 1);
+    expectCleanup(2);
   });
+
+  it.skipIf(!cleanup)(
+    "a delete that finishes after the deadline cannot remove a replacement review key",
+    async () => {
+      const name = `review ${provider}`;
+      items.set(name, "previous");
+      const late = Promise.withResolvers<void>();
+      const remove = fake.delete;
+      let pending: Promise<boolean> | undefined;
+      fake.delete = (args) => {
+        pending = late.promise.then(() => remove(args));
+        return pending;
+      };
+      const account = await openAccount(ctx());
+      expect(await readReviewKey(account.secrets, provider)).toBe("previous");
+      expect(pending).toBeDefined();
+      expect(warnings[0]).toContain("old entries may remain");
+      fake.delete = remove;
+      const on = ctx({ SESHI_KEYCHAIN: "true" });
+      await saveReviewKey((await openAccount(on)).secrets, provider, "replacement");
+      late.resolve();
+      await pending;
+      expect(await new FileSecrets(credentials).get(name)).toBeNull();
+      expect(await readReviewKey((await openAccount(on)).secrets, provider)).toBe("replacement");
+      expect(await readReviewKey((await openAccount(ctx())).secrets, provider)).toBe("replacement");
+    },
+  );
+
+  it.skipIf(!cleanup)(
+    "leaves a new login intact when an earlier keychain delete finishes after timeout",
+    async () => {
+      legacy(login);
+      items.set(token, "previous");
+      const late = Promise.withResolvers<void>();
+      const remove = fake.delete;
+      let pending: Promise<boolean> | undefined;
+      fake.delete = (args) => {
+        pending = late.promise.then(() => remove(args));
+        return pending;
+      };
+      const migrated = await openAccount(ctx());
+      expect(pending).toBeDefined();
+      expect(migrated.logins.get(server)?.keychain_cleanup).toBe(true);
+      fake.delete = remove;
+      const on = ctx({ SESHI_KEYCHAIN: "true" });
+      await (await openAccount(on)).logins.save(login, { token: "replacement" });
+      late.resolve();
+      await pending;
+      expect(await new FileSecrets(credentials).get(token)).toBeNull();
+      expect((await accountCredential(await openAccount(on), server, "read")).token).toBe(
+        "replacement",
+      );
+      expect((await accountCredential(await openAccount(ctx()), server, "read")).token).toBe(
+        "replacement",
+      );
+    },
+  );
+
+  it("uses Bob's file login after Alice's migration was denied, even after opt-in", async () => {
+    legacy({ ...login, owner: "alice" });
+    items.set(token, "alice-token");
+    const get = fake.get;
+    fake.get = async () => {
+      throw new Error("denied");
+    };
+    const account = await openAccount(ctx());
+    await account.logins.save({ ...login, owner: "bob" }, { token: "bob-token" });
+    fake.get = get;
+    const optedIn = await openAccount(ctx({ SESHI_KEYCHAIN: "true" }));
+    expect((await accountCredential(optedIn, server, "read")).token).toBe("bob-token");
+    rmSync(credentials);
+    await expect(accountCredential(optedIn, server, "upload")).rejects.toThrow(/gone/);
+    expect(calls).toEqual([]);
+  });
+
+  it("migrates rotated opt-in credentials on return to the default, retaining the file device", async () => {
+    legacy({
+      ...login,
+      mode: "oidc",
+      session: { issued_at: login.signed_in_at, expires_at: "2099-01-01" },
+      device: { id: "d", expires_at: "2099-01-01" },
+    });
+    items.set(`${server} session`, "first");
+    items.set(`${server} refresh`, "old-refresh");
+    items.set(`${server} device`, "upload");
+    await openAccount(ctx());
+    const on = await openAccount(ctx({ SESHI_KEYCHAIN: "true" }));
+    await on.logins.update(server, {}, { session: "renewed", refresh: "rotated" });
+    expect(await new FileSecrets(credentials).get(`${server} session`)).toBeNull();
+    const reopened = await openAccount(ctx());
+    expect((await accountCredential(reopened, server, "read")).token).toBe("renewed");
+    expect(await reopened.logins.secret(server, "refresh")).toBe("rotated");
+    expect((await accountCredential(reopened, server, "upload")).token).toBe("upload");
+    expect(items.size).toBe(cleanup ? 0 : 3);
+    expectCleanup(2);
+  });
+
+  it("keeps all OS parts when a known rotated refresh token is unavailable", async () => {
+    const on = await openAccount(ctx({ SESHI_KEYCHAIN: "true" }));
+    await on.logins.save({ ...login, mode: "oidc" }, { session: "first", refresh: "old" });
+    const renewed = await on.logins.update(server, {}, { session: "renewed", refresh: "rotated" });
+    items.delete(`${server} refresh`);
+    const reopened = await openAccount(ctx());
+    expect(reopened.logins.get(server)).toEqual(renewed);
+    expect(items.get(`${server} session`)).toBe("renewed");
+    expect(existsSync(credentials)).toBe(false);
+    expect(warnings[0]).toContain("Originals left in place");
+  });
+
+  it.each(["off", "denied"])(
+    "warns at logout with keychain credentials left behind: %s",
+    async (state) => {
+      legacy(login);
+      items.set(token, "private");
+      if (state === "off") cliConfig("keychain = false");
+      else {
+        fake.get = async () => {
+          calls.push("get");
+          throw new Error("denied");
+        };
+        await openAccount(ctx());
+        calls.length = warnings.length = 0;
+      }
+      const output: string[] = [];
+      expect(
+        await logout({ ...ctx(), argv: ["--all", "--json"], stdout: (line) => output.push(line) }),
+      ).toBe(0);
+      expect(JSON.parse(output.join("")).servers).toEqual([{ server, signed_out: true }]);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/keychain.*remove.*seshi/i);
+      expect(warnings[0]).not.toContain("private");
+      expect(items.get(token)).toBe("private");
+      expect(calls).toEqual([]);
+    },
+  );
 
   it("remembers a missing optional key and warns only once for a refused key", async () => {
     fake.get = async ({ name }) => {
@@ -404,8 +615,8 @@ describe("one-time keychain migration", () => {
     calls.length = 0;
     const account = await openAccount(ctx());
     expect(await account.logins.secret(server, "token")).toBe("fresh");
-    expect(calls).toEqual([`get ${token}`, `delete ${token}`]);
-    expect(warnings).toHaveLength(1);
+    expect(calls).toEqual([`get ${token}`, ...deletion(token)]);
+    expect(warnings).toHaveLength(cleanup ? 1 : 2);
   });
 
   it("does not mark a missing token as migrated or keep asking for it", async () => {
@@ -515,6 +726,40 @@ describe("one-time keychain migration", () => {
     expect(warnings[0]).toContain("Originals left in place");
   });
 
+  it.each(["credentials", "logins", ...(cleanup ? ["directory", "slots"] : [])])(
+    "keeps the OS copy if %s fsync fails",
+    async (failure) => {
+      legacy(login);
+      items.set(token, "copy-me");
+      const synced: string[] = [];
+      const sync = fs.fsyncSync;
+      const spy = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+        const { ino } = fs.fstatSync(fd);
+        const paths = {
+          credentials,
+          logins,
+          directory: dir,
+          slots: join(dir, "keychain-slots.json"),
+        };
+        const label = Object.entries(paths).find(
+          ([, path]) => existsSync(path) && statSync(path).ino === ino,
+        )?.[0];
+        if (label) synced.push(label);
+        if (label === failure) throw new Error("sync failed");
+        sync(fd);
+      });
+      try {
+        await openAccount(ctx());
+      } finally {
+        spy.mockRestore();
+      }
+      expect(synced).toContain(failure);
+      expect(items.get(token)).toBe("copy-me");
+      expect(calls).toEqual([`get ${token}`]);
+      expect(warnings).toHaveLength(1);
+    },
+  );
+
   it("survives cleanup failure without asking again", async () => {
     legacy(login);
     items.set(token, "copied");
@@ -528,6 +773,9 @@ describe("one-time keychain migration", () => {
     expect(calls).toEqual([`get ${token}`]);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("old entries may remain");
+    expect(await logout({ ...ctx(), argv: ["--all"] })).toBe(0);
+    expect(warnings[1]).toContain("may remain in the OS keychain");
+    expect(calls).toEqual([`get ${token}`]);
   });
 
   it("bounds a hung read, ignores late resolution and leaves other keys for next time", async () => {
@@ -552,8 +800,8 @@ describe("one-time keychain migration", () => {
     expect(account.logins.get(server)).toEqual(login);
     expect(await account.logins.secret(server, "token")).toBeNull();
     expect(await account.logins.secret(other, "token")).toBe("available");
-    expect(calls).toEqual([token, `get ${other} token`, `delete ${other} token`]);
-    expect(warnings).toHaveLength(1);
+    expect(calls).toEqual([token, `get ${other} token`, ...deletion(`${other} token`)]);
+    expect(warnings).toHaveLength(cleanup ? 1 : 2);
   });
 
   it("serializes CLI, uploader and another file writer without losing updates", async () => {
@@ -576,6 +824,7 @@ describe("one-time keychain migration", () => {
       await uploader.close();
     }
     expect(await cli.secrets.get("other")).toBe("keep");
-    expect(calls).toEqual([`get ${token}`, `delete ${token}`]);
+    expect(calls).toEqual([`get ${token}`, ...deletion(token)]);
+    expectCleanup(1);
   });
 });

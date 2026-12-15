@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import { dirname, join } from "node:path";
 import { readText, withLock } from "@seshi/capture";
-import { LOGINS_FILE, type LoginProfile, Logins, SECRETS_FILE, type SecretName } from "./logins";
+import { LOGINS_FILE, Logins, SECRETS_FILE, type SecretName } from "./logins";
 import {
   FallbackSecrets,
   FileSecrets,
@@ -38,16 +39,66 @@ function serverlessKey(name: string): "bucket" | "review" | undefined {
   return undefined;
 }
 
+function hash(id: string): string {
+  return createHash("sha256").update(id).digest("hex");
+}
+
+function sync(path: string, directory = false): void {
+  // File handles need write access to flush on Windows. If we cannot also sync
+  // the directory containing the renames, keep the originals and warn.
+  const fd = fs.openSync(path, directory ? "r" : "r+");
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** A timed-out OS delete can still run after the locks have been released, even from
+ * another process. Retire its physical name *before* starting it. Future writes and reads
+ * use a fresh slot; deleting the retry marker must never resurrect a retired name. */
+class KeychainSlots {
+  readonly path: string;
+
+  constructor(dir: string) {
+    this.path = join(dir, "keychain-slots.json");
+  }
+
+  private read() {
+    const text = readText(this.path);
+    return text === undefined ? {} : parseJsonFile(this.path, text);
+  }
+
+  resolve(name: string, slots = this.read()): string {
+    const slot = slots[hash(name)];
+    if (slot === undefined) return name;
+    if (typeof slot !== "string" || !/^[a-f0-9]{32}$/.test(slot))
+      throw new Error("invalid keychain slot");
+    return `${slot} ${name}`;
+  }
+
+  /** Called only under the logins lock. Return the exact OS names safe to delete. */
+  retire(names: string[]): string[] {
+    const slots = this.read();
+    const old = names.map((name) => this.resolve(name, slots));
+    for (const name of names) slots[hash(name)] = randomBytes(16).toString("hex");
+    writePrivateFile(this.path, JSON.stringify(slots));
+    sync(this.path);
+    sync(dirname(this.path), true);
+    return old;
+  }
+}
+
 /** The logins lock serializes changes to the attempt list. The marker contains neither
  * secrets nor server/bucket URLs. A new serverless key has no sign-in timestamp, so
  * writing it to the keychain explicitly clears its previous attempt. */
 function markAttempt(path: string, id: string, attempted: boolean): boolean {
   const text = readText(path);
   const attempts = text === undefined ? {} : parseJsonFile(path, text);
-  const hash = createHash("sha256").update(id).digest("hex");
-  if (Boolean(attempts[hash]) === attempted) return false;
-  if (attempted) attempts[hash] = true;
-  else delete attempts[hash];
+  const key = hash(id);
+  if (Boolean(attempts[key]) === attempted) return false;
+  if (attempted) attempts[key] = true;
+  else delete attempts[key];
   writePrivateFile(path, `${JSON.stringify(attempts)}\n`);
   return true;
 }
@@ -64,8 +115,14 @@ export class KeychainWithFallback extends FallbackSecrets {
     private readonly warn: (message: string) => void,
   ) {
     const logins = join(dir, LOGINS_FILE);
+    const slots = new KeychainSlots(dir);
     super(
-      rememberedSecrets(keychainSecrets(), { stamp: () => fileStamp(logins) }),
+      rememberedSecrets(
+        keychainSecrets(undefined, (name) => slots.resolve(name)),
+        {
+          stamp: () => `${fileStamp(logins)}:${fileStamp(slots.path)}`,
+        },
+      ),
       new FileSecrets(join(dir, SECRETS_FILE)),
     );
     this.lock = logins;
@@ -97,7 +154,7 @@ interface Move {
   id: string;
   names: string[];
   required: string[];
-  commit?: () => void;
+  commit?: (cleanupPending: boolean) => void;
   recovery: string;
 }
 
@@ -107,6 +164,7 @@ export class MigratingFileSecrets extends FileSecrets {
   private readonly attempts: string;
   private readonly lock: string;
   private readonly keychain = keychainSecrets();
+  private readonly slots: KeychainSlots;
   private remaining = BUDGET_MS;
 
   constructor(
@@ -115,24 +173,8 @@ export class MigratingFileSecrets extends FileSecrets {
   ) {
     super(join(dir, SECRETS_FILE));
     this.attempts = join(dir, ATTEMPTS);
+    this.slots = new KeychainSlots(dir);
     this.lock = join(dir, LOGINS_FILE);
-  }
-
-  private candidate(profile: LoginProfile): boolean {
-    // Never guess a key for a proxy or an unfamiliar login mode.
-    if (profile.mode !== "oidc" && profile.mode !== "token" && profile.mode !== "org_key")
-      return false;
-    if (profile.stored_in === "keychain") return true;
-    // The old fallback marked the entire login as 'file' even if only one secret was
-    // too large. Only look for a split login if we have part of it but lack a recorded
-    // session or device. A missing optional refresh alone is not evidence of a split.
-    if (profile.stored_in !== "file" || profile.mode !== "oidc") return false;
-    const file = this.read();
-    const has = (part: SecretName) => file[Logins.secretName(profile.server, part)] !== undefined;
-    return (
-      (has("session") || has("device") || has("refresh")) &&
-      ((!has("session") && !!profile.session) || (!has("device") && !!profile.device))
-    );
   }
 
   private unavailable(): void {
@@ -145,25 +187,24 @@ export class MigratingFileSecrets extends FileSecrets {
 
   async migrateLogins(logins: Logins): Promise<void> {
     await logins
-      .migrateKeychain(
-        (profile) => this.candidate(profile),
-        async (profile, commit) => {
-          const name = (part: SecretName) => Logins.secretName(profile.server, part);
-          // Both IdP and GitHub sign-ins use the oidc profile. The refresh token is optional,
-          // as is the device token unless the profile records a device.
-          const primary = name(
-            profile.mode === "oidc" ? "session" : profile.mode === "org_key" ? "org_key" : "token",
-          );
-          await this.move({
-            id: `${profile.server} ${profile.signed_in_at}`,
-            names: profile.mode === "oidc" ? [primary, name("refresh"), name("device")] : [primary],
-            required:
-              profile.mode === "oidc" && profile.device ? [primary, name("device")] : [primary],
-            commit,
-            recovery: "run `seshi login --server <url>` again",
-          });
-        },
-      )
+      .migrateKeychain(async (profile, parts, commit) => {
+        const name = (part: SecretName) => Logins.secretName(profile.server, part);
+        // Older IdP/GitHub profiles don't tell us whether a refresh token was issued.
+        // When we know a rotated token is in the keychain, insist on copying it too.
+        const primary = name(
+          profile.mode === "oidc" ? "session" : profile.mode === "org_key" ? "org_key" : "token",
+        );
+        const required = [primary];
+        if (profile.mode === "oidc" && profile.device) required.push(name("device"));
+        if (profile.keychain_parts?.includes("refresh")) required.push(name("refresh"));
+        await this.move({
+          id: `${profile.server} ${profile.generation ?? profile.signed_in_at}`,
+          names: parts.map(name),
+          required,
+          commit,
+          recovery: "run `seshi login --server <url>` again",
+        });
+      })
       .catch(() => this.unavailable());
   }
 
@@ -207,20 +248,32 @@ export class MigratingFileSecrets extends FileSecrets {
       try {
         const file = this.read();
         const copied: string[] = [];
+        const preserved = names.some((name) => file[name] !== undefined);
         for (const name of names) {
           if (file[name] !== undefined) continue;
-          const value = await bounded(deadline, () => this.keychain.get(name));
+          const value = await bounded(deadline, () => this.keychain.get(this.slots.resolve(name)));
           if (value === null) continue;
           file[name] = value;
           copied.push(name);
         }
         if (required.some((name) => !file[name])) throw new Error("missing login credential");
-        if (copied.length) this.write(file);
-        commit?.();
-        saved = true;
-        for (const name of copied) {
-          await bounded(deadline, () => this.keychain.delete(name));
+        if (!copied.length) {
+          commit?.(true);
+          return;
         }
+        this.write(file);
+        sync(this.path);
+        commit?.(true);
+        saved = true;
+        if (commit) sync(this.lock);
+        // Persist the renames in the shared parent before retiring any OS entry.
+        sync(dirname(this.path), true);
+        for (const entry of this.slots.retire(copied)) {
+          await bounded(deadline, () => this.keychain.delete(entry));
+        }
+        // We deliberately didn't touch any OS duplicates of existing file values.
+        // Losing this last update can only cause an extra warning at logout.
+        if (!preserved) commit?.(false);
       } catch (err) {
         if (err === TIMEOUT) this.remaining = 0;
         this.warn(

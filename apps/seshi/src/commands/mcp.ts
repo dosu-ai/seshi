@@ -85,7 +85,10 @@ export function backendSource(
     await backend?.close();
   });
   return async () => {
-    openingAccount ??= openAccount(ctx);
+    openingAccount ??= openAccount(ctx).catch((err) => {
+      openingAccount = undefined;
+      throw err;
+    });
     const account = await openingAccount;
     if (values.server === undefined && isServerless(account.cli)) {
       // Opening the bucket reads its marker and the index: once, retried after a failure.

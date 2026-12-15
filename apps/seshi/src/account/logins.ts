@@ -2,7 +2,13 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { withLock } from "@seshi/capture";
-import { parseJsonFile, type SecretBackend, writePrivateFile } from "./secrets";
+import {
+  FallbackSecrets,
+  FileSecrets,
+  parseJsonFile,
+  type SecretBackend,
+  writePrivateFile,
+} from "./secrets";
 
 export const LOGINS_FILE = "logins.json";
 export const SECRETS_FILE = "credentials.json";
@@ -46,6 +52,12 @@ export interface LoginProfile {
   token_expires_at?: string;
   /** Where the secrets went: `keychain` or `file`. */
   stored_in: string;
+  /** Older profiles only recorded stored_in, even when the login was split. */
+  keychain_parts?: SecretName[];
+  /** Cleanup failed or a file login replaced a keychain login with access off. */
+  keychain_cleanup?: boolean;
+  /** Compare before applying the result of a network request. Timestamps can repeat. */
+  generation?: string;
   signed_in_at: string;
 }
 
@@ -77,6 +89,16 @@ export function normalizeServer(url: string): string {
   if (parsed.username || parsed.password) throw new BadServerUrl(url, "no user or password");
   if (parsed.search || parsed.hash) throw new BadServerUrl(url, "no query or fragment");
   return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+}
+
+function replacement(secrets: Partial<Record<SecretName, string>> = {}) {
+  return Object.fromEntries(SECRET_NAMES.map((name) => [name, secrets[name] ?? null]));
+}
+
+function sameGeneration(current: LoginProfile, expected: LoginProfile): boolean {
+  return (
+    current.generation === expected.generation && current.signed_in_at === expected.signed_in_at
+  );
 }
 
 export class Logins {
@@ -134,24 +156,90 @@ export class Logins {
     });
   }
 
+  /** One source of truth for reads, migration, renewal and logout. Old fallback profiles
+   * could say 'file' even for a split login. Infer a split only when part is on disk and
+   * a recorded session or device is missing, not just an optional refresh token. */
+  private keychainParts(profile: LoginProfile): SecretName[] {
+    if (profile.mode !== "oidc" && profile.mode !== "token" && profile.mode !== "org_key")
+      return [];
+    if (profile.keychain_parts) return profile.keychain_parts;
+    const parts: SecretName[] =
+      profile.mode === "oidc" ? ["session", "refresh", "device"] : [profile.mode];
+    if (profile.stored_in === "keychain") return parts;
+    if (profile.stored_in !== "file" || profile.mode !== "oidc") return [];
+    const file = this.secrets instanceof FallbackSecrets ? this.secrets.fallback : this.secrets;
+    if (!(file instanceof FileSecrets)) return [];
+    const names = file.names();
+    const missing = parts.filter((part) => !names.has(Logins.secretName(profile.server, part)));
+    if (missing.length === parts.length) return [];
+    return (profile.session && missing.includes("session")) ||
+      (profile.device && missing.includes("device"))
+      ? missing
+      : [];
+  }
+
   /** Serialize migration with sign-in, renewal and logout. Always take the logins lock
    * before the credentials lock. The caller commits the profile after the file copy. */
   async migrateKeychain(
-    candidate: (profile: LoginProfile) => boolean,
-    move: (profile: LoginProfile, commit: () => void) => Promise<void>,
+    move: (
+      profile: LoginProfile,
+      parts: SecretName[],
+      commit: (cleanupPending: boolean) => void,
+    ) => Promise<void>,
   ): Promise<void> {
-    if (!this.list().some(candidate)) return;
+    if (!this.list().some((profile) => this.keychainParts(profile).length)) return;
     await withLock(this.file, async () => {
       const file = this.read();
       for (const [server, profile] of Object.entries(file.logins)) {
-        if (profile.server !== server || !candidate(profile)) continue;
-        await move(profile, () => {
-          const next = { ...profile, stored_in: "file" };
+        const parts = this.keychainParts(profile);
+        if (profile.server !== server || !parts.length) continue;
+        await move(profile, parts, (cleanupPending) => {
+          const next: LoginProfile = { ...profile, stored_in: "file", keychain_parts: [] };
+          if (cleanupPending) next.keychain_cleanup = true;
           this.write({ ...file, logins: { ...file.logins, [profile.server]: next } });
           file.logins[profile.server] = next;
         });
       }
     });
+  }
+
+  /** Keep an exact list, including an empty list: a missing file token is not permission
+   * to use a different sign-in left in the keychain. The caller holds the logins lock. */
+  private async writeSecrets(
+    server: string,
+    changes: Partial<Record<SecretName, string | null>>,
+    current?: LoginProfile,
+  ) {
+    const parts = new Set(current ? this.keychainParts(current) : []);
+    let leftover = current?.keychain_cleanup;
+    let deleted = false;
+    for (const name of SECRET_NAMES) {
+      const value = changes[name];
+      if (value === undefined) continue;
+      const key = Logins.secretName(server, name);
+      const inKeychain = parts.delete(name);
+      if (value === null) {
+        if (await this.secrets.delete(key)) deleted = true;
+        const unavailable =
+          this.secrets instanceof FallbackSecrets
+            ? this.secrets.failedDeletes.has(key)
+            : this.secrets.kind === "file";
+        if (inKeychain && unavailable) leftover = true;
+      } else {
+        await this.secrets.set(key, value);
+        const kind =
+          this.secrets instanceof FallbackSecrets
+            ? this.secrets.placed.get(key)
+            : this.secrets.kind;
+        if (kind === "keychain") parts.add(name);
+        else if (inKeychain) leftover = true;
+      }
+    }
+    const placement = {
+      keychain_parts: SECRET_NAMES.filter((name) => parts.has(name)),
+      ...(leftover ? { keychain_cleanup: true } : {}),
+    };
+    return { placement, deleted };
   }
 
   /** Replace a server's login: its profile and exactly the secrets given (any other secret it
@@ -162,13 +250,19 @@ export class Logins {
   ): Promise<LoginProfile> {
     return withLock(this.file, async () => {
       const server = normalizeServer(profile.server);
-      for (const name of SECRET_NAMES) {
-        const value = secrets[name];
-        if (value === undefined) await this.secrets.delete(Logins.secretName(server, name));
-        else await this.secrets.set(Logins.secretName(server, name), value);
-      }
-      const saved: LoginProfile = { ...profile, server, stored_in: this.secrets.kind };
       const file = this.read();
+      const { placement } = await this.writeSecrets(
+        server,
+        replacement(secrets),
+        file.logins[server],
+      );
+      const saved: LoginProfile = {
+        ...profile,
+        server,
+        stored_in: this.secrets.kind,
+        ...placement,
+        generation: randomBytes(16).toString("hex"),
+      };
       file.logins[server] = saved;
       this.write(file);
       return saved;
@@ -178,46 +272,62 @@ export class Logins {
   /** Change a server's profile; the secrets given are written (deleted when null), the rest
    * kept. */
   async update(
-    server: string,
+    expected: LoginProfile | string,
     patch: Partial<Omit<LoginProfile, "server">>,
     secrets: Partial<Record<SecretName, string | null>> = {},
   ): Promise<LoginProfile | undefined> {
+    const profile = typeof expected === "string" ? this.get(expected) : expected;
+    if (!profile) return undefined;
     return withLock(this.file, async () => {
-      const key = normalizeServer(server);
+      const key = normalizeServer(profile.server);
       const file = this.read();
       const current = file.logins[key];
-      // A concurrent logout may have finished while a renewal was in flight.
-      if (!current) return undefined;
-      for (const [name, value] of Object.entries(secrets)) {
-        const secretName = Logins.secretName(key, name as SecretName);
-        if (value === null) await this.secrets.delete(secretName);
-        else if (value !== undefined) await this.secrets.set(secretName, value);
+      if (!current || !sameGeneration(current, profile)) return undefined;
+      const { placement } = await this.writeSecrets(key, secrets, current);
+      const next = { ...current, ...patch, server: key, ...placement };
+      if (Object.values(secrets).some((value) => typeof value === "string")) {
+        next.generation = randomBytes(16).toString("hex");
+        next.stored_in = this.secrets.kind;
       }
-      file.logins[key] = { ...current, ...patch, server: key };
+      file.logins[key] = next;
       this.write(file);
       return file.logins[key];
     });
   }
 
-  secret(server: string, name: SecretName): Promise<string | null> {
-    return this.secrets.get(Logins.secretName(normalizeServer(server), name));
+  async secret(expected: LoginProfile | string, name: SecretName): Promise<string | null> {
+    const server = normalizeServer(typeof expected === "string" ? expected : expected.server);
+    const key = Logins.secretName(server, name);
+    let backend = this.secrets;
+    if (backend instanceof FallbackSecrets) {
+      const profile = typeof expected === "string" ? this.get(server) : expected;
+      if (!profile || !this.keychainParts(profile).includes(name)) backend = backend.fallback;
+    }
+    const value = await backend.get(key);
+    // A keychain prompt can outlive the profile, including on a device-token fallback.
+    if (typeof expected !== "string") {
+      const current = this.get(server);
+      if (!current || !sameGeneration(current, expected)) return null;
+    }
+    return value;
   }
 
   /** Forget a server's login: its profile and every secret. Whether there was one. */
-  async remove(server: string): Promise<boolean> {
+  async remove(server: string, warn?: (message: string) => void): Promise<boolean> {
     return withLock(this.file, async () => {
       const key = normalizeServer(server);
-      let had = false;
-      for (const name of SECRET_NAMES) {
-        if (await this.secrets.delete(Logins.secretName(key, name))) had = true;
-      }
       const file = this.read();
-      if (file.logins[key]) {
+      const current = file.logins[key];
+      const { placement, deleted } = await this.writeSecrets(key, replacement(), current);
+      if (current) {
         delete file.logins[key];
         this.write(file);
-        had = true;
       }
-      return had;
+      if (placement.keychain_cleanup)
+        warn?.(
+          `seshi: warning: credentials for ${key} may remain in the OS keychain. Remove only that server's obsolete entries under the 'seshi' service.`,
+        );
+      return !!current || deleted;
     });
   }
 }

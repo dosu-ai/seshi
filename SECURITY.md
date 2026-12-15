@@ -71,7 +71,9 @@ event to a spool: paths and ids, never transcript text. The capture folder (`~/.
 `%LOCALAPPDATA%\seshi` on Windows) is readable only by its user. By default, login, bucket and
 review credentials are **plaintext** in `credentials.json` beside the CLI config (mode 0600;
 on Windows, protected by the user's profile permissions). Other processes running as you
-and anyone with access to backups can read them. To opt in to the OS keychain with file
+and anyone with access to backups can read them. Protect `logins.json` as well: some IdPs
+supply a client secret. The built-in redaction rules withhold tool results for reads of
+both files in the `seshi` folder. To opt in to the OS keychain with file
 fallback, set `keychain = true` or `SESHI_KEYCHAIN=true` before upgrading. With the setting
 unset, seshi tries to [move existing keychain credentials](docs/config.md#credential-storage)
 to the file. Explicit `false` prevents even this one-time access.

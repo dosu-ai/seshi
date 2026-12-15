@@ -70,7 +70,7 @@
     "call_gh": "secret-output"
   },
   "summary": {
-    "rule_set": "0da2d3fce45973605045d2d6eccf45eeaed294ca73996246d92cdee8babf3fda",
+    "rule_set": "12817ded3a0223c68f22b15cc7415b8adcb01f9a5c79c444f0b13eff3c67daf8",
     "counts": {
       "url-credentials": 1,
       "aws-secret": 1,

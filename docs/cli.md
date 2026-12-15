@@ -217,10 +217,11 @@ config, mode 0600. Set `keychain = true` in the CLI config or `SESHI_KEYCHAIN=tr
 the OS keychain (macOS Keychain, Windows Credential Manager, libsecret) with the file as
 fallback. On upgrade, seshi tries to move old keychain credentials once; macOS may prompt
 during the move. See [credential storage and recovery](config.md#credential-storage).
-`logins.json` in the same folder holds what is not secret:
-the mode, who the server says you are, the IdP's token endpoint, expiry times, and this
+Keep `logins.json` in the same folder private: it can include the IdP's client secret as well
+as the mode, who the server says you are, the IdP's token endpoint, expiry times, and this
 machine's id (kept across logouts, so signing in again replaces this machine's device token
-rather than adding one). Secrets are never passed in env.
+rather than adding one). If `seshi logout` warns about leftover keychain entries, remove
+only the obsolete entries for that server under the `seshi` service.
 
 ### Joining with an invite
 

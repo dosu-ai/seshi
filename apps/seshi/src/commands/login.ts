@@ -30,7 +30,7 @@ import {
 import { resolveUser, sendableUser } from "../account/user";
 import { EXIT } from "../cli/exit";
 import { failWith, Refused } from "../cli/failures";
-import { emit, helpOrUsageError, takeJson } from "../cli/output";
+import { CREDENTIAL_USAGE, emit, helpOrUsageError, takeJson } from "../cli/output";
 import { printable, type Style, styleFor } from "../cli/style";
 import { isServerless } from "../serverless/settings";
 import { USER_AGENT } from "../user-agent";
@@ -38,7 +38,9 @@ import type { CommandContext } from "./index";
 
 const USAGE = `usage: seshi login [--server <url>] [--key <org key>|-] [--token <token>|-] [--user <name>]
                    [--browser|--device] [--visibility org|owner] [--json]
-       seshi login --server <url> --proxy-auth [--json]`;
+       seshi login --server <url> --proxy-auth [--json]
+
+${CREDENTIAL_USAGE}`;
 
 const OPTIONS = {
   server: { type: "string" },

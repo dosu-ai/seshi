@@ -16,7 +16,7 @@ import { credentialLocation, openAccount } from "../account/account";
 import { writeServerlessConfig } from "../account/cli-file";
 import { EXIT } from "../cli/exit";
 import { failWith, Refused } from "../cli/failures";
-import { emit, helpOrUsageError, takeJson } from "../cli/output";
+import { CREDENTIAL_USAGE, emit, helpOrUsageError, takeJson } from "../cli/output";
 import { type BucketKey, bucketKeyFromEnv, saveBucketKey } from "../serverless/keys";
 import { openServerlessStore, refusalOf, runStorageTest, storageRefusal } from "../serverless/open";
 import { expandHome, homeFor } from "../serverless/settings";
@@ -29,6 +29,7 @@ const USAGE = [
   "",
   "Set this machine up to write a shared bucket directly, with no server (F11). To use a seshi",
   "server instead: seshi login --server <url>.",
+  CREDENTIAL_USAGE,
 ].join("\n");
 
 /** What `--admin` writes when the bucket has no shared settings yet (F11.6). */

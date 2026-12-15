@@ -15,17 +15,20 @@ export interface SecretBackend {
   delete(name: string): Promise<boolean>;
 }
 
-export function keychainSecrets(service = KEYCHAIN_SERVICE): SecretBackend {
+export function keychainSecrets(
+  service = KEYCHAIN_SERVICE,
+  entry = (name: string) => name,
+): SecretBackend {
   return {
     kind: "keychain",
     async get(name) {
-      return (await Bun.secrets.get({ service, name })) ?? null;
+      return (await Bun.secrets.get({ service, name: entry(name) })) ?? null;
     },
     async set(name, value) {
-      await Bun.secrets.set({ service, name, value });
+      await Bun.secrets.set({ service, name: entry(name), value });
     },
     async delete(name) {
-      return Bun.secrets.delete({ service, name });
+      return Bun.secrets.delete({ service, name: entry(name) });
     },
   };
 }
@@ -63,6 +66,7 @@ export function rememberedSecrets(
     const next = options.stamp?.();
     if (next !== stamp) {
       known.clear();
+      reading.clear();
       stamp = next;
     }
   };
@@ -114,11 +118,11 @@ export function rememberedSecrets(
   };
 }
 
-/** A file's mtime and size, or "-" when it is missing: a `stamp` for `rememberedSecrets`. */
+/** Include the inode: atomic replacements can have equal sizes and timestamps. */
 export function fileStamp(path: string): string {
   try {
     const stat = statSync(path);
-    return `${stat.mtimeMs}:${stat.size}`;
+    return `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
   } catch {
     return "-";
   }
@@ -162,6 +166,10 @@ export class FileSecrets implements SecretBackend {
       throw new ConfigError([`${this.path} must contain a secrets object with string values`]);
     }
     return secrets as Record<string, string>;
+  }
+
+  names(): Set<string> {
+    return new Set(Object.keys(this.read()));
   }
 
   protected write(secrets: Record<string, string>): void {
@@ -221,10 +229,9 @@ async function tryUnusableBackend<T>(op: () => Promise<T>): Promise<T | undefine
   }
 }
 
-/** The keychain first, the file when the keychain cannot be used. Reads look in both, so a
- * secret written to the file while the keychain was locked is still found. `fellBack` says
- * why the last write went to the file, for a warning. */
-/** Each secret is its own keychain entry, so a long IdP refresh token never pushes a short key
+/** A successful keychain write removes the file value. If a file value exists it wins:
+ * the keychain may still contain a previous user's credential after a denied write.
+ * Each secret is its own keychain entry, so a long IdP refresh token never pushes a short key
  * over a keychain's size limit; one the keychain refuses goes to the file alone. */
 export class FallbackSecrets implements SecretBackend {
   /** Why a secret went to the file, when one did. */
@@ -242,9 +249,9 @@ export class FallbackSecrets implements SecretBackend {
   }
 
   async get(name: string): Promise<string | null> {
-    const value = await tryUnusableBackend(() => this.primary.get(name));
-    if (typeof value === "string") return value;
-    return this.fallback.get(name);
+    const value = await this.fallback.get(name);
+    if (value !== null) return value;
+    return (await tryUnusableBackend(() => this.primary.get(name))) ?? null;
   }
 
   async set(name: string, value: string): Promise<void> {
@@ -260,8 +267,12 @@ export class FallbackSecrets implements SecretBackend {
     this.placed.set(name, this.fallback.kind);
   }
 
+  readonly failedDeletes = new Set<string>();
+
   async delete(name: string): Promise<boolean> {
-    const deleted = (await tryUnusableBackend(() => this.primary.delete(name))) ?? false;
-    return (await this.fallback.delete(name)) || deleted;
+    const deleted = await tryUnusableBackend(() => this.primary.delete(name));
+    if (deleted === undefined) this.failedDeletes.add(name);
+    else this.failedDeletes.delete(name);
+    return (await this.fallback.delete(name)) || !!deleted;
   }
 }
