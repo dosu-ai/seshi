@@ -191,6 +191,14 @@ describe("service entries", () => {
     expect(launchdPlist(["/opt/seshi"], "/l")).not.toContain("EnvironmentVariables");
   });
 
+  it("carries the grok CLI's moved folder, GROK_HOME, to the service's sweep", async () => {
+    const env = { GROK_HOME: "/home/a/grok" };
+    const unit = readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    expect(unit).toContain('Environment="GROK_HOME=/home/a/grok"\n');
+    const windows = await installService({ ...context("win32"), env });
+    expect(windows.notes).toEqual([expect.stringMatching(/^GROK_HOME is set here/)]);
+  });
+
   it("installs and removes a launchd agent", async () => {
     const report = await installService(context("darwin"));
     expect(report).toMatchObject({ changed: true, problems: [] });
