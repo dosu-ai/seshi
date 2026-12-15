@@ -454,6 +454,18 @@ describe("uploads sent as NDJSON", () => {
     expect(old.seen).toEqual(["GET /v1/auth/config", "POST /v1/sessions application/json"]);
   });
 
+  it("sends JSON, and asks again next time, when the server's answer cannot be read", async () => {
+    const { client, seen } = watched({ config: null });
+    stored(await client.ingest(upload("e1")));
+    stored(await client.ingest(upload("e2")));
+    expect(seen).toEqual([
+      "GET /v1/auth/config",
+      "POST /v1/sessions application/json",
+      "GET /v1/auth/config",
+      "POST /v1/sessions application/json",
+    ]);
+  });
+
   it("falls back to JSON, and stays there, when the NDJSON body is refused as a bad request", async () => {
     const { client, seen } = watched({ refuse: 400 });
     stored(await client.ingest(upload("f1")));
