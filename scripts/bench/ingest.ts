@@ -427,6 +427,9 @@ ${values.toml}
     // running, then the worker started on them.
     let backlogUpload: number | undefined;
     let logFrom = 0;
+    /** When the last upload was answered (wall clock): the index has it once it has caught up
+     * with the change feed after this. */
+    let uploadedWall = 0;
     if (values.backlog) {
       await waitFor("/readyz");
       await stop();
@@ -434,6 +437,7 @@ ${values.toml}
       await start();
       const began = performance.now();
       await uploadAll();
+      uploadedWall = Date.now();
       backlogUpload = performance.now() - began;
       await stop();
       writeConfig(["api", "worker"]);
@@ -467,6 +471,7 @@ ${values.toml}
     if (!values.backlog) {
       await uploadAll();
       uploadedAt = performance.now() - t0;
+      uploadedWall = Date.now();
     }
 
     // Index phase: wait until search has every session, and the indexer has nothing waiting.
@@ -479,8 +484,12 @@ ${values.toml}
       status = await res.json();
       const jobs = (status as { jobs?: { name: string; backlog?: Record<string, number> }[] }).jobs;
       const search = jobs?.find((j) => j.name === "search-index");
-      // A refused session is never indexed: nothing to wait for.
-      if (refused || (search?.backlog?.sessions ?? 0) >= SESSIONS) {
+      // A refused session is never indexed: nothing to wait for. Otherwise every session is in
+      // the index, and the index caught up with the change feed after the last upload, so a
+      // session sent in pieces counts as indexed only once its last piece is.
+      const age = search?.backlog?.caught_up_age_ms;
+      const caughtUp = age !== undefined && Date.now() - age >= uploadedWall;
+      if (refused || ((search?.backlog?.sessions ?? 0) >= SESSIONS && caughtUp)) {
         if (!refused) indexedAt = performance.now() - t0;
         break;
       }
