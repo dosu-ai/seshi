@@ -787,8 +787,8 @@
           ]
         },
         "max_tool_chars": {
-          "default": 1048576,
-          "description": "Characters (code points) normalization keeps of one tool result, in a log format read through @letta-ai/trajectory (every agent's log and ATIF; OTLP spans are kept as sent), and of one tool call's arguments (never fewer than 20,000): a safety cap against a runaway output (search cuts what it indexes; model review reads it all, in windows). Past it a result keeps its head and tail with the cut marked, and its size before the cut is kept. Applies to sessions stored after a change; 0 for no cap, else at least 1024.",
+          "default": 0,
+          "description": "Characters (code points) normalization keeps of one tool result, in a log format read through @letta-ai/trajectory (every agent's log and ATIF; OTLP spans are kept as sent), and of one tool call's arguments (never fewer than 20,000): a safety cap against a runaway output, off by default (search cuts what it indexes; model review reads it all, in windows). Past it a result keeps its head and tail with the cut marked, and its size before the cut is kept. Applies to sessions stored after a change; 0 for no cap, else at least 1024.",
           "type": "integer",
           "minimum": -9007199254740991,
           "maximum": 9007199254740991

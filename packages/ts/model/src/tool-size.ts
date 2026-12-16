@@ -1,8 +1,8 @@
 /** The most code points normalization keeps of one tool result or one tool call's arguments,
- * by default (`[limits] max_tool_chars`): a safety cap, not an analysis budget, so a session keeps
- * tool output whole up to here. Search cuts what it indexes; model review reads it all, in
- * windows. 0 in config means no cap. (`@letta-ai/trajectory`'s own default, 2,500 for results, is never used.) */
-export const DEFAULT_MAX_TOOL_CHARS = 1_048_576;
+ * by default (`[limits] max_tool_chars`, where 0 says the same): none, so a session keeps tool
+ * output whole. Search cuts what it indexes; model review reads it all, in windows. An operator
+ * can set a safety cap. (`@letta-ai/trajectory`'s own default, 2,500 for results, is never used.) */
+export const DEFAULT_MAX_TOOL_CHARS: number | null = null;
 
 /** The least cap normalization takes: room for the library's `… [truncated, N more chars]`
  * marker, which `originalChars` reads the original length from (a smaller cut leaves a bare

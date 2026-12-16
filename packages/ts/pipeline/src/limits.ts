@@ -1,5 +1,3 @@
-import { DEFAULT_MAX_TOOL_CHARS } from "@seshi/model";
-
 export interface Limits {
   max_records: number;
   /** JSON bytes of the records array. */
@@ -18,7 +16,7 @@ export interface Limits {
    * request is always let in when none is in flight. 0 for no bound. */
   max_ingest_bytes?: number;
   /** Code points normalization keeps of one tool result or one tool call's arguments, a safety
-   * cap; past it a result keeps its head and tail. 0 for no cap. `DEFAULT_LIMITS`' when absent. */
+   * cap; past it a result keeps its head and tail. 0 (the default) for no cap. */
   max_tool_chars?: number;
 }
 
@@ -30,5 +28,5 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   max_otlp_inflated_bytes: 256 * 1024 * 1024,
   max_concurrent_ingest: 8,
   max_ingest_bytes: 512 * 1024 * 1024,
-  max_tool_chars: DEFAULT_MAX_TOOL_CHARS,
+  max_tool_chars: 0,
 });

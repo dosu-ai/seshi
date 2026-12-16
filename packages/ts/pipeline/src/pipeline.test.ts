@@ -518,7 +518,7 @@ describe("a write past [limits] (max_records, max_records_bytes)", () => {
     expect(metadata?.redaction?.rule_set).toBeDefined();
   });
 
-  it("normalizes with [limits] max_tool_chars, 0 for no cap", async () => {
+  it("normalizes with [limits] max_tool_chars, by default no cap", async () => {
     const seen: unknown[] = [];
     const spy: FormatAdapter = {
       ...TRAJECTORY_FORMAT,
@@ -538,7 +538,7 @@ describe("a write past [limits] (max_records, max_records_bytes)", () => {
       pipeline({ formats: spied, limits: { ...DEFAULT_LIMITS, max_tool_chars: 0 } }),
       upload(log, 0, { session_id: "cap-none" }),
     );
-    expect(seen).toEqual([1_048_576, 500, null]);
+    expect(seen).toEqual([null, 500, null]);
   });
 
   it("refuses as too large, not as invalid, a first trace that would hold no reply", async () => {

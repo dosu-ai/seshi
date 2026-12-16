@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { type FormatRegistry, NormalizeError } from "@seshi/formats";
 import {
   type AppliedEnvelope,
-  DEFAULT_MAX_TOOL_CHARS,
   type DroppedPrefix,
   EMPTY_PREFIX_SHA256,
   type Envelope,
@@ -1165,7 +1164,7 @@ export class Pipeline {
 
   /** `[limits] max_tool_chars` as normalization takes it: `null` for no cap. */
   private maxToolChars(): number | null {
-    const max = this.limits.max_tool_chars ?? DEFAULT_MAX_TOOL_CHARS;
+    const max = this.limits.max_tool_chars ?? 0;
     return max === 0 ? null : max;
   }
 
