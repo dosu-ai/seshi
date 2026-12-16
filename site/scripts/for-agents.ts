@@ -18,7 +18,7 @@ export function forAgents(siteUrl: string): string {
   return [
     "For coding agents:",
     "",
-    `- Every page is also plain Markdown at its path plus \`.md\`, such as ${siteUrl}install.md. ${siteUrl}index.md lists them all.`,
+    `- Every documentation page listed in ${siteUrl}index.md is also plain Markdown at its path plus \`.md\`, such as ${siteUrl}install.md.`,
     `- To set seshi up with the person you work with, follow ${siteUrl}agent-setup.md. In Claude Code the plugin runs it: \`/plugin install seshi --marketplace dosu-ai/seshi\`, then \`/seshi:setup\`.`,
     `- To read your team's sessions, add \`seshi mcp\` as an MCP server (\`claude mcp add --scope user seshi -- seshi mcp\`). It has four read-only tools, \`list_sessions\`, \`search\`, \`read_session\` and \`sql\`; ${siteUrl}agents.md has the rest.`,
     `- ${siteUrl}llms-small.txt is the pages for using seshi in one file, and ${siteUrl}llms-full.txt is every page.`,
