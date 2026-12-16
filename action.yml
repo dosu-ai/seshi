@@ -6,7 +6,7 @@ branding:
   color: purple
 inputs:
   server:
-    description: The seshi server's URL
+    description: The seshi server's URL, https (plain http only to this machine)
     required: true
   token:
     description: A seshi token that uploads, kept in a secret (a service token made with --scope sessions:write)

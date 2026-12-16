@@ -11,9 +11,8 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  rmSync,
+  mkdtempSync,
   symlinkSync,
-  unlinkSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -66,15 +65,21 @@ export function uploadArgs(since: string, folder?: string, agent?: string): stri
   ];
 }
 
-/** The `server` input, refused unless it is an http(s) URL with no spaces or control characters
- * (seshi would accept some, but a line break cannot be saved for the step that signs out). */
+/** The `server` input, refused unless it is an https URL, or http to this machine (the token
+ * would cross the network in the clear), with no spaces or control characters (seshi would accept
+ * some, but a line break cannot be saved for the step that signs out). */
 export function checkedServer(text: string): string {
   let url: URL | undefined;
   try {
     url = new URL(text);
   } catch {}
-  if (/[\p{Cc}\s]/u.test(text) || (url?.protocol !== "https:" && url?.protocol !== "http:")) {
-    throw new Error(`server takes an http(s) URL, not '${text}'`);
+  const local =
+    url?.protocol === "http:" &&
+    (url.hostname === "localhost" ||
+      url.hostname === "[::1]" ||
+      /^127(\.\d{1,3}){3}$/.test(url.hostname));
+  if (/[\p{Cc}\s]/u.test(text) || (url?.protocol !== "https:" && !local)) {
+    throw new Error(`server takes an https URL (http only to this machine), not '${text}'`);
   }
   return text;
 }
@@ -104,39 +109,37 @@ function setIn(file: string | undefined, name: string, value: string): void {
   appendFileSync(file, `${name}=${value}\n`);
 }
 
-/** A CLI config folder of the job's own, so the sign-in neither replaces nor is signed out by
- * another seshi on the runner (a second runner on the host, a person's own). It holds a copy of
- * the runner's CLI config, whose settings (capture rules, labels) still apply, and a link to
- * git's config, which seshi also reads from this folder. */
+/** A new folder under RUNNER_TEMP for this use of the action, so two uses in one job (or two
+ * runners on a host) keep apart what each installs and signs in. */
+function ownFolder(env: Env, name: string): string {
+  const base = env.RUNNER_TEMP || tmpdir();
+  mkdirSync(base, { recursive: true });
+  return mkdtempSync(join(base, `${name}-`));
+}
+
+/** A CLI config folder of this use's own, so its sign-in neither replaces nor is signed out by
+ * another seshi on the runner (another use of the action, a second runner on the host, a person's
+ * own). It holds a copy of the runner's CLI config, whose settings (capture rules, labels) still
+ * apply, and a link to git's config, which seshi also reads from this folder. */
 function jobConfig(env: Env): string {
-  const dir = join(env.RUNNER_TEMP || tmpdir(), "seshi-config");
+  const dir = ownFolder(env, "seshi-config");
   const own = env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config");
-  mkdirSync(join(dir, "seshi"), { recursive: true });
-  const settings = join(dir, "seshi", "config.toml");
+  mkdirSync(join(dir, "seshi"));
   if (existsSync(join(own, "seshi", "config.toml"))) {
-    copyFileSync(join(own, "seshi", "config.toml"), settings);
-  } else rmSync(settings, { force: true });
-  // `unlinkSync`, not `rmSync`: rmSync takes a link whose folder is gone for no file at all.
-  const link = join(dir, "git");
-  try {
-    unlinkSync(link);
-  } catch {
-    // None yet.
+    copyFileSync(join(own, "seshi", "config.toml"), join(dir, "seshi", "config.toml"));
   }
-  try {
-    if (existsSync(join(own, "git"))) symlinkSync(join(own, "git"), link);
-  } catch {
-    // Not a link: left as it is, so seshi reads git's config from ~/.gitconfig only.
-  }
+  if (existsSync(join(own, "git"))) symlinkSync(join(own, "git"), join(dir, "git"));
   return dir;
 }
 
-/** What seshi runs with: the job's environment without the action's inputs (the token is one),
- * the job's config folder and the action's server, the keychain off (a runner's may prompt or
- * hang) and the run's label. */
+/** What seshi runs with: the job's environment without the action's inputs (the token is one) or
+ * a SESHI_TOKEN (seshi would use it over the sign-in, for a server on this machine), with the
+ * config folder and server of this use, the keychain off (a runner's may prompt or hang) and the
+ * run's label. */
 function seshiEnv(env: Env, config: string, server: string, link: string | undefined): Env {
   const out: Env = {};
   for (const [key, value] of Object.entries(env)) if (!key.startsWith("INPUT_")) out[key] = value;
+  delete out.SESHI_TOKEN;
   out.XDG_CONFIG_HOME = config;
   // The action's server, whatever SESHI_SERVER the job set.
   out.SESHI_SERVER = server;
@@ -187,6 +190,9 @@ export function run(
 export function main(env: Env = process.env, now: number = Date.now()): void {
   try {
     setIn(env.GITHUB_STATE, "started", String(now));
+    // Hooks in later steps start no uploader of their own, whatever happens below: one would read
+    // the runner's config and sign-in, not this use's, and send the job's sessions as the runner's.
+    setIn(env.GITHUB_ENV, "SESHI_NO_UPLOADER", "1");
     const server = input(env, "server");
     const token = input(env, "token");
     if (token) console.log(`::add-mask::${escapeMessage(token)}`);
@@ -212,7 +218,7 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     const config = jobConfig(env);
     const child = seshiEnv(env, config, server, link);
     if (!seshi) {
-      const dir = join(env.RUNNER_TEMP || tmpdir(), "seshi-bin");
+      const dir = ownFolder(env, "seshi-bin");
       const baseUrl = input(env, "base-url");
       const args = [join(ROOT, "scripts/install/install.sh"), "--dir", dir, "--no-modify-path"];
       if (version) args.push("--version", version);
@@ -229,10 +235,8 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
       warn("seshi did not sign in: this job's sessions are not uploaded");
       return;
     }
-    // Hooks in later steps label what they capture too, and start no uploader of their own (it
-    // would read the runner's config, not the job's, and take over the upload when the job ends).
+    // Hooks in later steps label what they capture too.
     if (link) setIn(env.GITHUB_ENV, "SESHI_LABELS__RUN", link);
-    setIn(env.GITHUB_ENV, "SESHI_NO_UPLOADER", "1");
     setIn(env.GITHUB_STATE, "seshi", seshi);
     setIn(env.GITHUB_STATE, "config", config);
     setIn(env.GITHUB_STATE, "server", server);

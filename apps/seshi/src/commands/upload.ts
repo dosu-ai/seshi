@@ -1,5 +1,5 @@
 import { readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join, posix, resolve, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import {
   acquireUploaderLock,
@@ -308,14 +308,16 @@ function foldersOf(folder: string, home: string): string[] {
   return real !== undefined && real !== absolute ? [absolute, real] : [absolute];
 }
 
-/** Whether the session's folder, or a workspace it mounted, is one of `folders` or below it. */
+/** Whether the session's folder, or a workspace it mounted, is one of `folders` or below it:
+ * normalized first, so `/repo/app/../../other` is not taken for a folder under `/repo`. */
 function isIn(
   session: { cwd?: string; folders?: string[] },
   folders: readonly string[],
   platform: NodeJS.Platform,
 ): boolean {
+  const normalize = platform === "win32" ? win32.normalize : posix.normalize;
   const own = [session.cwd, ...(session.folders ?? [])].filter((f): f is string => !!f);
-  return own.some((f) => folders.some((base) => within(f, base, platform)));
+  return own.some((f) => folders.some((base) => within(normalize(f), base, platform)));
 }
 
 /** Lines for a dry run: what a real run would send. */

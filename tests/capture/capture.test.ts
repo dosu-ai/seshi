@@ -1987,6 +1987,12 @@ describe("seshi upload (F8.1)", () => {
       join(file, "..", `${elsewhere}.jsonl`),
       HEAD.replaceAll('"cwd":"/repo/app"', '"cwd":"/elsewhere/tool"'),
     );
+    // Only by its text is this one under /repo: it is /other.
+    const climbed = "5b2e3d4c-5b6a-4789-9abc-def012345678";
+    writeFileSync(
+      join(file, "..", `${climbed}.jsonl`),
+      HEAD.replaceAll('"cwd":"/repo/app"', '"cwd":"/repo/app/../../other"'),
+    );
     const run = await machine.seshi(["upload", "--since", "3650d", "--in", "/repo", "--json"]);
     expect(run.code, run.err).toBe(0);
     expect(JSON.parse(run.out).sessions.map((s: { key: string }) => s.key)).toEqual([
@@ -1994,6 +2000,7 @@ describe("seshi upload (F8.1)", () => {
     ]);
     expect(await stored()).toMatchObject({ status: "stored" });
     expect(await stored(elsewhere)).toBeNull();
+    expect(await stored(climbed)).toBeNull();
     // Whole folder names only.
     const partial = await machine.seshi(["upload", "--since", "3650d", "--in", "/rep", "--json"]);
     expect(JSON.parse(partial.out).sessions).toEqual([]);

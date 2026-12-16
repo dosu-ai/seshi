@@ -50,15 +50,20 @@ jobs:
 
 - It installs the seshi release its tag names (`version` picks another; with neither, as when
   the action is pinned to a commit, a seshi already on the runner's `PATH`, else the latest) and
-  signs in, in a config folder of the job's own, so it leaves any other seshi sign-in on the
-  runner alone. `base-url` points it at a mirror of seshi's releases.
+  signs in, in a config folder of its own for each use, so it leaves any other seshi sign-in on
+  the runner alone. `server` takes an https URL (plain http only to this machine), and `base-url`
+  points it at a mirror of seshi's releases.
 - When the job ends, a failed one too, it uploads the sessions agents started in the job's
   workspace during the job, then signs out. Sessions elsewhere on a self-hosted runner (another
-  runner's, a person's own) stay out; `folder` names another folder than the workspace, and
-  `agents` (`codex, claude-code`) limits the upload to those agents.
+  runner's, a person's own) stay out, and so does a session that names no folder, but for
+  Grok Build's, placed by the name of their project's folder: one kept under the workspace's own
+  name goes up, one below it only where the org sets no repository or folder rules. `folder`
+  names another folder than the workspace, and `agents` (`codex, claude-code`) limits the upload
+  to those agents.
 - It labels each session with the run that made it, so `--label run=<link>` on `seshi search`
-  finds that run's sessions ([labels](config.md#labels)), and sets `SESHI_NO_UPLOADER=1` for the
-  later steps, so seshi's hooks, on a runner that has them, leave the upload to it.
+  finds that run's sessions ([labels](config.md#labels)). First thing, even when it then cannot
+  sign in, it sets `SESHI_NO_UPLOADER=1` for the later steps, so seshi's hooks, on a runner that
+  has them, never start an uploader that would send the job's sessions as the runner's.
 - It never fails the job: a seshi problem is a warning, and so is a pull request from a fork,
   which gets no secrets. It runs on Linux and macOS runners.
 
