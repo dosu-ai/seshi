@@ -8,4 +8,6 @@ export const SITE = {
   base: "/seshi",
   repo: "https://github.com/dosu-ai/seshi",
   ref: "main",
+  // The docs this site sits inside, linked from the header.
+  parent: { name: "Dosu Docs", href: "https://docs.dosu.dev/" },
 } as const;

@@ -13,7 +13,8 @@
     "build": "node scripts/sync-docs.ts && astro build",
     "build:vercel": "bun run build && node scripts/stage-vercel.ts",
     "preview": "astro preview",
-    "test": "node --test scripts/*.test.ts"
+    "test": "node --test scripts/*.test.ts",
+    "og": "bun scripts/og-image.ts"
   },
   "dependencies": {
     "@astrojs/markdown-satteri": "0.4.10",

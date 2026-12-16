@@ -19,6 +19,42 @@ if (!sidebar.some((group) => group.label === userGroup)) {
 const referenceGroups = sidebar.filter((group) => group.label !== userGroup);
 const description =
   "Capture, redact, store and search coding-agent sessions, in your own storage.";
+const dosu = { "@type": "Organization", name: "Dosu", url: "https://dosu.dev" };
+// What search engines and answer engines read about the site and the tool it documents.
+const structuredData = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": `${siteUrl}#website`,
+      url: siteUrl,
+      name: "seshi docs",
+      description,
+      inLanguage: "en",
+      publisher: dosu,
+      isPartOf: { "@type": "WebSite", name: SITE.parent.name, url: SITE.parent.href },
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": `${siteUrl}#software`,
+      name: "seshi",
+      description:
+        "An open source toolkit that captures a team's coding-agent sessions, redacts them, and keeps them in the team's own storage, where people and agents can search them.",
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "macOS, Linux, Windows",
+      url: siteUrl,
+      softwareHelp: { "@type": "CreativeWork", url: siteUrl },
+      downloadUrl: `${SITE.repo}/releases/latest`,
+      installUrl: `${siteUrl}install/`,
+      sameAs: [SITE.repo, "https://www.npmjs.com/package/@dosu/seshi"],
+      license: "https://opensource.org/licenses/MIT",
+      isAccessibleForFree: true,
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      image: `${siteUrl}og.png`,
+      publisher: dosu,
+    },
+  ],
+};
 
 export default defineConfig({
   site: SITE.origin,
@@ -30,11 +66,28 @@ export default defineConfig({
       title: "seshi",
       description,
       favicon: "/favicon.svg",
+      head: [
+        // The social card, drawn by scripts/og-image.ts. Starlight sets the card type itself.
+        { tag: "meta", attrs: { property: "og:image", content: `${siteUrl}og.png` } },
+        { tag: "meta", attrs: { property: "og:image:width", content: "1200" } },
+        { tag: "meta", attrs: { property: "og:image:height", content: "630" } },
+        {
+          tag: "meta",
+          attrs: { property: "og:image:alt", content: "seshi: Every session has a thread." },
+        },
+        { tag: "meta", attrs: { name: "twitter:image", content: `${siteUrl}og.png` } },
+        {
+          tag: "script",
+          attrs: { type: "application/ld+json" },
+          content: JSON.stringify(structuredData),
+        },
+      ],
       // Links each page to its Markdown copy (src/route-data.ts).
       routeMiddleware: "./src/route-data.ts",
       components: {
         Hero: "./src/components/Hero.astro",
         SiteTitle: "./src/components/SiteTitle.astro",
+        SocialIcons: "./src/components/SocialIcons.astro",
       },
       // Code sits on a night-ink panel in both themes, like a terminal.
       expressiveCode: {

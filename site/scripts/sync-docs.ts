@@ -110,6 +110,8 @@ const openapi = parseYaml(readFileSync(join(root, "spec/openapi.yaml"), "utf8"))
 writeFileSync(join(generated, "openapi.json"), JSON.stringify(bundleOpenAPI(openapi, schemas)));
 
 copyFileSync(join(root, "brand/glyph/seshi-glyph-badge.svg"), join(publicDir, "favicon.svg"));
+// The social card, drawn by scripts/og-image.ts.
+copyFileSync(join(site, "src/assets/og.png"), join(publicDir, "og.png"));
 for (const asset of assets) copyFileSync(join(docs, asset), join(publicDir, asset));
 
 console.log(`synced ${pages.size} pages and ${assets.size} assets from docs/`);
