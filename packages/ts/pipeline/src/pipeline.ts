@@ -1162,6 +1162,12 @@ export class Pipeline {
     }
   }
 
+  /** `[limits] max_tool_chars` as normalization takes it: `null` for no cap. */
+  private maxToolChars(): number | null {
+    const max = this.limits.max_tool_chars ?? DEFAULT_LIMITS.max_tool_chars ?? null;
+    return max === 0 ? null : max;
+  }
+
   private normalize(
     format: string,
     text: string,
@@ -1174,8 +1180,11 @@ export class Pipeline {
         source: format,
         transcript: text,
         ...(offset > 0 ? { chunk: { offset, session_id: sessionId } } : {}),
-        // A log with no times of its own carries on from the session's last stored record.
-        ...(offset > 0 && after ? { hints: { after: new Date(after) } } : {}),
+        hints: {
+          // A log with no times of its own carries on from the session's last stored record.
+          ...(offset > 0 && after ? { after: new Date(after) } : {}),
+          max_tool_chars: this.maxToolChars(),
+        },
       });
       return outcome.empty ? { records: outcome.records } : outcome;
     } catch (err) {

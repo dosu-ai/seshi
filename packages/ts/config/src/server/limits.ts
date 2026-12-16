@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_TOOL_CHARS } from "@seshi/model";
 import * as z from "zod";
 import { bytes } from "../units";
 
@@ -34,10 +35,17 @@ export const limitsSection = z
       .describe(
         "Bytes of those requests' bodies one instance holds at once, counted as they are read (a gzipped body at its inflated size); past it, 429 with Retry-After, at the door or while the body is read. A request is always let in when none is in flight, and the oldest in flight may always grow, whatever its size. 0 for no bound.",
       ),
+    max_tool_chars: z
+      .int()
+      .min(0)
+      .default(DEFAULT_MAX_TOOL_CHARS)
+      .describe(
+        "Characters (code points) normalization keeps of one tool result or one tool call's arguments: a safety cap against a runaway output, not an analysis budget (search and model review cut what they read themselves). Past it a result keeps its head and tail with the cut marked, and its size before the cut is kept. Applies to sessions stored after a change; 0 for no cap.",
+      ),
   })
   .prefault({})
   .describe(
-    "Size caps: past max_upload_bytes a session is refused (422), past the record caps it is stored as several traces, past the OTLP caps a request is refused (413); and how much ingest one instance takes in at once (429).",
+    "Size caps: past max_upload_bytes a session is refused (422), past the record caps it is stored as several traces, past the OTLP caps a request is refused (413), past max_tool_chars a tool result is cut; and how much ingest one instance takes in at once (429).",
   );
 
 export type LimitsSection = z.output<typeof limitsSection>;

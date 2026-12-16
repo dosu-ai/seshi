@@ -143,8 +143,38 @@ describe("withToolSizes", () => {
   });
 });
 
+describe("tool results kept whole", () => {
+  const big = (max_tool_chars?: number | null) =>
+    tools(
+      normalize(FORMATS, {
+        source: "claude-code",
+        transcript: LOG,
+        ...(max_tool_chars === undefined ? {} : { hints: { max_tool_chars } }),
+      }).records,
+    ).toolu_big as Tool;
+
+  it("keeps a result under the default cap whole", () => {
+    expect(big().content).toBe(BIG);
+    expect(big().size).toEqual({ chars: codePoints(BIG) });
+  });
+
+  it("keeps a result whole with no cap", () => {
+    expect(big(null).content).toBe(BIG);
+  });
+
+  it("cuts a result past the cap to its head and tail, and counts the whole", () => {
+    const cut = big(10_000);
+    expect(codePoints(cut.content)).toBeLessThanOrEqual(10_000);
+    expect(cut.content).toContain("[truncated,");
+    expect(cut.size).toEqual({ chars: codePoints(BIG) });
+  });
+});
+
+/** A cap low enough to cut the log's big result. */
+const HINTS = { max_tool_chars: 2_500 };
+
 describe("tool result sizes from a Claude Code log", () => {
-  const outcome = normalize(FORMATS, { source: "claude-code", transcript: LOG });
+  const outcome = normalize(FORMATS, { source: "claude-code", transcript: LOG, hints: HINTS });
   const { records } = outcome;
   const llm_calls = outcome.empty ? undefined : outcome.llm_calls;
   const byId = tools(records);
@@ -181,11 +211,12 @@ describe("tool result sizes from a Claude Code log", () => {
     const lines = LOG.split("\n");
     const head = `${lines.slice(0, 3).join("\n")}\n`;
     const tail = lines.slice(3).join("\n");
-    const first = normalize(FORMATS, { source: "claude-code", transcript: head });
+    const first = normalize(FORMATS, { source: "claude-code", transcript: head, hints: HINTS });
     const rest = normalize(FORMATS, {
       source: "claude-code",
       transcript: tail,
       chunk: { offset: Buffer.byteLength(head), session_id: "sess-sizes" },
+      hints: HINTS,
     });
     expect(tools([...first.records, ...rest.records])).toEqual(byId);
   });
@@ -266,7 +297,7 @@ describe("tool result sizes after redaction", () => {
       },
     ]) +
     assistant(4, [{ type: "text", text: "Done." }]);
-  const { records } = normalize(FORMATS, { source: "claude-code", transcript: log });
+  const { records } = normalize(FORMATS, { source: "claude-code", transcript: log, hints: HINTS });
   const byId = tools(records);
 
   it("records no size for a withheld result", () => {

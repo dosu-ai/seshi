@@ -1,7 +1,20 @@
-/** The most code points `@letta-ai/trajectory` keeps of a tool result, marker included: its
- * `DEFAULT_NORMALIZATION_BOUNDS`, written out so this module loads without the library (the
- * hook loads the model at start-up). A test holds the two equal. */
-export const TOOL_RESULT_LIMIT = 2_500;
+/** The most code points normalization keeps of one tool result or one tool call's arguments,
+ * by default (`[limits] max_tool_chars`): a safety cap, not an analysis budget. Search and model
+ * review cut what they read themselves, so a session keeps tool output whole up to here. 0 in
+ * config means no cap. (`@letta-ai/trajectory`'s own default, 2,500 for results, is never used.) */
+export const DEFAULT_MAX_TOOL_CHARS = 1_048_576;
+
+/** The bounds `@letta-ai/trajectory` takes for a cap of `max` code points (`null` for none):
+ * results cut head and tail, arguments at no less than the 2 an object needs. */
+export function toolBounds(max: number | null = DEFAULT_MAX_TOOL_CHARS): {
+  toolArguments: { maxCharacters: number | null };
+  toolResults: { maxCharacters: number | null; strategy: "head-tail" };
+} {
+  return {
+    toolArguments: { maxCharacters: max === null ? null : Math.max(2, max) },
+    toolResults: { maxCharacters: max, strategy: "head-tail" },
+  };
+}
 
 /** The marker `@letta-ai/trajectory` puts where it cut a tool result: `N` is the code points it
  * left out. With its default strategy (`head-tail`) the marker sits between the kept head and
@@ -19,10 +32,13 @@ export function codePoints(text: string): number {
  * where the library puts one (after the larger half of what it kept, or at the end) in a result
  * the library filled to its limit (it keeps as much as fits, so a cut result is the limit long,
  * or one less where the marker's number lost a digit), so the same words in a tool's own,
- * shorter output are not read as a cut. */
-export function originalChars(content: string, limit: number | null = TOOL_RESULT_LIMIT): number {
+ * shorter output are not read as a cut. With no limit (`null`) nothing was cut. */
+export function originalChars(
+  content: string,
+  limit: number | null = DEFAULT_MAX_TOOL_CHARS,
+): number {
   const length = codePoints(content);
-  if (limit !== null && (length > limit || length < limit - 1)) return length;
+  if (limit === null || length > limit || length < limit - 1) return length;
   for (const match of content.matchAll(CUT_MARKER)) {
     const kept = length - codePoints(match[0]);
     const at = codePoints(content.slice(0, match.index));

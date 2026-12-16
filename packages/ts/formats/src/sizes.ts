@@ -1,5 +1,5 @@
 import type { NormalizedRecord, ToolResultSize } from "@seshi/model";
-import { originalChars } from "@seshi/model";
+import { DEFAULT_MAX_TOOL_CHARS, originalChars } from "@seshi/model";
 
 /** What a source says of one tool result that normalization cannot see: the decoded `bytes` of
  * its binary parts (images, documents; the library keeps only `[image]`), and the code points a
@@ -24,10 +24,12 @@ export function base64Bytes(data: string): number {
 const RENAMED = /^(.*)__\d+$/s;
 
 /** `records` with each tool result's `size`: its length before every cut, and the bytes of its
- * binary parts, as `source` says for its call. */
+ * binary parts, as `source` says for its call. `limit` is the cap normalization cut results to
+ * (`null` for none). */
 export function withToolSizes(
   records: readonly NormalizedRecord[],
   source?: SourceToolSizes,
+  limit: number | null = DEFAULT_MAX_TOOL_CHARS,
 ): NormalizedRecord[] {
   const taken = new Map<string, number>();
   return records.map((record) => {
@@ -43,7 +45,9 @@ export function withToolSizes(
       taken.set(id, n + 1);
       extra = source?.get(id)?.[n];
     }
-    const size: ToolResultSize = { chars: originalChars(record.content) + (extra?.cut ?? 0) };
+    const size: ToolResultSize = {
+      chars: originalChars(record.content, limit) + (extra?.cut ?? 0),
+    };
     if (extra?.bytes) size.bytes = extra.bytes;
     return { ...record, size } as NormalizedRecord;
   });

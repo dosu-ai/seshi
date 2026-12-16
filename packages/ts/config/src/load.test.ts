@@ -107,6 +107,7 @@ describe("precedence (F1.1)", () => {
       max_otlp_inflated_bytes: 256 * 1024 * 1024,
       max_concurrent_ingest: 8,
       max_ingest_bytes: 512 * 1024 * 1024,
+      max_tool_chars: 1_048_576,
     });
     expect(config.records).toEqual({
       dropped_retention: 30 * 86_400_000,

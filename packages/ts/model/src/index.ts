@@ -243,8 +243,9 @@ export type {
 } from "./sql";
 export {
   codePoints,
+  DEFAULT_MAX_TOOL_CHARS,
   originalChars,
   resizedToolResult,
-  TOOL_RESULT_LIMIT,
+  toolBounds,
 } from "./tool-size";
 export { VERSION } from "./version";
