@@ -95,7 +95,7 @@ test ! -e "$3.fail"
     ]);
     return { code, out, err };
   }
-  const checkpoint = join(dir, "state", "amp-sync.json");
+  const checkpoint = join(dir, "state", "seshi", "amp-sync.json");
   return { dir, env, run, uploads, answers, pages, cursors, checkpoint };
 }
 

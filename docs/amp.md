@@ -74,10 +74,11 @@ Every run follows all pages of `GET /api/v2/user/threads` and deduplicates by ID
 can reflect only user prompts. The API page cursor lasts for one scan. Each scan starts over
 because threads can move between pages while you read them.
 
-The script saves only a version and per-thread message counts in `state/amp-sync.json` under
+The script saves only a version and per-thread message counts in `state/seshi/amp-sync.json` under
 the sandbox directory. It replaces this private file atomically after each completed submission.
-Two syncs can't run at once in the same sandbox. If you lose the checkpoint, running sync again
-resends full exports. Seshi recognizes [retries and continuations](server.md#post-v1sessions).
+Two syncs can't run at once in the same sandbox. Resetting the sandbox clears the checkpoint
+along with the sessions. If you lose only the checkpoint, the next sync resends full exports.
+Seshi recognizes [retries and continuations](server.md#post-v1sessions).
 
 | Count | Meaning |
 | --- | --- |

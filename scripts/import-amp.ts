@@ -171,9 +171,10 @@ try {
     const ampToken = process.env.AMP_THREADS_TOKEN?.trim();
     problem = "set AMP_THREADS_TOKEN with amp.api:threads.meta:read";
     if (!ampToken) throw new Error("missing token");
-    const path = join(dir, "state", "amp-sync.json");
+    // `local reset --seed` clears state/seshi together with the stored sessions.
+    const path = join(dir, "state", "seshi", "amp-sync.json");
     const pidFile = `${path}.pid`;
-    problem = "check the sandbox's state/amp-sync.json";
+    problem = "check the sandbox's state/seshi/amp-sync.json";
     // withLock expires after ten seconds. Hold it only while claiming this local run.
     await withLock(path, () => {
       const pid = Number(readText(pidFile));
@@ -185,7 +186,7 @@ try {
       problem = "could not list Amp threads; check AMP_THREADS_TOKEN and connectivity";
       const listed = await listThreads(ampToken);
       sync.discovered = listed.size;
-      problem = "could not save state/amp-sync.json";
+      problem = "could not save state/seshi/amp-sync.json";
       for (const [id, { count, busy }] of listed) {
         const previous = threads[id] ?? 0;
         if (
