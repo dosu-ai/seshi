@@ -7,3 +7,5 @@ public/
 dist/
 .astro/
 node_modules/
+# The build laid out for Vercel (scripts/stage-vercel.ts).
+dist-vercel/

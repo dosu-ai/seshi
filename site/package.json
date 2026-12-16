@@ -1,7 +1,7 @@
 {
   "name": "seshi-site",
   "private": true,
-  "description": "The seshi documentation site: Astro and Starlight, built from docs/ and spec/openapi.yaml and published to GitHub Pages.",
+  "description": "The seshi documentation site: Astro and Starlight, built from docs/ and spec/openapi.yaml, served at https://docs.dosu.dev/seshi/ from Vercel and published to GitHub Pages.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -11,6 +11,7 @@
     "sync": "node scripts/sync-docs.ts",
     "dev": "node scripts/sync-docs.ts && astro dev",
     "build": "node scripts/sync-docs.ts && astro build",
+    "build:vercel": "bun run build && node scripts/stage-vercel.ts",
     "preview": "astro preview",
     "test": "node --test scripts/*.test.ts"
   },
