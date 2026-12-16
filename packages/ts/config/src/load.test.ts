@@ -473,6 +473,7 @@ describe("the strict schema (F1.4)", () => {
             SESHI_FILTER__MIN_CHARS: "many",
             SESHI_RECORDS__DROPPED_RETENTION: "a month",
             SESHI_LIMITS__MAX_RECORDS_BYTES: "big",
+            SESHI_LIMITS__MAX_TOOL_CHARS: "10",
           },
         },
       ),
@@ -484,6 +485,9 @@ describe("the strict schema (F1.4)", () => {
       'limits.max_records_bytes: expected a size such as "512KiB", "32MiB", "1GiB", or bytes (from env SESHI_LIMITS__MAX_RECORDS_BYTES)',
     );
     expect(found.some((i) => i.startsWith("filter.min_chars:"))).toBe(true);
+    expect(
+      found.some((i) => i.startsWith("limits.max_tool_chars: 0 for no cap, or at least 1024")),
+    ).toBe(true);
   });
 
   it("names a bad secret and a bad source type", () => {

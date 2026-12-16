@@ -5,13 +5,13 @@ import {
 } from "@letta-ai/trajectory";
 import {
   type Chunk,
-  DEFAULT_MAX_TOOL_CHARS,
   type FormatAdapter,
   type FormatDetection,
   type NormalizedRecord,
   type NormalizedTranscript,
   type NormalizeHints,
   type PullRequestLink,
+  type ToolBounds,
   toolBounds,
 } from "@seshi/model";
 import { attachCalls, type SourceCalls } from "./calls";
@@ -79,9 +79,8 @@ function canonical(
   transcript: string,
   context: { baseByteOffset?: number; partial?: boolean },
   groupId: string,
-  maxToolChars: number | null,
+  bounds: ToolBounds,
 ): Canonical {
-  const bounds = toolBounds(maxToolChars);
   const run = (declared?: string) =>
     lettaCanonical({
       source,
@@ -107,14 +106,14 @@ function lettaChunk(
   source: LettaSource,
   transcript: string,
   chunk: Chunk,
-  maxToolChars: number | null,
+  bounds: ToolBounds,
 ): Canonical {
   const all = canonical(
     source,
     transcript,
     { baseByteOffset: chunk.offset, partial: true },
     chunk.session_id,
-    maxToolChars,
+    bounds,
   );
   const keep = all.records.map((record) => record.role !== "meta");
   return {
@@ -208,23 +207,26 @@ export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
       const injected = inject?.(ready);
       const prepared = injected?.transcript ?? ready;
       const labels = injected?.labels;
-      const max =
-        hints?.max_tool_chars === undefined ? DEFAULT_MAX_TOOL_CHARS : hints.max_tool_chars;
+      const bounds = toolBounds(hints?.max_tool_chars);
       let records: NormalizedRecord[];
       if (chunk) {
-        const run = lettaChunk(parser, prepared, chunk, max);
+        const run = lettaChunk(parser, prepared, chunk, bounds);
         records = labels?.size ? applyLabels(run.records, run.ids, labels) : run.records;
       } else if (labels?.size) {
         // The canonical run, which the chunk path uses too: the same records, each with the id
         // of the item it came from, so labels are matched by construction.
-        const run = canonical(parser, prepared, {}, "seshi", max);
+        const run = canonical(parser, prepared, {}, "seshi", bounds);
         records = applyLabels(run.records, run.ids, labels);
       } else {
-        records = letta({ source: parser, transcript: prepared, bounds: toolBounds(max) }).records;
+        records = letta({ source: parser, transcript: prepared, bounds }).records;
       }
       if (parser !== source) records = renamedSource(records, source);
       if (options.timeOf) records = withRealTimes(records, options.timeOf, hints);
-      records = withToolSizes(records, toolSizes?.(transcript, chunk), max);
+      records = withToolSizes(
+        records,
+        toolSizes?.(transcript, chunk),
+        bounds.toolResults.maxCharacters,
+      );
       const finished = withAgentVersion(
         finish ? finish(records, transcript) : records,
         chunk ? undefined : options.agentVersion?.(transcript),

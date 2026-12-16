@@ -110,7 +110,7 @@ sees what is as for search, and each session is checked against its current meta
 is listed.
 
 `seshi sessions read <session>` (`GET …/events`) reads a session's events from its stored
-traces, not the index, so tool output comes as stored: whole, up to `limits.max_tool_chars`
+traces, not the index, so tool output comes as stored: for an agent's log or ATIF, whole up to `limits.max_tool_chars`
 (1 MiB of characters by default), past which a result keeps its start and end with
 `… [truncated, N more chars]` between them; the result's size before any cut is `size` beside it ([How much of each
 record is indexed](#how-much-of-each-record-is-indexed)). The session is `<format> <session-id>`,
@@ -529,8 +529,9 @@ Tool output is most of a session's text, and its first few KiB hold what a searc
 command's error, the file's head. So each role's text is cut before it is indexed:
 `tool_result` and `observation` to 8 KiB, every other role to 32 KiB (`search.max_chars`).
 Words past the cut are not found. The session keeps more than the index: tool output whole, up
-to a safety cap (`limits.max_tool_chars`, 1 MiB of characters by default, for a tool result and
-for a tool call's arguments), past which a result keeps its start and end with
+to a safety cap for the log formats read through `@letta-ai/trajectory` (`limits.max_tool_chars`,
+1 MiB of characters by default, for a tool result and for a tool call's arguments; OTLP spans
+are kept as sent), past which a result keeps its start and end with
 `… [truncated, N more chars]` between them (Grok Build's hooks cut a result at 32,000
 characters before that, [capture.md](capture.md)). So the index's cap above decides what of a long
 result is found, and raising it needs no new upload, only a rebuild of the index. Sessions stored

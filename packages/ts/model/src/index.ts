@@ -244,8 +244,10 @@ export type {
 export {
   codePoints,
   DEFAULT_MAX_TOOL_CHARS,
+  MIN_MAX_TOOL_CHARS,
   originalChars,
   resizedToolResult,
+  type ToolBounds,
   toolBounds,
 } from "./tool-size";
 export { VERSION } from "./version";

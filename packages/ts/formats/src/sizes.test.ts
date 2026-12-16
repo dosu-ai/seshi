@@ -1,5 +1,5 @@
 import { DEFAULT_NORMALIZATION_BOUNDS, normalizeTranscript } from "@letta-ai/trajectory";
-import { codePoints, originalChars, toolBounds } from "@seshi/model";
+import { codePoints, MIN_MAX_TOOL_CHARS, originalChars, toolBounds } from "@seshi/model";
 import { describe, expect, it } from "vitest";
 
 /** The cap the library's own cut is checked at here. */
@@ -11,8 +11,12 @@ describe("toolBounds", () => {
     expect(toolBounds(LIMIT).toolResults).toEqual({ maxCharacters: LIMIT, strategy: "head-tail" });
   });
 
-  it("keeps arguments an object, and no cap means none", () => {
-    expect(toolBounds(1).toolArguments.maxCharacters).toBe(2);
+  it("never cuts below the marker's room or the arguments' floor, and no cap means none", () => {
+    expect(toolBounds(1)).toEqual({
+      toolArguments: { maxCharacters: 20_000 },
+      toolResults: { maxCharacters: MIN_MAX_TOOL_CHARS, strategy: "head-tail" },
+    });
+    expect(toolBounds(50_000).toolArguments.maxCharacters).toBe(50_000);
     expect(toolBounds(null)).toEqual({
       toolArguments: { maxCharacters: null },
       toolResults: { maxCharacters: null, strategy: "head-tail" },

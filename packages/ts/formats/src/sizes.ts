@@ -1,5 +1,5 @@
 import type { NormalizedRecord, ToolResultSize } from "@seshi/model";
-import { DEFAULT_MAX_TOOL_CHARS, originalChars } from "@seshi/model";
+import { originalChars } from "@seshi/model";
 
 /** What a source says of one tool result that normalization cannot see: the decoded `bytes` of
  * its binary parts (images, documents; the library keeps only `[image]`), and the code points a
@@ -28,8 +28,8 @@ const RENAMED = /^(.*)__\d+$/s;
  * (`null` for none). */
 export function withToolSizes(
   records: readonly NormalizedRecord[],
-  source?: SourceToolSizes,
-  limit: number | null = DEFAULT_MAX_TOOL_CHARS,
+  source: SourceToolSizes | undefined,
+  limit: number | null,
 ): NormalizedRecord[] {
   const taken = new Map<string, number>();
   return records.map((record) => {

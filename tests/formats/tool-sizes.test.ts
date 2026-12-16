@@ -93,6 +93,14 @@ describe("originalChars", () => {
     expect(originalChars(middle)).toBe(codePoints(middle));
   });
 
+  it("reads a result full of marker-shaped text once", () => {
+    const marker = "\n… [truncated, 9 more chars]";
+    const text = marker.repeat(Math.floor(200_000 / marker.length));
+    const started = performance.now();
+    originalChars(text, codePoints(text));
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it("does not read a marker past the limit as a cut", () => {
     const text = `${"a".repeat(3_000)}\n… [truncated, 900 more chars]`;
     expect(originalChars(text)).toBe(codePoints(text));
@@ -123,6 +131,7 @@ describe("withToolSizes", () => {
         ["b", [{ bytes: 1_234 }]],
         ["c", [{ cut: 96 }]],
       ]),
+      null,
     );
     expect(out[0]).toEqual(records[0]);
     expect((out[1] as Tool).size).toEqual({ chars: 3 });
@@ -135,7 +144,7 @@ describe("withToolSizes", () => {
       { role: "tool", tool_call_id: "x", content: "[image]", timestamp: at(1) },
       { role: "tool", tool_call_id: "x__2", content: "[image]", timestamp: at(2) },
     ] as NormalizedRecord[];
-    const out = withToolSizes(records, new Map([["x", [{ bytes: 300 }, { bytes: 500 }]]]));
+    const out = withToolSizes(records, new Map([["x", [{ bytes: 300 }, { bytes: 500 }]]]), null);
     expect(out.map((r) => (r as Tool).size)).toEqual([
       { chars: 7, bytes: 300 },
       { chars: 7, bytes: 500 },
