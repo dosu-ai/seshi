@@ -48,6 +48,10 @@ jobs:
       - run: codex exec "Review this change"   # the agent, run as the job already runs it
 ```
 
+**On a self-hosted runner, run it as a user no one runs seshi under.** A seshi uploader of that
+account finds the job's sessions in the agents' folders by itself and sends them under its own
+sign-in, which nothing in the job can stop; the action warns when it finds seshi's state there.
+
 - It installs the seshi release its tag names (`version` picks another; with neither, as when
   the action is pinned to a commit, a seshi already on the runner's `PATH`, else the latest) and
   signs in, in a config folder of its own for each use, so it leaves any other seshi sign-in on
@@ -56,8 +60,9 @@ jobs:
 - When the job ends, a failed one too, it uploads the sessions agents started since the action
   did that worked only in the job's workspace, then signs out. Sessions from before it (a previous
   job's, on a runner that keeps its home) and sessions that also worked elsewhere (another
-  runner's, a person's own) stay out, as the folders each agent records tell it: a Claude Code
-  session by the folder its transcript starts in, so one that later moved out still counts. A
+  runner's, a person's own) stay out, as the folders each agent records tell it, links followed:
+  a Claude Code session by the folder its transcript starts in, so one that later moved out still
+  counts. A
   session that names no folder stays out too, as a Grok Build CLI session does unless seshi's
   hooks saw it. `folder` names another folder than the workspace, and `agents`
   (`codex, claude-code`) limits the upload to those agents.
@@ -69,10 +74,6 @@ jobs:
   state there too.
 - It never fails the job: a seshi problem is a warning, and so is a pull request from a fork,
   which gets no secrets. It runs on Linux and macOS runners.
-
-Run a self-hosted runner as a user no one runs seshi under. A seshi uploader of that account finds
-the job's sessions in the agents' folders by itself and sends them under its own sign-in, which
-nothing in the job can stop; the action warns when it finds seshi's state there.
 
 ## Other CI systems
 
@@ -93,18 +94,18 @@ seshi upload --since 6h --in <the checkout> || true   # a failed upload still le
 seshi logout --server https://seshi.acme.com
 ```
 
-Install seshi first ([install.md](install.md)). `seshi upload --since` finds the agents' sessions
-as the background uploader's sweep does ([capture.md](capture.md#uploading-by-hand)) and sends
-them through the same rules; `--in` keeps it to the sessions that worked only in the job's
-checkout, so a runner's other sessions (another runner's, a person's own) stay out, and a session
-takes its repository from the checkout. Let neither step fail the job. On a fresh machine `6h`
-covers any job; on a runner that outlives jobs, keep `--since` to this job (from a time it writes
-down as it starts), or earlier jobs' sessions go up with it. `seshi logout` leaves no token on a
-runner that outlives the job. On a host where several runners run as one user, give each job's
-seshi commands config and state folders of their own (`XDG_CONFIG_HOME` and `XDG_STATE_HOME` set
-to the job's), so one job's `logout` does not sign another out and their records stay apart; the
-config folder wants a copy of `~/.config/seshi/config.toml` (the runner's seshi settings) and a
-link to `~/.config/git` (seshi reads git's config there too).
+Install seshi first ([install.md](install.md)). `seshi upload --since` finds the agents' sessions as
+the background uploader's sweep does ([capture.md](capture.md#uploading-by-hand)) and sends them
+through the same rules; `--in` keeps it to the sessions that worked only in the job's checkout, so a
+runner's other sessions (another runner's, a person's own) stay out, and a session takes its
+repository from the checkout. Let neither step fail the job. On a runner that outlives jobs, pass
+the time the job started rather than an age (`--since 2026-12-16T21:00:00Z`, written down as the job
+starts), or earlier jobs' sessions go up with it; on a fresh machine `6h` covers any job.
+`seshi logout` leaves no token on a runner that outlives the job. On a host where several runners run as
+one user, give each job's seshi commands config and state folders of their own (`XDG_CONFIG_HOME`
+and `XDG_STATE_HOME` set to the job's), so one job's `logout` does not sign another out and their
+records stay apart; the config folder wants a copy of `~/.config/seshi/config.toml` (the runner's
+seshi settings) and a link to `~/.config/git` (seshi reads git's config there too).
 
 ## Each agent
 

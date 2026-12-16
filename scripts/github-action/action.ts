@@ -44,11 +44,10 @@ export function releaseVersion(version: string, actionRef: string | undefined): 
   return /^v(\d+\.\d+\.\d+)$/.exec(actionRef ?? "")?.[1];
 }
 
-/** `--since` reaching back to when the action started, and no further: a session that started
- * before it (a previous job's, on a runner that keeps its home) is not this job's. A second spare
- * covers a start time written to the second. */
-export function sinceFor(startedMs: number, nowMs: number): string {
-  return `${Math.ceil(Math.max(0, nowMs - startedMs) / 1000) + 1}s`;
+/** `--since` as the time the action started, and no earlier: a session that started before it (a
+ * previous job's, on a runner that keeps its home) is not this job's. */
+export function sinceFor(startedMs: number): string {
+  return new Date(startedMs).toISOString();
 }
 
 /** Whether seshi already captures sessions on the runner's account: its own state is there.
@@ -313,11 +312,10 @@ export function post(env: Env = process.env, clock: () => number = Date.now): vo
     const state = env.STATE_state_home;
     if (!seshi || !config || !state || !server) return;
     const child = seshiEnv(env, { config, state }, server, runLink(env));
-    const started = Number(env.STATE_started) || clock();
+    const since = sinceFor(Number(env.STATE_started) || clock());
     const agents = agentNames(env.STATE_agents ?? "");
     for (const agent of agents.length ? agents : [undefined]) {
-      // Worked out for each call, so a slow upload does not narrow the next one's window.
-      const args = uploadArgs(sinceFor(started, clock()), env.STATE_folder, agent);
+      const args = uploadArgs(since, env.STATE_folder, agent);
       const status = run(seshi, args, child, { timeoutMs: TIME_LIMITS_MS.upload });
       if (status !== 0) warn(`seshi ${args.join(" ")} exited ${status}`);
     }

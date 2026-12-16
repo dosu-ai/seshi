@@ -59,11 +59,8 @@ describe("the action's helpers", () => {
     expect(() => releaseVersion("latest", undefined)).toThrow(/X\.Y\.Z/);
   });
 
-  it("reaches back to the action's start, with a second to spare", () => {
-    expect(sinceFor(0, 0)).toBe("1s");
-    expect(sinceFor(0, 1)).toBe("2s");
-    expect(sinceFor(0, 61 * 60_000)).toBe("3661s");
-    expect(sinceFor(10, 0)).toBe("1s");
+  it("reaches back to the action's own start, and no earlier", () => {
+    expect(sinceFor(Date.parse("2026-12-16T21:00:00.358Z"))).toBe("2026-12-16T21:00:00.358Z");
   });
 
   it("uploads one agent, or every agent, from a folder", () => {
@@ -262,9 +259,11 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(post.status).toBe(0);
       const work = base.GITHUB_WORKSPACE as string;
       const lines = read(log).trimEnd().split("\n");
-      expect(lines.map((l) => l.replace(/--since \d+s/, "--since Ns"))).toEqual([
-        `upload --since Ns --in ${work} --agent codex`,
-        `upload --since Ns --in ${work} --agent claude-code`,
+      // From the very moment the action started.
+      const since = new Date(Number(state.STATE_started)).toISOString();
+      expect(lines).toEqual([
+        `upload --since ${since} --in ${work} --agent codex`,
+        `upload --since ${since} --in ${work} --agent claude-code`,
         "logout --server https://seshi.acme.com",
       ]);
     });

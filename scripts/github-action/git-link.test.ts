@@ -1,12 +1,21 @@
-/** The action when git's config cannot be linked into its config folder: it uploads nothing,
- * since seshi would then miss git's rewrites of remote URLs, which repository exclusions match.
- * A file of its own: `symlinkSync` is made to fail for the whole file. */
+/** The action when git's config cannot be linked into its config folder: it runs nothing, since
+ * seshi would then miss git's rewrites of remote URLs, which repository exclusions match. A file
+ * of its own: `symlinkSync` is made to fail, and `spawnSync` to record calls, for the whole file. */
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { main } from "./action";
+
+const spawned = vi.hoisted(() => [] as string[][]);
+vi.mock("node:child_process", async (original) => ({
+  ...(await original<typeof import("node:child_process")>()),
+  spawnSync: (command: string, args: string[]) => {
+    spawned.push([command, ...args]);
+    return { status: 0, stdout: "", stderr: "", output: [], pid: 0, signal: null };
+  },
+}));
 
 vi.mock("node:fs", async (original) => ({
   ...(await original<typeof import("node:fs")>()),
@@ -38,8 +47,6 @@ it("uploads nothing when git's config cannot be linked", () => {
       GITHUB_ACTION_REF: "main",
       INPUT_SERVER: "https://seshi.acme.com",
       INPUT_TOKEN: "seshi_abc_s3cret",
-      // Should it go on to install, nothing leaves this machine.
-      "INPUT_BASE-URL": `file://${join(dir, "no-releases")}`,
     });
   } finally {
     log.mockRestore();
@@ -47,7 +54,8 @@ it("uploads nothing when git's config cannot be linked", () => {
   expect(
     said.some((l) => l.includes("::warning") && l.includes("git's config could not be linked")),
   ).toBe(true);
-  // Nothing installed or signed in: the step that signs out has nothing to do.
+  // Nothing installed or signed in: no command ran, and the step that signs out has nothing to do.
+  expect(spawned).toEqual([]);
   expect(readFileSync(join(dir, "state"), "utf8")).toMatch(/^started=\d+\n$/);
   expect(readFileSync(join(dir, "path"), "utf8")).toBe("");
 });

@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isIn } from "./upload";
 
@@ -16,5 +19,23 @@ describe("upload --in", () => {
     expect(isIn({ cwd: "/repo/app/../../other" }, ["/repo"], "linux")).toBe(false);
     expect(isIn({ cwd: "/repository" }, ["/repo"], "linux")).toBe(false);
     expect(isIn({ cwd: "/other" }, ["/repo", "/other"], "linux")).toBe(true);
+  });
+
+  it("resolves links, so a link in the folder to a folder elsewhere is not in it", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "seshi-in-")));
+    try {
+      const work = join(root, "work");
+      const outside = join(root, "home", "notes");
+      mkdirSync(join(work, "src"), { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      symlinkSync(outside, join(work, "notes"));
+      const platform = process.platform;
+      expect(isIn({ cwd: join(work, "src") }, [work], platform)).toBe(true);
+      expect(isIn({ cwd: join(work, "notes") }, [work], platform)).toBe(false);
+      // A folder that is gone is judged as recorded.
+      expect(isIn({ cwd: join(work, "gone") }, [work], platform)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

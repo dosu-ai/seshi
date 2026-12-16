@@ -42,7 +42,7 @@ import { sendInBatches } from "./passes";
 
 const USAGE = [
   "usage: seshi upload <path>… [--agent <agent>] [--in <folder>] [--private] [--json]",
-  "       seshi upload (--since <duration> | --all) [--agent <agent>] [--in <folder>] [--limit <n>] [--private] [--dry-run] [--json]",
+  "       seshi upload (--since <duration|time> | --all) [--agent <agent>] [--in <folder>] [--limit <n>] [--private] [--dry-run] [--json]",
   "",
   "  --all       every past session of the installed agents, however old (no date range)",
   "  --dry-run   count what would be sent (sessions, repos, dates); reads transcripts here, sends nothing",
@@ -123,6 +123,8 @@ export interface UploadOptions {
   agents: CaptureAgent[];
   positionals: string[];
   sinceMs: number | undefined;
+  /** `--since` as a time: sessions that started at or after it. */
+  sinceAt?: number;
   /** Every past session of the agents, however old: `--all`, a backfill with no date range. */
   all?: boolean;
   /** New sessions are stored owner-only. */
@@ -219,12 +221,15 @@ export async function run(ctx: CommandContext): Promise<number> {
       USAGE,
     );
   }
+  // An age (7d), or a time (2026-11-01, an RFC 3339 time): what a CI job passes, as it started.
   const sinceMs = values.since === undefined ? undefined : parseDuration(values.since);
-  if (values.since !== undefined && sinceMs === undefined) {
+  const sinceAt =
+    values.since === undefined || sinceMs !== undefined ? undefined : Date.parse(values.since);
+  if (sinceAt !== undefined && !Number.isFinite(sinceAt)) {
     return helpOrUsageError(
       ctx,
       json,
-      `--since takes a duration (7d, 30d), not '${values.since}'`,
+      `--since takes an age (7d, 30d) or a time (2026-11-01, an RFC 3339 time), not '${values.since}'`,
       USAGE,
     );
   }
@@ -251,6 +256,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     agents,
     positionals,
     sinceMs,
+    ...(sinceAt !== undefined ? { sinceAt } : {}),
     ...(values.all ? { all: true } : {}),
     ...(values.private ? { private: true } : {}),
     ...(values.in !== undefined ? { in: values.in } : {}),
@@ -308,18 +314,35 @@ function foldersOf(folder: string, home: string): string[] {
   return real !== undefined && real !== absolute ? [absolute, real] : [absolute];
 }
 
+/** A folder's real path, when it is there to resolve. */
+function realOf(folder: string): string | undefined {
+  try {
+    return realpathSync(folder);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Whether every folder the session was in (its folder now, each it moved through, each
  * workspace it mounted) is one of `folders` or below it: a session that worked anywhere else is
- * not taken. Each is normalized first, so `/repo/app/../../other` is not taken for `/repo`'s. */
+ * not taken. Each is normalized first, so `/repo/app/../../other` is not taken for `/repo`'s, and,
+ * when it is there, resolved too, so a link in `/repo` to a folder elsewhere is not either. */
 export function isIn(
   session: { cwd?: string; folders?: string[] },
   folders: readonly string[],
   platform: NodeJS.Platform,
+  real: (folder: string) => string | undefined = realOf,
 ): boolean {
   const normalize = platform === "win32" ? win32.normalize : posix.normalize;
+  const inside = (f: string) => folders.some((base) => within(f, base, platform));
   const own = [session.cwd, ...(session.folders ?? [])].filter((f): f is string => !!f);
   return (
-    own.length > 0 && own.every((f) => folders.some((base) => within(normalize(f), base, platform)))
+    own.length > 0 &&
+    own.every((f) => {
+      const path = normalize(f);
+      const resolved = real(path);
+      return inside(path) && (resolved === undefined || inside(resolved));
+    })
   );
 }
 
@@ -453,9 +476,11 @@ async function upload(
         });
     }
   }
-  if (options.all || options.sinceMs !== undefined) {
+  if (options.all || options.sinceMs !== undefined || options.sinceAt !== undefined) {
     // `--all`: from the epoch, so every transcript the agents still keep, however old.
-    const floor = options.all ? 0 : now.getTime() - (options.sinceMs as number);
+    const floor = options.all
+      ? 0
+      : (options.sinceAt ?? now.getTime() - (options.sinceMs as number));
     for (const agent of agents) {
       const found = await sweepAgent(agent, host, floor, {
         onProblem: (problem) =>

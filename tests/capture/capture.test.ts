@@ -1981,6 +1981,16 @@ describe("seshi upload (F8.1)", () => {
     expect((await machine.seshi(["upload", "--since", "7d", "--all"])).code).toBe(2);
   });
 
+  it("takes a time for --since too: the sessions that started at or after it", async () => {
+    const count = async (since: string) =>
+      JSON.parse((await machine.seshi(["upload", "--since", since, "--dry-run", "--json"])).out)
+        .preview.sessions;
+    // The fixture's session started on 2026-09-01.
+    expect(await count("2026-08-31T00:00:00Z")).toBe(1);
+    expect(await count("2026-09-02")).toBe(0);
+    expect((await machine.seshi(["upload", "--since", "soon"])).code).toBe(2);
+  });
+
   it("sends only the sessions in a folder with --in, and lists no others", async () => {
     const elsewhere = "4b2e3d4c-5b6a-4789-9abc-def012345678";
     writeFileSync(
