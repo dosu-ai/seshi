@@ -1,7 +1,9 @@
 // Build lightweight 1:1 redirect stubs for GitHub Pages (dosu-ai.github.io/seshi/)
-// so existing bookmarks and crawlers move cleanly to https://docs.dosu.dev/seshi/.
+// so existing bookmarks and crawlers move cleanly to https://docs.dosu.dev/seshi/,
+// while keeping machine-readable Markdown and llms*.txt files (whose links point to
+// docs.dosu.dev/seshi/) available for non-JS clients.
 
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SITE } from "../site.config.ts";
@@ -27,6 +29,18 @@ export function targetUrlForHtmlPath(relativeHtmlPath: string): string {
     return `${CANONICAL_BASE}/${dir}/`;
   }
   return `${CANONICAL_BASE}/${normalized}`;
+}
+
+/** Plaintext agent docs preserved alongside redirect stubs for non-JS fetchers. */
+export function isPlaintextDocPath(relativePath: string): boolean {
+  const normalized = relativePath.replaceAll("\\", "/").replace(/^\/+/, "");
+  return (
+    normalized.endsWith(".md") ||
+    normalized === "llms.txt" ||
+    normalized === "llms-small.txt" ||
+    normalized === "llms-full.txt" ||
+    normalized.startsWith("_llms-txt/")
+  );
 }
 
 export function renderRedirectHtml(targetUrl: string, isNotFoundFallback = false): string {
@@ -56,39 +70,50 @@ window.location.replace(${JSON.stringify(CANONICAL_BASE)} + suffix + window.loca
 `;
 }
 
-function collectHtmlFiles(dir: string, root = dir): string[] {
+function collectFiles(dir: string, root = dir): string[] {
   const results: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      results.push(...collectHtmlFiles(full, root));
-    } else if (entry.isFile() && entry.name.endsWith(".html")) {
+      results.push(...collectFiles(full, root));
+    } else if (entry.isFile()) {
       results.push(relative(root, full));
     }
   }
   return results.sort();
 }
 
-export function stageGitHubPagesRedirects(siteDir: string): number {
+export function stageGitHubPagesRedirects(siteDir: string): { html: number; plaintext: number } {
   const distDir = join(siteDir, "dist");
   const outDir = join(siteDir, "dist-gh-pages");
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
 
-  const htmlFiles = collectHtmlFiles(distDir);
-  for (const relPath of htmlFiles) {
-    const targetUrl = targetUrlForHtmlPath(relPath);
+  let html = 0;
+  let plaintext = 0;
+
+  for (const relPath of collectFiles(distDir)) {
     const outPath = join(outDir, relPath);
-    mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, renderRedirectHtml(targetUrl, relPath === "404.html"), "utf8");
+    if (relPath.endsWith(".html")) {
+      const targetUrl = targetUrlForHtmlPath(relPath);
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, renderRedirectHtml(targetUrl, relPath === "404.html"), "utf8");
+      html += 1;
+    } else if (isPlaintextDocPath(relPath)) {
+      mkdirSync(dirname(outPath), { recursive: true });
+      copyFileSync(join(distDir, relPath), outPath);
+      plaintext += 1;
+    }
   }
 
-  return htmlFiles.length;
+  return { html, plaintext };
 }
 
 const isMain = resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1] ?? "");
 if (isMain) {
   const siteDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const count = stageGitHubPagesRedirects(siteDir);
-  console.log(`staged ${count} GitHub Pages redirect pages in dist-gh-pages/`);
+  const counts = stageGitHubPagesRedirects(siteDir);
+  console.log(
+    `staged ${counts.html} GitHub Pages redirect pages and ${counts.plaintext} plaintext files in dist-gh-pages/`,
+  );
 }

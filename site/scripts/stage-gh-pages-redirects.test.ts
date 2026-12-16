@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { renderRedirectHtml, targetUrlForHtmlPath } from "./stage-gh-pages-redirects.ts";
+import {
+  isPlaintextDocPath,
+  renderRedirectHtml,
+  targetUrlForHtmlPath,
+} from "./stage-gh-pages-redirects.ts";
 
 describe("stage-gh-pages-redirects", () => {
   it("maps dist HTML files to canonical docs.dosu.dev/seshi URLs", () => {
@@ -25,5 +29,15 @@ describe("stage-gh-pages-redirects", () => {
     const html = renderRedirectHtml("https://docs.dosu.dev/seshi/", true);
     assert(html.includes("window.location.pathname"));
     assert(html.includes("https://docs.dosu.dev/seshi"));
+  });
+
+  it("preserves plaintext markdown and llms files while skipping sitemaps and assets", () => {
+    assert.equal(isPlaintextDocPath("install.md"), true);
+    assert.equal(isPlaintextDocPath("index.md"), true);
+    assert.equal(isPlaintextDocPath("llms.txt"), true);
+    assert.equal(isPlaintextDocPath("llms-small.txt"), true);
+    assert.equal(isPlaintextDocPath("_llms-txt/running-a-server.txt"), true);
+    assert.equal(isPlaintextDocPath("sitemap-index.xml"), false);
+    assert.equal(isPlaintextDocPath("_astro/main.css"), false);
   });
 });
