@@ -223,6 +223,10 @@ export interface CaptureAgent {
    * its hooks report, so one the sweep found is judged by more than where it started. */
   folders?(text: string): string[];
   locate?(sessionId: string, host: CaptureHost): string | undefined;
+  /** For an agent whose transcript names no folder but is kept under one named after the
+   * project's (Grok Build's `projects/<name>/`): whether the transcript at `path` is for `folder`
+   * or a folder below it, judged by that name. `seshi upload --in` asks it. */
+  keptFor?(path: string, folder: string, host: CaptureHost): boolean;
   /** For an agent whose hook hands seshi the transcript whole (`HookCapture.transcript`): its
    * sessions that changed at or after `sinceMs`, read from where the agent keeps them, so a
    * sweep finds those no hook handed over (from before install, or a run without the plugin).

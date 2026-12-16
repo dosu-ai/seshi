@@ -54,12 +54,39 @@ export function agentNames(text: string): string[] {
   return text.split(/[\s,]+/).filter(Boolean);
 }
 
-/** One `seshi upload` per agent named, or one for every agent; with a folder, only the sessions
- * in it, so a self-hosted runner's other sessions (another runner's, a person's own) stay out. */
-export function uploadCalls(since: string, agents: string[], folder?: string): string[][] {
-  const base = ["upload", "--since", since, ...(folder ? ["--in", folder] : [])];
-  return agents.length ? agents.map((agent) => [...base, "--agent", agent]) : [base];
+/** A `seshi upload` for one agent, or every agent; with a folder, only the sessions in it, so a
+ * self-hosted runner's other sessions (another runner's, a person's own) stay out. */
+export function uploadArgs(since: string, folder?: string, agent?: string): string[] {
+  return [
+    "upload",
+    "--since",
+    since,
+    ...(folder ? ["--in", folder] : []),
+    ...(agent ? ["--agent", agent] : []),
+  ];
 }
+
+/** The `server` input, refused unless it is an http(s) URL with no spaces or control characters
+ * (seshi would accept some, but a line break cannot be saved for the step that signs out). */
+export function checkedServer(text: string): string {
+  let url: URL | undefined;
+  try {
+    url = new URL(text);
+  } catch {}
+  if (/[\p{Cc}\s]/u.test(text) || (url?.protocol !== "https:" && url?.protocol !== "http:")) {
+    throw new Error(`server takes an http(s) URL, not '${text}'`);
+  }
+  return text;
+}
+
+/** How long each seshi command may take before the action stops it and goes on: a stalled
+ * download or server must not hold the job until GitHub's own timeout. */
+export const TIME_LIMITS_MS = {
+  install: 10 * 60_000,
+  login: 2 * 60_000,
+  upload: 20 * 60_000,
+  logout: 60_000,
+} as const;
 
 /** A workflow command's message: GitHub reads `%`, CR and LF in it as escapes. */
 export function escapeMessage(text: string): string {
@@ -105,11 +132,14 @@ function jobConfig(env: Env): string {
 }
 
 /** What seshi runs with: the job's environment without the action's inputs (the token is one),
- * the job's config folder, the keychain off (a runner's may prompt or hang) and the run's label. */
-function seshiEnv(env: Env, config: string, link: string | undefined): Env {
+ * the job's config folder and the action's server, the keychain off (a runner's may prompt or
+ * hang) and the run's label. */
+function seshiEnv(env: Env, config: string, server: string, link: string | undefined): Env {
   const out: Env = {};
   for (const [key, value] of Object.entries(env)) if (!key.startsWith("INPUT_")) out[key] = value;
   out.XDG_CONFIG_HOME = config;
+  // The action's server, whatever SESHI_SERVER the job set.
+  out.SESHI_SERVER = server;
   out.SESHI_KEYCHAIN = "false";
   if (link) out.SESHI_LABELS__RUN = link;
   return out;
@@ -127,12 +157,26 @@ function onPath(env: Env, name: string): string | undefined {
   return undefined;
 }
 
-function run(command: string, args: string[], env: Env, stdin?: string): number {
+/** Runs a command to its end, or for `timeoutMs` at most; a warning says which, and it returns
+ * 1, when it could not start or was stopped. */
+export function run(
+  command: string,
+  args: string[],
+  env: Env,
+  options: { timeoutMs: number; stdin?: string },
+): number {
+  const { stdin, timeoutMs } = options;
   const result = spawnSync(command, args, {
     env: env as NodeJS.ProcessEnv,
     input: stdin,
     stdio: [stdin === undefined ? "ignore" : "pipe", "inherit", "inherit"],
+    timeout: timeoutMs,
+    killSignal: "SIGKILL",
   });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+    warn(`${command} ${args[0] ?? ""} was stopped after ${Math.round(timeoutMs / 1000)} s`);
+    return 1;
+  }
   if (result.error) {
     warn(`${command} did not start: ${result.error.message}`);
     return 1;
@@ -155,25 +199,33 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
       warn(`no ${server ? "token" : "server"}: this job's sessions are not uploaded`);
       return;
     }
+    // Everything the step that signs out needs is checked before signing in: it can be saved.
+    checkedServer(server);
+    const agents = agentNames(input(env, "agents"));
+    const bad = agents.find((agent) => !/^[a-z0-9][a-z0-9-]*$/.test(agent));
+    if (bad !== undefined) throw new Error(`agents takes seshi's agent names, not '${bad}'`);
+    const folder = input(env, "folder") || env.GITHUB_WORKSPACE || "";
+    if (/[\r\n]/.test(folder)) throw new Error("folder holds a line break");
     const version = releaseVersion(input(env, "version"), env.GITHUB_ACTION_REF);
     let seshi = version ? undefined : onPath(env, "seshi");
     const link = runLink(env);
     const config = jobConfig(env);
-    const child = seshiEnv(env, config, link);
+    const child = seshiEnv(env, config, server, link);
     if (!seshi) {
       const dir = join(env.RUNNER_TEMP || tmpdir(), "seshi-bin");
       const baseUrl = input(env, "base-url");
       const args = [join(ROOT, "scripts/install/install.sh"), "--dir", dir, "--no-modify-path"];
       if (version) args.push("--version", version);
       if (baseUrl) args.push("--base-url", baseUrl);
-      if (run("sh", args, child) !== 0) {
+      if (run("sh", args, child, { timeoutMs: TIME_LIMITS_MS.install }) !== 0) {
         warn("seshi did not install: this job's sessions are not uploaded");
         return;
       }
       seshi = join(dir, "seshi");
       if (env.GITHUB_PATH) appendFileSync(env.GITHUB_PATH, `${dir}\n`);
     }
-    if (run(seshi, ["login", "--server", server, "--token", "-"], child, token) !== 0) {
+    const login = ["login", "--server", server, "--token", "-"];
+    if (run(seshi, login, child, { timeoutMs: TIME_LIMITS_MS.login, stdin: token }) !== 0) {
       warn("seshi did not sign in: this job's sessions are not uploaded");
       return;
     }
@@ -184,25 +236,28 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     setIn(env.GITHUB_STATE, "seshi", seshi);
     setIn(env.GITHUB_STATE, "config", config);
     setIn(env.GITHUB_STATE, "server", server);
-    setIn(env.GITHUB_STATE, "agents", agentNames(input(env, "agents")).join(","));
-    setIn(env.GITHUB_STATE, "folder", input(env, "folder") || env.GITHUB_WORKSPACE || "");
+    setIn(env.GITHUB_STATE, "agents", agents.join(","));
+    setIn(env.GITHUB_STATE, "folder", folder);
   } catch (error) {
     warn(`seshi's action: ${(error as Error).message}`);
   }
 }
 
-export function post(env: Env = process.env, now: number = Date.now()): void {
+export function post(env: Env = process.env, clock: () => number = Date.now): void {
   try {
-    const { STATE_seshi: seshi, STATE_config: config } = env;
-    if (!seshi || !config) return;
-    const child = seshiEnv(env, config, runLink(env));
-    const since = sinceFor(Number(env.STATE_started) || now, now);
-    for (const args of uploadCalls(since, agentNames(env.STATE_agents ?? ""), env.STATE_folder)) {
-      const status = run(seshi, args, child);
+    const { STATE_seshi: seshi, STATE_config: config, STATE_server: server } = env;
+    if (!seshi || !config || !server) return;
+    const child = seshiEnv(env, config, server, runLink(env));
+    const started = Number(env.STATE_started) || clock();
+    const agents = agentNames(env.STATE_agents ?? "");
+    for (const agent of agents.length ? agents : [undefined]) {
+      // Worked out for each call, so a slow upload does not narrow the next one's window.
+      const args = uploadArgs(sinceFor(started, clock()), env.STATE_folder, agent);
+      const status = run(seshi, args, child, { timeoutMs: TIME_LIMITS_MS.upload });
       if (status !== 0) warn(`seshi ${args.join(" ")} exited ${status}`);
     }
     // RUNNER_TEMP is emptied after the job, but leave no token behind should it not be.
-    if (env.STATE_server) run(seshi, ["logout", "--server", env.STATE_server], child);
+    run(seshi, ["logout", "--server", server], child, { timeoutMs: TIME_LIMITS_MS.logout });
   } catch (error) {
     warn(`seshi's action: ${(error as Error).message}`);
   }

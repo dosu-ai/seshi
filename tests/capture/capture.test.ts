@@ -1999,6 +1999,34 @@ describe("seshi upload (F8.1)", () => {
     expect(JSON.parse(partial.out).sessions).toEqual([]);
   });
 
+  it("places a Grok Build session, which names no folder, by its project's folder with --in", async () => {
+    const line = '{"role":"user","message":{"content":"hi"}}\n';
+    const name = project.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    for (const [folder, id] of [
+      [name, "c-in"],
+      [`${name}ication`, "c-out"],
+    ]) {
+      const dir = join(machine.dir, ".cursor", "projects", folder as string, "agent-transcripts");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${id}.jsonl`), line);
+    }
+    const run = await machine.seshi([
+      "upload",
+      "--since",
+      "3650d",
+      "--in",
+      project,
+      "--dry-run",
+      "--json",
+    ]);
+    expect(run.code, run.err).toBe(0);
+    // Only the session in the project named after `project` is judged; with the org's rules here
+    // it is then skipped, as any session whose folder is not known is.
+    expect(JSON.parse(run.out).sessions.map((s: { key: string }) => s.key)).toEqual([
+      "cursor:c-in",
+    ]);
+  });
+
   it("backfills every past session with --all, however old", async () => {
     const old = "3a2e3d4c-5b6a-4789-9abc-def012345678";
     const oldFile = join(file, "..", `${old}.jsonl`);

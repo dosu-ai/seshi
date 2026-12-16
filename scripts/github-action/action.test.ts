@@ -22,12 +22,14 @@ import { checksumFile, tarGz, zip } from "../release/archive";
 import { CHECKSUMS, TARGETS } from "../release/targets";
 import {
   agentNames,
+  checkedServer,
   escapeMessage,
   input,
   releaseVersion,
+  run,
   runLink,
   sinceFor,
-  uploadCalls,
+  uploadArgs,
 } from "./action";
 
 describe("the action's helpers", () => {
@@ -64,16 +66,37 @@ describe("the action's helpers", () => {
     expect(sinceFor(10, 0)).toBe("5m");
   });
 
-  it("uploads once per agent named, or once for all", () => {
+  it("uploads one agent, or every agent, from a folder", () => {
     expect(agentNames(" codex, claude-code\ncursor ")).toEqual(["codex", "claude-code", "cursor"]);
-    expect(uploadCalls("6m", [])).toEqual([["upload", "--since", "6m"]]);
-    expect(uploadCalls("6m", ["codex", "droid"])).toEqual([
-      ["upload", "--since", "6m", "--agent", "codex"],
-      ["upload", "--since", "6m", "--agent", "droid"],
+    expect(uploadArgs("6m")).toEqual(["upload", "--since", "6m"]);
+    expect(uploadArgs("6m", "/w/app", "codex")).toEqual([
+      "upload",
+      "--since",
+      "6m",
+      "--in",
+      "/w/app",
+      "--agent",
+      "codex",
     ]);
-    expect(uploadCalls("6m", [], "/w/app")).toEqual([
-      ["upload", "--since", "6m", "--in", "/w/app"],
-    ]);
+  });
+
+  it("takes only an http(s) server with no spaces or control characters", () => {
+    expect(checkedServer("https://seshi.acme.com")).toBe("https://seshi.acme.com");
+    expect(checkedServer("http://127.0.0.1:8080")).toBe("http://127.0.0.1:8080");
+    for (const bad of [
+      "https://seshi.\nacme.com",
+      "https://seshi acme.com",
+      "seshi.acme.com",
+      "file:///x",
+    ]) {
+      expect(() => checkedServer(bad)).toThrow(/http\(s\) URL/);
+    }
+  });
+
+  it("stops a command that runs past its time limit", () => {
+    const started = Date.now();
+    expect(run("sh", ["-c", "sleep 10"], { PATH: "/usr/bin:/bin" }, { timeoutMs: 200 })).toBe(1);
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 
   it("escapes a workflow command's message", () => {
@@ -293,6 +316,32 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       rmSync(join(own, "config.toml"));
       expect(step("main", base).status).toBe(0);
       expect(existsSync(join(copy, "config.toml"))).toBe(false);
+    });
+
+    it("signs in, uploads and signs out with its own server, whatever SESHI_SERVER the job set", () => {
+      expect(step("main", { ...base, SESHI_SERVER: "https://other.example" }).status).toBe(0);
+      const state = stateEnv();
+      step("post", { ...base, ...state, SESHI_SERVER: "https://other.example" });
+      const seen = read(`${log}.env`)
+        .split("\n")
+        .filter((l) => l.startsWith("SESHI_SERVER="));
+      expect(seen.length).toBeGreaterThanOrEqual(4);
+      expect(new Set(seen)).toEqual(new Set(["SESHI_SERVER=https://seshi.acme.com"]));
+    });
+
+    it("checks its inputs before it signs in", () => {
+      for (const [name, value, message] of [
+        ["INPUT_SERVER", "https://seshi.\nacme.com", "http(s) URL"],
+        ["INPUT_AGENTS", "codex; rm", "agent names"],
+        ["INPUT_FOLDER", "/w/app\n/etc", "line break"],
+      ] as const) {
+        writeFileSync(base.GITHUB_STATE as string, "");
+        const main = step("main", { ...base, [name]: value });
+        expect(main.status).toBe(0);
+        expect(main.out).toContain(message);
+        expect(read(log)).toBe("");
+        expect(Object.keys(stateEnv())).toEqual(["STATE_started"]);
+      }
     });
 
     it("escapes the token it masks", () => {

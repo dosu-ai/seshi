@@ -16,7 +16,7 @@
  * (`./results`). */
 
 import { existsSync, readdirSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import {
   applyFileChanges,
   attachStatusLine,
@@ -149,6 +149,24 @@ export function identifyCursorTranscript(path: string, head: string): Transcript
     return null;
   }
   return { session_id: basename(path, ".jsonl") };
+}
+
+/** The name Grok Build gives a project's folder under `~/.cursor/projects`: its path with every run
+ * of characters but letters and digits as one `-`, none at either end (`/Users/dev/code/app` is
+ * `Users-dev-code-app`). Two folders whose paths differ only there share a name. */
+export function cursorProjectName(folder: string): string {
+  return folder.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
+/** Whether a transcript under `~/.cursor/projects/<name>/` is for `folder` or a folder below it,
+ * by `<name>`: so a folder whose path goes on past `folder` with a `-`, `_` or `.` (a sibling
+ * `app-old` of `app`) counts as below it too. */
+export function cursorTranscriptFor(path: string, folder: string, host: CaptureHost): boolean {
+  const under = relative(join(cursorDir(host), "projects"), path);
+  if (under === "" || under.startsWith("..")) return false;
+  const name = cursorProjectName(under.split(sep)[0] ?? "");
+  const want = cursorProjectName(folder);
+  return want !== "" && (name === want || name.startsWith(`${want}-`));
 }
 
 export function locateCursorTranscript(sessionId: string, host: CaptureHost): string | undefined {
@@ -422,6 +440,7 @@ export const CURSOR_CAPTURE: CaptureAgent = {
   ],
   identify: identifyCursorTranscript,
   locate: locateCursorTranscript,
+  keptFor: cursorTranscriptFor,
   installer: cursorInstaller,
   compose: cursorComposer,
   redactToolCalls: redactCursorToolCalls,

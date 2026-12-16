@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dosu-ai/seshi@v1.2.3
+      - uses: dosu-ai/seshi@vX.Y.Z   # a seshi release with this action in it
         with:
           server: https://seshi.acme.com
           token: ${{ secrets.SESHI_CI_TOKEN }}
@@ -77,7 +77,7 @@ Then two steps around the agent:
 printf '%s' "$UPLOAD_TOKEN" | seshi login --server https://seshi.acme.com --token -
 
 # after it, in what runs after a failed job too (GitLab's after_script, for one)
-seshi upload --since 6h --in <the checkout>
+seshi upload --since 6h --in <the checkout> || true   # so logout runs even so
 seshi logout --server https://seshi.acme.com
 ```
 
@@ -100,7 +100,7 @@ reads git's config there too).
 | Codex (`codex`) | `codex exec`, or [`openai/codex-action`](https://github.com/openai/codex-action) | `~/.codex/sessions`, or under `$CODEX_HOME` (the action's `codex-home` sets it). `--ephemeral` keeps none |
 | Copilot CLI (`copilot-cli`) | `copilot -p` ([GitHub's guide](https://docs.github.com/en/copilot/how-tos/copilot-cli/automate-copilot-cli/automate-with-actions)) | `~/.copilot/session-state`, or under `$COPILOT_HOME` |
 | Factory Droid (`droid`) | `droid exec` ([Factory's guide](https://docs.factory.ai/cli/droid-exec/overview)) | `~/.factory/sessions` |
-| Grok Build CLI (`cursor`) | `agent -p` ([its GitHub Actions guide](https://cursor.com/docs/cli/github-actions)) | `~/.cursor/projects` |
+| Grok Build CLI (`cursor`) | `agent -p` ([its GitHub Actions guide](https://cursor.com/docs/cli/github-actions)) | `~/.cursor/projects/<name>`, its transcripts naming no folder: `--in` goes by `<name>`, which Grok Build makes from the project's path |
 | OpenCode (`opencode`) | `opencode run`, or its GitHub action ([OpenCode's guide](https://opencode.ai/docs/github/)) | `opencode.db` in its data folder (`XDG_DATA_HOME` moves it), or the file `OPENCODE_DB` names |
 
 The upload has to see the folder the agent wrote. When the job moves it, set the variable for

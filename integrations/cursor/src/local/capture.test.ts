@@ -18,6 +18,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CURSOR_CAPTURE,
   cursorInstaller,
+  cursorProjectName,
+  cursorTranscriptFor,
   identifyCursorTranscript,
   locateCursorTranscript,
 } from "./capture";
@@ -138,6 +140,27 @@ describe("Cursor's transcripts", () => {
     expect(match?.("Users-dev-app/agent-transcripts/conv-3/conv-3.jsonl")).toBe(true);
     expect(match?.("Users-dev-app/agent-transcripts/conv-3/other.jsonl")).toBe(false);
     expect(CURSOR_CAPTURE.sweep[0]?.depths).toContain(4);
+  });
+});
+
+describe("which folder a transcript is for", () => {
+  it("names a project's folder as Grok Build does", () => {
+    expect(cursorProjectName("/Users/dev/code/app")).toBe("Users-dev-code-app");
+    expect(cursorProjectName("/home/runner/work/my_repo/my.repo/")).toBe(
+      "home-runner-work-my-repo-my-repo",
+    );
+  });
+
+  it("is for the folder its project is named after, or a folder below it", () => {
+    const file = (project: string) =>
+      join(home, ".cursor", "projects", project, "agent-transcripts", "c1.jsonl");
+    const app = "/Users/dev/code/app";
+    expect(cursorTranscriptFor(file("Users-dev-code-app"), app, host)).toBe(true);
+    expect(cursorTranscriptFor(file("Users-dev-code-app-web"), app, host)).toBe(true);
+    expect(cursorTranscriptFor(file("Users-dev-code-application"), app, host)).toBe(false);
+    expect(cursorTranscriptFor(file("Users-dev-code"), app, host)).toBe(false);
+    expect(cursorTranscriptFor(join(home, "elsewhere", "c1.jsonl"), app, host)).toBe(false);
+    expect(cursorTranscriptFor(file("Users-dev-code-app"), "/", host)).toBe(false);
   });
 });
 

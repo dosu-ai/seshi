@@ -517,7 +517,10 @@ async function upload(
       continue;
     }
     // `--in` leaves the rest out unlisted, as `--agent` does: in CI it may be someone else's.
-    if (inFolders && !isIn(history.session, inFolders, host.platform)) continue;
+    if (inFolders && !isIn(history.session, inFolders, host.platform)) {
+      const kept = !history.session.cwd && !history.session.folders?.length && agent.keptFor;
+      if (!kept || !inFolders.some((folder) => kept(path, folder, host))) continue;
+    }
     if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
     const cwd = history.session.cwd;
     const place = placeOf(cwd);
