@@ -23,6 +23,23 @@ export function parseDuration(text: string): number | undefined {
   return Number(match[1]) * DURATION_UNITS[match[2] as DurationUnit];
 }
 
+/** A date or an RFC 3339 time, whole: `Date.parse` alone reads `7` as July 2001, and
+ * `2026-11-01junk` as June 11. */
+const TIME_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?$/;
+
+/** A date (2026-11-01) or an RFC 3339 time as milliseconds; undefined for anything else, or a
+ * day its month doesn't have. */
+export function parseTime(text: string): number | undefined {
+  const day = TIME_PATTERN.exec(text);
+  if (!day) return undefined;
+  const [year, month, date] = [Number(day[1]), Number(day[2]) - 1, Number(day[3])];
+  const check = new Date(Date.UTC(year, month, date));
+  if (check.getUTCMonth() !== month || check.getUTCDate() !== date) return undefined;
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
 export function formatDuration(ms: number): string {
   if (ms === 0) return "0s";
   for (const unit of ["d", "h", "m", "s"] as const) {

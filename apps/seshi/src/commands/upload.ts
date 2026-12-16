@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -28,7 +28,7 @@ import {
   withFound,
   within,
 } from "@seshi/capture";
-import { parseDuration } from "@seshi/config";
+import { parseDuration, parseTime } from "@seshi/config";
 import { type CaptureAgent, expandTilde, type TranscriptInfo } from "@seshi/kit";
 import { allCaptureAgents } from "../capture-agents";
 import { captureRuntime } from "../capture-runtime";
@@ -36,7 +36,6 @@ import { EXIT } from "../cli/exit";
 import { failWith } from "../cli/failures";
 import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
 import { printable, styleFor } from "../cli/style";
-import { timeMs } from "../session-text";
 import { pathsOf } from "./capture-host";
 import type { CommandContext } from "./index";
 import { sendInBatches } from "./passes";
@@ -225,7 +224,7 @@ export async function run(ctx: CommandContext): Promise<number> {
   // An age (7d), or a time (2026-11-01, an RFC 3339 time): what a CI job passes, as it started.
   const sinceMs = values.since === undefined ? undefined : parseDuration(values.since);
   const sinceAt =
-    values.since === undefined || sinceMs !== undefined ? undefined : timeMs(values.since);
+    values.since === undefined || sinceMs !== undefined ? undefined : parseTime(values.since);
   if (values.since !== undefined && sinceMs === undefined && sinceAt === undefined) {
     return helpOrUsageError(
       ctx,
@@ -311,16 +310,30 @@ export function foldersOf(folder: string, home: string): string[] {
 }
 
 /** A folder's real path: its nearest parent that is there, resolved, then the rest of it, so a
- * folder that is gone still resolves through a link above it. */
-function realOf(folder: string): string | undefined {
+ * folder that is gone still resolves through a link above it, a link to a folder that is gone
+ * too. Undefined for a link loop. */
+function realOf(folder: string, hops = 0): string | undefined {
   const rest: string[] = [];
   for (let at = folder; ; at = dirname(at)) {
     try {
       return join(realpathSync(at), ...rest);
     } catch {
+      const target = linkTarget(at);
+      if (target !== undefined) {
+        const parent = hops < 40 ? realOf(dirname(at), hops + 1) : undefined;
+        return parent && realOf(join(resolve(parent, target), ...rest), hops + 1);
+      }
       if (dirname(at) === at) return undefined;
       rest.unshift(basename(at));
     }
+  }
+}
+
+function linkTarget(path: string): string | undefined {
+  try {
+    return readlinkSync(path);
+  } catch {
+    return undefined;
   }
 }
 
@@ -343,7 +356,7 @@ export function isIn(
     own.every((f) => {
       const path = normalize(f);
       const resolved = real(path);
-      return inside(path) && (resolved === undefined || inside(resolved));
+      return inside(path) && resolved !== undefined && inside(resolved);
     })
   );
 }

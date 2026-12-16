@@ -1,7 +1,7 @@
 /** Sessions, events and search results as lines of text written for a model (and a person) to
  * read: what `seshi mcp`'s tools answer, and `seshi sessions recent|read` print. Plain text,
  * one thing a line, nothing a terminal would style. docs/seshi/session-tools.md. */
-import { parseDuration } from "@seshi/config";
+import { parseDuration, parseTime } from "@seshi/config";
 import type {
   SearchResult,
   SearchResults,
@@ -200,28 +200,11 @@ export function searchLines(results: SearchResults): string[] {
   return [summary, ...lines];
 }
 
-/** A date or an RFC 3339 time, whole: `Date.parse` alone reads `7` as July 2001, and
- * `2026-11-01junk` as June 11. */
-const ISO_TIME =
-  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?$/;
-
-/** A date or an RFC 3339 time as milliseconds; undefined for anything else, or a day its month
- * doesn't have. */
-export function timeMs(value: string): number | undefined {
-  const day = ISO_TIME.exec(value);
-  if (!day) return undefined;
-  const [year, month, date] = [Number(day[1]), Number(day[2]) - 1, Number(day[3])];
-  const check = new Date(Date.UTC(year, month, date));
-  if (check.getUTCMonth() !== month || check.getUTCDate() !== date) return undefined;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : undefined;
-}
-
 /** A time a person or an agent gave (RFC 3339, a date) or an age back from `now` (`7d`, `24h`),
  * as RFC 3339; undefined for neither. */
 export function timeOrAge(value: string, now: Date): string | undefined {
   const ago = parseDuration(value);
   if (ago !== undefined) return new Date(now.getTime() - ago).toISOString();
-  const ms = timeMs(value);
+  const ms = parseTime(value);
   return ms === undefined ? undefined : new Date(ms).toISOString();
 }
