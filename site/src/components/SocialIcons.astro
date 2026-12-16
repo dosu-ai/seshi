@@ -1,0 +1,21 @@
+---
+/** The header's links: back to the Dosu docs this site sits inside, then Starlight's own. */
+import Default from "@astrojs/starlight/components/SocialIcons.astro";
+import { SITE } from "../../site.config.ts";
+---
+
+<a class="seshi-parent" href={SITE.parent.href}>{SITE.parent.name}</a>
+<Default />
+
+<style>
+  .seshi-parent {
+    font-size: var(--sl-text-sm);
+    font-weight: 500;
+    color: var(--sl-color-gray-2);
+    white-space: nowrap;
+    text-decoration: none;
+  }
+  .seshi-parent:hover {
+    color: var(--sl-color-white);
+  }
+</style>

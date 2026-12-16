@@ -6,6 +6,7 @@ import {
   type SiteContext,
   sidebarFromIndex,
   splitPage,
+  toMarkdownPage,
   toStarlightPage,
 } from "./docs-source.ts";
 
@@ -107,6 +108,32 @@ describe("toStarlightPage", () => {
         "Every command.\n",
       ].join("\n"),
     );
+  });
+});
+
+describe("toMarkdownPage", () => {
+  const origin = "https://docs.dosu.dev";
+
+  it("keeps the title as a heading and makes every link absolute", () => {
+    const page = toMarkdownPage(
+      "# Install\n\nSee [the CLI](cli.md#flags), [layout](../spec/layout.md) and [above](#top).\n\n\n",
+      site,
+      origin,
+    );
+    assert.equal(
+      page,
+      [
+        "# Install",
+        "",
+        "See [the CLI](https://docs.dosu.dev/seshi/cli/#flags), [layout](https://github.com/dosu-ai/seshi/blob/main/spec/layout.md) and [above](#top).",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("has no frontmatter and leaves code as it is", () => {
+    const page = toMarkdownPage("# CLI\n\n```md\n[z](cli.md)\n```\n", site, origin);
+    assert.equal(page, "# CLI\n\n```md\n[z](cli.md)\n```\n");
   });
 });
 
