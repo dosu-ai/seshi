@@ -2030,6 +2030,31 @@ describe("seshi upload (F8.1)", () => {
     ]);
   });
 
+  it("uploads a Grok Build session kept at --in's folder as having run there", async () => {
+    const name = project.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const dir = join(machine.dir, ".cursor", "projects", name, "agent-transcripts");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "c-real.jsonl"),
+      readFileSync(
+        join(
+          import.meta.dirname,
+          "../../integrations/cursor/testdata/hooks/session-1/transcript.jsonl",
+        ),
+      ),
+    );
+    const run = await machine.seshi(["upload", "--since", "3650d", "--in", project, "--json"]);
+    expect(run.code, run.err).toBe(0);
+    expect(JSON.parse(run.out).sessions).toEqual([
+      expect.objectContaining({ key: "cursor:c-real", result: "uploaded" }),
+    ]);
+    // The uploader sends it judged by the folder recorded for it.
+    expect(state().sessions["cursor:c-real"]?.cwd).toBe(project);
+    expect(await getSession(server.instance.store, OWNER, "cursor", "c-real")).toMatchObject({
+      status: "stored",
+    });
+  });
+
   it("backfills every past session with --all, however old", async () => {
     const old = "3a2e3d4c-5b6a-4789-9abc-def012345678";
     const oldFile = join(file, "..", `${old}.jsonl`);

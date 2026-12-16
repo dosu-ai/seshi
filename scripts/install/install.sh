@@ -121,7 +121,7 @@ else
 fi
 
 # A download that stalls gives up instead of waiting for ever: curl when under 1 KB/s for a
-# minute, wget when nothing arrives for a minute.
+# minute, wget's try when nothing arrives for a minute (it tries again, as it always has).
 download() {
   if command -v curl >/dev/null 2>&1; then
     case "$1" in
@@ -130,8 +130,8 @@ download() {
     esac
   elif command -v wget >/dev/null 2>&1; then
     case "$1" in
-      https://*) wget --https-only -q --timeout=60 --tries=2 -O "$2" "$1" ;;
-      *) wget -q --timeout=60 --tries=2 -O "$2" "$1" ;;
+      https://*) wget --https-only -q --timeout=60 -O "$2" "$1" ;;
+      *) wget -q --timeout=60 -O "$2" "$1" ;;
     esac
   else
     fail "neither curl nor wget is installed"

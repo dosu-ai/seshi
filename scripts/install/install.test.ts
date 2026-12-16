@@ -196,7 +196,7 @@ describe.skipIf(windows)("install.sh", () => {
       "--connect-timeout 30 --speed-limit 1024 --speed-time 60",
     );
     // wget, where there is no curl, gives up when nothing arrives for a minute.
-    expect(readFileSync(SCRIPT, "utf8")).toContain("--timeout=60 --tries=2");
+    expect(readFileSync(SCRIPT, "utf8")).toContain("wget --https-only -q --timeout=60 ");
   });
 
   it("refuses an archive that does not match SHA256SUMS and installs nothing", async () => {
