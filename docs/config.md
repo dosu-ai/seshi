@@ -528,7 +528,7 @@ Each step takes:
 | Key | Default | |
 |---|---|---|
 | `provider` | `anthropic`; the redactor takes the decision step's | `anthropic`, `openai-compatible`, or for the decision step only `typesafe`, `openai-decisions` or `gemini-decisions` (decision models, [model-review.md](model-review.md)). `bedrock` and `vertex` are refused until built; reach them through an OpenAI-compatible gateway |
-| `model` | `claude-haiku-5-5` on `anthropic`, `jev-latest` on `typesafe`, `gpt-6-luna` on `openai-decisions`, `gemini-decision-1` on `gemini-decisions` | Required for `openai-compatible` |
+| `model` | `claude-haiku-5-5` on `anthropic`, `jev-latest` on `typesafe`, `gpt-6-luna` on `openai-decisions`, `gemini-decision-2` on `gemini-decisions` | Required for `openai-compatible` |
 | `api_key` | | Secret. Required for `anthropic`, `typesafe`, `openai-decisions` and `gemini-decisions`, and for `openai-compatible` without a `base_url` |
 | `base_url` | `https://api.anthropic.com`, `https://api.openai.com/v1`, `https://generativelanguage.googleapis.com/v1beta` | A proxy, an OpenAI-compatible server, or a local model. For `openai-compatible` and `openai-decisions`, include the `/v1` (`/v1beta` for `gemini-decisions`): seshi appends only `/chat/completions` or `/decisions` |
 | `prompt`, `prompt_file` | seshi's default prompt | One or the other; the file is read at start and again on every reload ([Reloading](#reloading)) |

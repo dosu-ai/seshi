@@ -126,6 +126,15 @@ export function toStarlightPage(
   return front.join("\n") + rewriteLinks(body, site);
 }
 
+/** The page as plain Markdown, served beside its HTML at <base>/<slug>.md for agents and other
+ * readers that want the text: the title as a heading, then the body with every link made absolute
+ * under `origin`, so the file reads the same wherever it is copied to. */
+export function toMarkdownPage(markdown: string, site: SiteContext, origin: string): string {
+  const { title, body } = splitPage(markdown);
+  const text = rewriteLinks(body, { ...site, base: `${origin}${site.base}` });
+  return `# ${title}\n\n${text.trimEnd()}\n`;
+}
+
 export interface SidebarGroup {
   label: string;
   items: string[];
