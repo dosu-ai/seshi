@@ -33,8 +33,11 @@ describe("upload --in", () => {
     expect(takes({})).toBe(false);
   });
 
-  it("normalizes each folder, and matches whole folder names", () => {
+  it("takes no folder with a `..` after a name, and matches whole folder names", () => {
     expect(isIn({ cwd: "/repo/app/../../other" }, ["/repo"], "linux", asRecorded)).toBe(false);
+    // Tidied, this is /repo/lib; if /repo/app is a link, it is somewhere else.
+    expect(isIn({ cwd: "/repo/app/../lib" }, ["/repo"], "linux", asRecorded)).toBe(false);
+    expect(isIn({ cwd: "/repo/./app/" }, ["/repo"], "linux", asRecorded)).toBe(true);
     expect(isIn({ cwd: "/repository" }, ["/repo"], "linux", asRecorded)).toBe(false);
     expect(isIn({ cwd: "/other" }, ["/repo", "/other"], "linux", asRecorded)).toBe(true);
   });
@@ -44,6 +47,7 @@ describe("upload --in", () => {
     expect(takes("c:\\work\\repo\\app")).toBe(true);
     expect(takes("C:/work/Repo/app")).toBe(true);
     expect(takes("C:\\work\\Repo\\app\\..\\..\\other")).toBe(false);
+    expect(takes("C:\\work\\Repo\\app\\..\\lib")).toBe(false);
     expect(takes("C:\\work\\Repository")).toBe(false);
   });
 

@@ -2024,6 +2024,9 @@ describe("seshi upload (F8.1)", () => {
     // Whole folder names only.
     const partial = await machine.seshi(["upload", "--since", "3650d", "--in", "/rep", "--json"]);
     expect(JSON.parse(partial.out).sessions).toEqual([]);
+    // Where `..` after a folder name leads depends on links its text can't show.
+    const climbing = ["upload", "--since", "3650d", "--in", "/repo/app/../lib"];
+    expect((await machine.seshi(climbing)).code).toBe(2);
   });
 
   it("leaves out with --in a Grok Build session, which names no folder", async () => {

@@ -23,10 +23,11 @@ export function parseDuration(text: string): number | undefined {
   return Number(match[1]) * DURATION_UNITS[match[2] as DurationUnit];
 }
 
-/** A date or an RFC 3339 time, whole: `Date.parse` alone reads `7` as July 2001, and
- * `2026-11-01junk` as June 11. */
+/** A date, or an RFC 3339 time with its offset, whole: `Date.parse` alone reads `7` as July 2001,
+ * `2026-11-01junk` as June 11, `T24:00` as the next day, and a time with no offset in whatever
+ * time zone the machine is in. */
 const TIME_PATTERN =
-  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?$/;
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d))?$/;
 
 /** A date (2026-11-01) or an RFC 3339 time as milliseconds; undefined for anything else, or a
  * day its month doesn't have. */

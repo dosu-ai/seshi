@@ -16,6 +16,7 @@ describe("times", () => {
     expect(parseTime("2026-11-01")).toBe(Date.UTC(2026, 10, 1));
     expect(parseTime("2026-11-01T10:00:00Z")).toBe(Date.UTC(2026, 10, 1, 10));
     expect(parseTime("2026-11-01T10:00:00.5+02:00")).toBe(Date.UTC(2026, 10, 1, 8, 0, 0, 500));
+    expect(parseTime("2026-11-01t23:59z")).toBe(Date.UTC(2026, 10, 1, 23, 59));
   });
 
   it("reads nothing else", () => {
@@ -25,6 +26,10 @@ describe("times", () => {
       "2026-11-01junk",
       "2026-11-01 10:00 PM",
       "2026-02-30",
+      // No offset: the machine's time zone would decide.
+      "2026-11-01T10:00:00",
+      "2026-11-01T24:00:00Z",
+      "2026-11-01T10:60:00Z",
       "12/01/2026",
       "Dec 1 2026",
     ]) {

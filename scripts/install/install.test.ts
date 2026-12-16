@@ -199,6 +199,19 @@ describe.skipIf(windows)("install.sh", () => {
     expect(readFileSync(SCRIPT, "utf8")).toContain("wget --https-only -q --timeout=60 ");
   });
 
+  it("keeps a download on https, whatever its scheme's case, and through a plain mirror's redirects", async () => {
+    const args = join(dir, "curl-args");
+    fake("curl", `echo "$@" >> "${args}"; exit 22`);
+    const bin = join(dir, "bin");
+    await install(["--version", "1.2.3", "--base-url", "HTTPS://mirror.invalid/r", "--dir", bin]);
+    await install(["--version", "1.2.3", "--base-url", "http://127.0.0.1:9/r", "--dir", bin]);
+    const calls = readFileSync(args, "utf8").split("\n");
+    expect(calls.find((c) => c.includes("HTTPS://mirror.invalid"))).toContain("--proto =https");
+    expect(calls.find((c) => c.includes("http://127.0.0.1:9"))).toContain("--proto-redir =https");
+    // wget, where there is no curl, follows no redirect from a plain mirror.
+    expect(readFileSync(SCRIPT, "utf8")).toContain("wget --max-redirect=0 ");
+  });
+
   it("refuses an archive that does not match SHA256SUMS and installs nothing", async () => {
     const folder = writeRelease(root, "1.2.3");
     writeFileSync(

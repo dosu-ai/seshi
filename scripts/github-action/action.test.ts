@@ -65,7 +65,7 @@ describe("the action's helpers", () => {
 
   it("uploads one agent, or every agent, from a folder", () => {
     expect(agentNames(" codex, claude-code\ncursor ")).toEqual(["codex", "claude-code", "cursor"]);
-    expect(uploadArgs("6m")).toEqual(["upload", "--since", "6m"]);
+    expect(uploadArgs("6m", "/w/app")).toEqual(["upload", "--since", "6m", "--in", "/w/app"]);
     expect(uploadArgs("6m", "/w/app", "codex")).toEqual([
       "upload",
       "--since",
@@ -103,6 +103,8 @@ describe("the action's helpers", () => {
       expect(checkedMirror(ok)).toBe(ok);
     }
     expect(() => checkedMirror("http://mirror.acme.com/seshi")).toThrow(/base-url takes/);
+    // install.sh tells https by its scheme in lower case.
+    expect(checkedMirror("HTTPS://mirror.acme.com/Seshi")).toBe("https://mirror.acme.com/Seshi");
   });
 
   it("stops a command that runs past its time limit", () => {
@@ -413,6 +415,17 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(main.status).toBe(0);
       expect(main.out).toContain("version takes X.Y.Z");
       expect(read(log)).toBe("");
+    });
+
+    it("uploads nothing, and still signs out, when the folder to upload from was lost", () => {
+      expect(step("main", base).status).toBe(0);
+      writeFileSync(log, "");
+      const { STATE_folder: _, ...state } = stateEnv();
+      const post = step("post", { ...base, ...state });
+      expect(post.status).toBe(0);
+      expect(post.out).toContain("lost the folder to upload from");
+      expect(read(log)).not.toContain("upload");
+      expect(read(log)).toContain("logout --server https://seshi.acme.com");
     });
 
     it("warns, and still signs out, when an upload fails", () => {

@@ -67,14 +67,8 @@ export function agentNames(text: string): string[] {
 
 /** A `seshi upload` for one agent, or every agent; with a folder, only the sessions in it, so a
  * self-hosted runner's other sessions (another runner's, a person's own) stay out. */
-export function uploadArgs(since: string, folder?: string, agent?: string): string[] {
-  return [
-    "upload",
-    "--since",
-    since,
-    ...(folder ? ["--in", folder] : []),
-    ...(agent ? ["--agent", agent] : []),
-  ];
+export function uploadArgs(since: string, folder: string, agent?: string): string[] {
+  return ["upload", "--since", since, "--in", folder, ...(agent ? ["--agent", agent] : [])];
 }
 
 /** Whether `text` is an https URL, or http to this machine (or, with `file`, a `file:` URL), with
@@ -115,7 +109,8 @@ export function checkedMirror(text: string): string {
       `base-url takes an https or file URL (http only to this machine), not '${text}'`,
     );
   }
-  return text;
+  // install.sh tells https by its scheme, in lower case.
+  return text.replace(/^[a-z][a-z0-9+.-]*:/i, (scheme) => scheme.toLowerCase());
 }
 
 /** How long each seshi command may take before the action stops it and goes on: a stalled
@@ -138,9 +133,17 @@ function warn(text: string): void {
 
 /** Appends `name=value` to one of GitHub's files (GITHUB_ENV, GITHUB_STATE). */
 function setIn(file: string | undefined, name: string, value: string): void {
+  setAllIn(file, { [name]: value });
+}
+
+/** Lines for GITHUB_ENV or GITHUB_STATE in one write: the end step gets all of them or none. */
+function setAllIn(file: string | undefined, values: Record<string, string>): void {
   if (!file) return;
-  if (/[\r\n]/.test(value)) throw new Error(`${name} holds a line break`);
-  appendFileSync(file, `${name}=${value}\n`);
+  const lines = Object.entries(values).map(([name, value]) => {
+    if (/[\r\n]/.test(value)) throw new Error(`${name} holds a line break`);
+    return `${name}=${value}\n`;
+  });
+  appendFileSync(file, lines.join(""));
 }
 
 /** A new folder under RUNNER_TEMP for this use of the action, so two uses in one job (or two
@@ -270,7 +273,7 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     const folder = input(env, "folder") || env.GITHUB_WORKSPACE || "";
     if (/[\r\n]/.test(folder)) throw new Error("folder holds a line break");
     const baseUrl = input(env, "base-url");
-    if (baseUrl) checkedMirror(baseUrl);
+    const mirror = baseUrl ? checkedMirror(baseUrl) : undefined;
     const version = releaseVersion(input(env, "version"), env.GITHUB_ACTION_REF);
     let seshi = version ? undefined : onPath(env, "seshi");
     const link = runLink(env);
@@ -280,7 +283,7 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
       const dir = ownFolder(env, "seshi-bin");
       const args = [join(ROOT, "scripts/install/install.sh"), "--dir", dir, "--no-modify-path"];
       if (version) args.push("--version", version);
-      if (baseUrl) args.push("--base-url", baseUrl);
+      if (mirror) args.push("--base-url", mirror);
       if (run("sh", args, child, { timeoutMs: TIME_LIMITS_MS.install }) !== 0) {
         warn("seshi did not install: this job's sessions are not uploaded");
         return;
@@ -295,12 +298,14 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     }
     // Hooks in later steps label what they capture too.
     if (link) setIn(env.GITHUB_ENV, "SESHI_LABELS__RUN", link);
-    setIn(env.GITHUB_STATE, "seshi", seshi);
-    setIn(env.GITHUB_STATE, "config", config);
-    setIn(env.GITHUB_STATE, "state_home", state);
-    setIn(env.GITHUB_STATE, "server", server);
-    setIn(env.GITHUB_STATE, "agents", agents.join(","));
-    setIn(env.GITHUB_STATE, "folder", folder);
+    setAllIn(env.GITHUB_STATE, {
+      seshi,
+      config,
+      state_home: state,
+      server,
+      agents: agents.join(","),
+      folder,
+    });
   } catch (error) {
     warn(`seshi's action: ${(error as Error).message}`);
   }
@@ -314,10 +319,16 @@ export function post(env: Env = process.env, clock: () => number = Date.now): vo
     const child = seshiEnv(env, { config, state }, server, runLink(env));
     const since = sinceFor(Number(env.STATE_started) || clock());
     const agents = agentNames(env.STATE_agents ?? "");
-    for (const agent of agents.length ? agents : [undefined]) {
-      const args = uploadArgs(since, env.STATE_folder, agent);
-      const status = run(seshi, args, child, { timeoutMs: TIME_LIMITS_MS.upload });
-      if (status !== 0) warn(`seshi ${args.join(" ")} exited ${status}`);
+    const folder = env.STATE_folder;
+    if (!folder) {
+      // Without its folder, an upload would take every session since the action started.
+      warn("seshi's action lost the folder to upload from, so it uploads nothing");
+    } else {
+      for (const agent of agents.length ? agents : [undefined]) {
+        const args = uploadArgs(since, folder, agent);
+        const status = run(seshi, args, child, { timeoutMs: TIME_LIMITS_MS.upload });
+        if (status !== 0) warn(`seshi ${args.join(" ")} exited ${status}`);
+      }
     }
     // RUNNER_TEMP is emptied after the job, but leave no token behind should it not be.
     run(seshi, ["logout", "--server", server], child, { timeoutMs: TIME_LIMITS_MS.logout });

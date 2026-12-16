@@ -233,6 +233,14 @@ export async function run(ctx: CommandContext): Promise<number> {
       USAGE,
     );
   }
+  if (values.in !== undefined && climbsAfterName(values.in, process.platform)) {
+    return helpOrUsageError(
+      ctx,
+      json,
+      `--in takes a folder with no '..' after a folder name, not '${values.in}'`,
+      USAGE,
+    );
+  }
   let limit: number | undefined;
   if (values.limit !== undefined) {
     limit = /^\d+$/.test(values.limit) ? Number(values.limit) : Number.NaN;
@@ -332,11 +340,19 @@ function isLink(path: string): boolean {
   }
 }
 
+/** Whether a path has a `..` after a folder name: where that leads depends on whether the folder
+ * is a link, which the path's text can't tell. A leading `..` climbs from a real folder. */
+function climbsAfterName(path: string, platform: NodeJS.Platform): boolean {
+  const parts = path.split(platform === "win32" ? /[\\/]/ : "/");
+  const named = parts.findIndex((p) => p !== "" && p !== "." && p !== "..");
+  return named >= 0 && parts.slice(named).includes("..");
+}
+
 /** Whether every folder the session was in (its folder now, each it moved through, each
  * workspace it mounted) is one of `folders` or below it: a session that worked anywhere else is
- * not taken. Each is normalized first, so `/repo/app/../../other` is not taken for `/repo`'s, and
- * resolved too, so a link in `/repo` to a folder elsewhere is not either, nor a folder gone below
- * one. A folder below a broken link is not taken. */
+ * not taken. A folder with a `..` after a name is not taken either, nor one below a broken link.
+ * Each is resolved, so a link in `/repo` to a folder elsewhere is not taken for `/repo`'s, nor a
+ * folder gone below one. */
 export function isIn(
   session: { cwd?: string; folders?: string[] },
   folders: readonly string[],
@@ -349,6 +365,7 @@ export function isIn(
   return (
     own.length > 0 &&
     own.every((f) => {
+      if (climbsAfterName(f, platform)) return false;
       const path = normalize(f);
       const resolved = real(path);
       return inside(path) && resolved !== undefined && inside(resolved);
