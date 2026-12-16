@@ -200,15 +200,28 @@ export function searchLines(results: SearchResults): string[] {
   return [summary, ...lines];
 }
 
-/** A time as a date or an RFC 3339 time: four-digit year first, so a bare number (`7`) is not
- * read as a year. */
-const ISO_TIME = /^\d{4}-\d{2}-\d{2}/;
+/** A date or an RFC 3339 time, whole: `Date.parse` alone reads `7` as July 2001, and
+ * `2026-11-01junk` as June 11. */
+const ISO_TIME =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?$/;
+
+/** A date or an RFC 3339 time as milliseconds; undefined for anything else, or a day its month
+ * doesn't have. */
+export function timeMs(value: string): number | undefined {
+  const day = ISO_TIME.exec(value);
+  if (!day) return undefined;
+  const [year, month, date] = [Number(day[1]), Number(day[2]) - 1, Number(day[3])];
+  const check = new Date(Date.UTC(year, month, date));
+  if (check.getUTCMonth() !== month || check.getUTCDate() !== date) return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
+}
 
 /** A time a person or an agent gave (RFC 3339, a date) or an age back from `now` (`7d`, `24h`),
  * as RFC 3339; undefined for neither. */
 export function timeOrAge(value: string, now: Date): string | undefined {
   const ago = parseDuration(value);
   if (ago !== undefined) return new Date(now.getTime() - ago).toISOString();
-  const ms = ISO_TIME.test(value) ? Date.parse(value) : Number.NaN;
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+  const ms = timeMs(value);
+  return ms === undefined ? undefined : new Date(ms).toISOString();
 }

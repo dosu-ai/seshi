@@ -1,5 +1,5 @@
 import { readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, join, posix, resolve, win32 } from "node:path";
+import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import {
   acquireUploaderLock,
@@ -36,6 +36,7 @@ import { EXIT } from "../cli/exit";
 import { failWith } from "../cli/failures";
 import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
 import { printable, styleFor } from "../cli/style";
+import { timeMs } from "../session-text";
 import { pathsOf } from "./capture-host";
 import type { CommandContext } from "./index";
 import { sendInBatches } from "./passes";
@@ -224,8 +225,8 @@ export async function run(ctx: CommandContext): Promise<number> {
   // An age (7d), or a time (2026-11-01, an RFC 3339 time): what a CI job passes, as it started.
   const sinceMs = values.since === undefined ? undefined : parseDuration(values.since);
   const sinceAt =
-    values.since === undefined || sinceMs !== undefined ? undefined : Date.parse(values.since);
-  if (sinceAt !== undefined && !Number.isFinite(sinceAt)) {
+    values.since === undefined || sinceMs !== undefined ? undefined : timeMs(values.since);
+  if (values.since !== undefined && sinceMs === undefined && sinceAt === undefined) {
     return helpOrUsageError(
       ctx,
       json,
@@ -303,30 +304,31 @@ export async function collect(
 }
 
 /** `--in`'s folder, absolute, and its real path when a symbolic link leads to it. */
-function foldersOf(folder: string, home: string): string[] {
+export function foldersOf(folder: string, home: string): string[] {
   const absolute = resolve(expandTilde(folder, home));
-  let real: string | undefined;
-  try {
-    real = realpathSync(absolute);
-  } catch {
-    // Not there (yet): only sessions that name it as it is given.
-  }
+  const real = realOf(absolute);
   return real !== undefined && real !== absolute ? [absolute, real] : [absolute];
 }
 
-/** A folder's real path, when it is there to resolve. */
+/** A folder's real path: its nearest parent that is there, resolved, then the rest of it, so a
+ * folder that is gone still resolves through a link above it. */
 function realOf(folder: string): string | undefined {
-  try {
-    return realpathSync(folder);
-  } catch {
-    return undefined;
+  const rest: string[] = [];
+  for (let at = folder; ; at = dirname(at)) {
+    try {
+      return join(realpathSync(at), ...rest);
+    } catch {
+      if (dirname(at) === at) return undefined;
+      rest.unshift(basename(at));
+    }
   }
 }
 
 /** Whether every folder the session was in (its folder now, each it moved through, each
  * workspace it mounted) is one of `folders` or below it: a session that worked anywhere else is
- * not taken. Each is normalized first, so `/repo/app/../../other` is not taken for `/repo`'s, and,
- * when it is there, resolved too, so a link in `/repo` to a folder elsewhere is not either. */
+ * not taken. Each is normalized first, so `/repo/app/../../other` is not taken for `/repo`'s, and
+ * resolved too, so a link in `/repo` to a folder elsewhere is not either, nor a folder gone below
+ * one. */
 export function isIn(
   session: { cwd?: string; folders?: string[] },
   folders: readonly string[],

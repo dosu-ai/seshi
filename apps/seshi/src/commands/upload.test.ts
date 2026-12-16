@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isIn } from "./upload";
+import { foldersOf, isIn } from "./upload";
 
 describe("upload --in", () => {
   it("takes a session only when every folder it was in is inside the folder", () => {
@@ -32,8 +32,23 @@ describe("upload --in", () => {
       const platform = process.platform;
       expect(isIn({ cwd: join(work, "src") }, [work], platform)).toBe(true);
       expect(isIn({ cwd: join(work, "notes") }, [work], platform)).toBe(false);
-      // A folder that is gone is judged as recorded.
+      // A folder that is gone is judged through its nearest parent that is there.
       expect(isIn({ cwd: join(work, "gone") }, [work], platform)).toBe(true);
+      expect(isIn({ cwd: join(work, "notes", "gone") }, [work], platform)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves a folder that is gone through a link above it", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "seshi-in-")));
+    try {
+      mkdirSync(join(root, "real"));
+      symlinkSync(join(root, "real"), join(root, "linked"));
+      const folder = join(root, "linked", "gone");
+      expect(foldersOf(folder, root)).toEqual([folder, join(root, "real", "gone")]);
+      const platform = process.platform;
+      expect(isIn({ cwd: join(folder, "app") }, foldersOf(folder, root), platform)).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

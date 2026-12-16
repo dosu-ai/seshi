@@ -1989,6 +1989,9 @@ describe("seshi upload (F8.1)", () => {
     expect(await count("2026-08-31T00:00:00Z")).toBe(1);
     expect(await count("2026-09-02")).toBe(0);
     expect((await machine.seshi(["upload", "--since", "soon"])).code).toBe(2);
+    // Not July 2001, nor a day in June.
+    expect((await machine.seshi(["upload", "--since", "7"])).code).toBe(2);
+    expect((await machine.seshi(["upload", "--since", "2026-11-01junk"])).code).toBe(2);
   });
 
   it("sends only the sessions in a folder with --in, and lists no others", async () => {
