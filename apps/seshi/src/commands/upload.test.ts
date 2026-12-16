@@ -40,18 +40,24 @@ describe("upload --in", () => {
     }
   });
 
-  it("follows a link to a folder that is gone, and refuses a link loop", () => {
+  it("takes no session below a broken link or a link loop", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "seshi-in-")));
     try {
       const work = join(root, "work");
       mkdirSync(join(work, "src"), { recursive: true });
       symlinkSync(join(root, "elsewhere", "gone"), join(work, "out"));
       symlinkSync(join("src", "gone"), join(work, "inner"));
+      // Its `..` would be read after `in2`, a link to elsewhere: not back in the folder.
+      mkdirSync(join(root, "elsewhere", "deep"), { recursive: true });
+      symlinkSync(join(root, "elsewhere", "deep"), join(work, "in2"));
+      symlinkSync(join("in2", "..", "gone"), join(work, "tricky"));
       symlinkSync(join(work, "b"), join(work, "a"));
       symlinkSync(join(work, "a"), join(work, "b"));
       const platform = process.platform;
       expect(isIn({ cwd: join(work, "out", "sub") }, [work], platform)).toBe(false);
-      expect(isIn({ cwd: join(work, "inner", "sub") }, [work], platform)).toBe(true);
+      expect(isIn({ cwd: join(work, "tricky", "sub") }, [work], platform)).toBe(false);
+      // Even one that pointed inside: where a broken link led can't be told for sure.
+      expect(isIn({ cwd: join(work, "inner", "sub") }, [work], platform)).toBe(false);
       expect(isIn({ cwd: join(work, "a") }, [work], platform)).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });

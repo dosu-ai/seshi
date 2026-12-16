@@ -1,4 +1,4 @@
-import { readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -310,30 +310,25 @@ export function foldersOf(folder: string, home: string): string[] {
 }
 
 /** A folder's real path: its nearest parent that is there, resolved, then the rest of it, so a
- * folder that is gone still resolves through a link above it, a link to a folder that is gone
- * too. Undefined for a link loop. */
-function realOf(folder: string, hops = 0): string | undefined {
+ * folder that is gone still resolves through a link above it. Undefined below a broken link (or a
+ * loop): where it led can't be told for sure. */
+function realOf(folder: string): string | undefined {
   const rest: string[] = [];
   for (let at = folder; ; at = dirname(at)) {
     try {
       return join(realpathSync(at), ...rest);
     } catch {
-      const target = linkTarget(at);
-      if (target !== undefined) {
-        const parent = hops < 40 ? realOf(dirname(at), hops + 1) : undefined;
-        return parent && realOf(join(resolve(parent, target), ...rest), hops + 1);
-      }
-      if (dirname(at) === at) return undefined;
+      if (isLink(at) || dirname(at) === at) return undefined;
       rest.unshift(basename(at));
     }
   }
 }
 
-function linkTarget(path: string): string | undefined {
+function isLink(path: string): boolean {
   try {
-    return readlinkSync(path);
+    return lstatSync(path).isSymbolicLink();
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -341,7 +336,7 @@ function linkTarget(path: string): string | undefined {
  * workspace it mounted) is one of `folders` or below it: a session that worked anywhere else is
  * not taken. Each is normalized first, so `/repo/app/../../other` is not taken for `/repo`'s, and
  * resolved too, so a link in `/repo` to a folder elsewhere is not either, nor a folder gone below
- * one. */
+ * one. A folder below a broken link is not taken. */
 export function isIn(
   session: { cwd?: string; folders?: string[] },
   folders: readonly string[],

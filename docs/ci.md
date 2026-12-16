@@ -60,12 +60,11 @@ sign-in, which nothing in the job can stop; the action warns when it finds seshi
 - When the job ends, a failed one too, it uploads the sessions agents started since the action
   did that worked only in the job's workspace, then signs out. Sessions from before it (a previous
   job's, on a runner that keeps its home) and sessions that also worked elsewhere (another
-  runner's, a person's own) stay out, as the folders each agent records tell it, links followed:
-  a Claude Code session by the folder its transcript starts in, so one that later moved out still
-  counts. A
-  session that names no folder stays out too, as a Grok Build CLI session does unless seshi's
-  hooks saw it. `folder` names another folder than the workspace, and `agents`
-  (`codex, claude-code`) limits the upload to those agents.
+  runner's, a person's own) stay out, as the folders each agent records tell it, links followed
+  and none taken below a broken link: a Claude Code session by the folder its transcript starts
+  in, so one that later moved out still counts. A session that names no folder stays out too, as
+  a Grok Build CLI session does unless seshi's hooks saw it. `folder` names another folder than
+  the workspace, and `agents` (`codex, claude-code`) limits the upload to those agents.
 - It labels each session with the run that made it, so `--label run=<link>` on `seshi search`
   finds that run's sessions ([labels](config.md#labels)). First thing, even when it then cannot
   sign in, it gives the later steps `SESHI_NO_UPLOADER=1` and a state folder of its own
