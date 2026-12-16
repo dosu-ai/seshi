@@ -184,7 +184,7 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
 Records may carry `id` (the record's id in its source), `llm_call` (the call in `llm_calls`
 that produced it), and on tool results `withheld` (`sensitive-file` or `secret-output` from the
 rules, `review` when model review withheld it), `duration_ms` and `size` (the result's size
-before normalization cut it to `limits.max_tool_chars` (no cap by default; 2,500
+before normalization cut it to `limits.max_tool_chars` (1 MiB of characters by default; 2,500
 for sessions stored before seshi kept tool output whole): `chars`, its length in code points, and
 `bytes`, the decoded size of its binary parts when the source says; absent on a withheld
 result; a tool result event carries it too); the meta record may carry

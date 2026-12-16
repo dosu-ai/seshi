@@ -162,7 +162,7 @@ describe("tool results kept whole", () => {
       }).records,
     ).toolu_big as Tool;
 
-  it("keeps a result whole by default", () => {
+  it("keeps a result under the default cap whole", () => {
     expect(big().content).toBe(BIG);
     expect(big().size).toEqual({ chars: codePoints(BIG) });
   });

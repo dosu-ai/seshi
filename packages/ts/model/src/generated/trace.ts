@@ -100,7 +100,7 @@ export interface TraceToolResultRecord {
   size?: ToolResultSize;
 }
 
-/** How big the tool's result was before normalization cut it to fit (`content` keeps it whole, or its start and end past the server's `limits.max_tool_chars` when one is set; 2,500 characters on traces normalized before seshi kept tool output whole): what the agent's context took in. Absent on traces normalized before seshi recorded it, and on a withheld result. Where redaction replaced text in the result, the size counts the replacement, not what it replaced. */
+/** How big the tool's result was before normalization cut it to fit (`content` keeps it whole up to the server's `limits.max_tool_chars`, 1 MiB of characters by default, past which its start and end; 2,500 characters on traces normalized before seshi kept tool output whole): what the agent's context took in. Absent on traces normalized before seshi recorded it, and on a withheld result. Where redaction replaced text in the result, the size counts the replacement, not what it replaced. */
 export interface ToolResultSize {
   /** The result's text length in Unicode code points before every cut: normalization's, and a capture hook's before it (Cursor's, at 32,000 characters). A binary part, such as an image, counts as its placeholder, like `[image]`. */
   chars: number;

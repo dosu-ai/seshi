@@ -22,7 +22,7 @@ export interface NormalizeHints {
    * records follow until one of them is dated. */
   after?: Date;
   /** The most code points normalization keeps of one tool result or one tool call's arguments
-   * (`[limits] max_tool_chars`): no cap when absent or `null`. */
+   * (`[limits] max_tool_chars`): `DEFAULT_MAX_TOOL_CHARS` when absent, `null` for no cap. */
   max_tool_chars?: number | null;
 }
 
