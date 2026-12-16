@@ -221,7 +221,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       USAGE,
     );
   }
-  // An age (7d), or a time (2026-11-01, an RFC 3339 time): what a CI job passes, as it started.
+  // An age (7d), or a time: what a CI job passes, as it started.
   const sinceMs = values.since === undefined ? undefined : parseDuration(values.since);
   const sinceAt =
     values.since === undefined || sinceMs !== undefined ? undefined : parseTime(values.since);
@@ -229,7 +229,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     return helpOrUsageError(
       ctx,
       json,
-      `--since takes an age (7d, 30d) or a time (2026-11-01, an RFC 3339 time), not '${values.since}'`,
+      `--since takes an age (7d, 30d), a date (2026-11-01) or a time with its offset (2026-11-01T10:00:00Z), not '${values.since}'`,
       USAGE,
     );
   }

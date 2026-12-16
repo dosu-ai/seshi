@@ -64,7 +64,7 @@ curl -fsSL …/install.sh | sh -s -- --version 1.2.3 --dir /usr/local/bin --no-m
 | `--dir <folder>` | Where to put `seshi` |
 | `--no-modify-path` | Never edit a startup file; just say when the folder is not on `PATH` |
 | `--join <link>` | Then join a team with the invite link an admin sent: runs `seshi join <link>` ([cli.md](cli.md#joining-with-an-invite)) |
-| `--base-url <url>` | Where releases are, for a mirror: `<url>/latest/download/<asset>` and `<url>/download/v<X.Y.Z>/<asset>`. `https://github.com/dosu-ai/seshi/releases` by default |
+| `--base-url <url>` | Where releases are, for a mirror: `<url>/latest/download/<asset>` and `<url>/download/v<X.Y.Z>/<asset>`. `https://github.com/dosu-ai/seshi/releases` by default. A mirror over plain http or `file:` serves the files itself: its redirects are followed only to https |
 
 It needs `curl` (or `wget`), `tar`, and one of `sha256sum`, `shasum` or `openssl`.
 

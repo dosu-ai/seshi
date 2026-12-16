@@ -298,13 +298,15 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     }
     // Hooks in later steps label what they capture too.
     if (link) setIn(env.GITHUB_ENV, "SESHI_LABELS__RUN", link);
+    // The folder first and the server last: a write cut short leaves the end step no server to
+    // reach, rather than a folder cut to its parent.
     setAllIn(env.GITHUB_STATE, {
+      folder,
+      agents: agents.join(","),
       seshi,
       config,
       state_home: state,
       server,
-      agents: agents.join(","),
-      folder,
     });
   } catch (error) {
     warn(`seshi's action: ${(error as Error).message}`);

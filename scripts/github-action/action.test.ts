@@ -419,6 +419,20 @@ describe.skipIf(node === undefined || process.platform === "win32")(
 
     it("uploads nothing, and still signs out, when the folder to upload from was lost", () => {
       expect(step("main", base).status).toBe(0);
+      // Saved folder first and server last, so a write cut short loses the server instead.
+      const names = read(base.GITHUB_STATE as string)
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => line.slice(0, line.indexOf("=")));
+      expect(names).toEqual([
+        "started",
+        "folder",
+        "agents",
+        "seshi",
+        "config",
+        "state_home",
+        "server",
+      ]);
       writeFileSync(log, "");
       const { STATE_folder: _, ...state } = stateEnv();
       const post = step("post", { ...base, ...state });

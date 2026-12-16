@@ -110,7 +110,7 @@ DuckDB, with the idioms that differ), what `sql` is for and what `search` and `r
 are for instead, the three views with their columns, types and comments, whose sessions they
 hold, the window rule, the limits, and three examples in that dialect. About 4,500 characters.
 
-Arguments: `sql` (the statement, at most 16 KiB), `since` and `until` (an ISO time or an age:
+Arguments: `sql` (the statement, at most 16 KiB), `since` and `until` (a date, a time with its offset or an age:
 `30d`, `12h`; the views hold the sessions overlapping that window, the last 30 days by
 default, at most 400 days) and `max_rows` (200 by default, at most 1,000). The answer is a pipe
 table, `NULL` for nulls, each cell on one line and cut at 300 characters (`…[+n]`), then the

@@ -119,7 +119,9 @@ export function timeOrAge(value: string, name: string, now: Date): string {
   if (ago !== undefined) return new Date(now.getTime() - ago).toISOString();
   const ms = parseTime(value);
   if (ms === undefined) {
-    throw new SearchQueryError(`${name} must be a time (RFC 3339) or an age (7d, 24h)`);
+    throw new SearchQueryError(
+      `${name} must be a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d, 24h)`,
+    );
   }
   return new Date(ms).toISOString();
 }
