@@ -50,7 +50,7 @@
       ]
     },
     {
-      "source": "/seshi/:slug((?!index$)[a-z0-9-]+).md",
+      "source": "/seshi/:slug((?!index\\.)[a-z0-9-]+).md",
       "headers": [
         {
           "key": "Link",
