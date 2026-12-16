@@ -63,7 +63,9 @@ jobs:
 - It labels each session with the run that made it, so `--label run=<link>` on `seshi search`
   finds that run's sessions ([labels](config.md#labels)). First thing, even when it then cannot
   sign in, it sets `SESHI_NO_UPLOADER=1` for the later steps, so seshi's hooks, on a runner that
-  has them, never start an uploader that would send the job's sessions as the runner's.
+  has them, never start an uploader that would send the job's sessions as the runner's. An
+  uploader already running for that account (a person's own seshi on a machine that is also a
+  runner) still sends what the hooks queue, under that account: give a runner a user of its own.
 - It never fails the job: a seshi problem is a warning, and so is a pull request from a fork,
   which gets no secrets. It runs on Linux and macOS runners.
 

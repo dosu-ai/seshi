@@ -128,7 +128,12 @@ function jobConfig(env: Env): string {
   if (existsSync(join(own, "seshi", "config.toml"))) {
     copyFileSync(join(own, "seshi", "config.toml"), join(dir, "seshi", "config.toml"));
   }
-  if (existsSync(join(own, "git"))) symlinkSync(join(own, "git"), join(dir, "git"));
+  try {
+    if (existsSync(join(own, "git"))) symlinkSync(join(own, "git"), join(dir, "git"));
+  } catch (error) {
+    // seshi then reads git's config from ~/.gitconfig only: the upload goes on.
+    warn(`git's config is not linked for seshi: ${(error as Error).message}`);
+  }
   return dir;
 }
 
