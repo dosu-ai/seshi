@@ -1,0 +1,235 @@
+/** The GitHub Action: its helpers, then main.mjs and post.mjs under real Node, as a runner runs
+ * them, with GitHub's files in a temporary folder, a local release for install.sh and a shell
+ * script standing in for seshi that records how it was called. Nothing leaves this machine. */
+
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { checksumFile, tarGz, zip } from "../release/archive";
+import { CHECKSUMS, TARGETS } from "../release/targets";
+import {
+  agentNames,
+  escapeMessage,
+  input,
+  releaseVersion,
+  runLink,
+  sinceFor,
+  uploadCalls,
+} from "./action";
+
+describe("the action's helpers", () => {
+  it("reads inputs as GitHub passes them", () => {
+    expect(input({ INPUT_SERVER: " https://seshi.acme.com \n" }, "server")).toBe(
+      "https://seshi.acme.com",
+    );
+    expect(input({ "INPUT_BASE-URL": "file:///r" }, "base-url")).toBe("file:///r");
+    expect(input({}, "token")).toBe("");
+  });
+
+  it("links the run", () => {
+    const env = {
+      GITHUB_SERVER_URL: "https://github.com",
+      GITHUB_REPOSITORY: "acme/app",
+      GITHUB_RUN_ID: "42",
+    };
+    expect(runLink(env)).toBe("https://github.com/acme/app/actions/runs/42");
+    expect(runLink({ ...env, GITHUB_RUN_ID: undefined })).toBeUndefined();
+  });
+
+  it("installs the version asked for, else the action's release, else the latest", () => {
+    expect(releaseVersion("v1.4.0", "v1.2.3")).toBe("1.4.0");
+    expect(releaseVersion("", "v1.2.3")).toBe("1.2.3");
+    expect(releaseVersion("", "main")).toBeUndefined();
+    expect(releaseVersion("", "0123456789abcdef0123456789abcdef01234567")).toBeUndefined();
+    expect(() => releaseVersion("latest", undefined)).toThrow(/X\.Y\.Z/);
+  });
+
+  it("covers the job so far with five minutes to spare", () => {
+    expect(sinceFor(0, 0)).toBe("5m");
+    expect(sinceFor(0, 1)).toBe("6m");
+    expect(sinceFor(0, 61 * 60_000)).toBe("66m");
+    expect(sinceFor(10, 0)).toBe("5m");
+  });
+
+  it("uploads once per agent named, or once for all", () => {
+    expect(agentNames(" codex, claude-code\ncursor ")).toEqual(["codex", "claude-code", "cursor"]);
+    expect(uploadCalls("6m", [])).toEqual([["upload", "--since", "6m"]]);
+    expect(uploadCalls("6m", ["codex", "droid"])).toEqual([
+      ["upload", "--since", "6m", "--agent", "codex"],
+      ["upload", "--since", "6m", "--agent", "droid"],
+    ]);
+  });
+
+  it("escapes a workflow command's message", () => {
+    expect(escapeMessage("50% done\r\nnext")).toBe("50%25 done%0D%0Anext");
+  });
+});
+
+/** A real Node on the PATH that strips types (22.18 and 23.6 on, as GitHub's node24 does). Under
+ * `bun --bun`, the first `node` on the PATH is Bun's stand-in, which prints no version. */
+function typeStrippingNode(): string | undefined {
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    const path = join(dir, "node");
+    if (!dir || !existsSync(path)) continue;
+    const version = spawnSync(path, ["--version"], { encoding: "utf8" }).stdout ?? "";
+    const [major = 0, minor = 0] = (/^v(\d+)\.(\d+)/.exec(version) ?? []).slice(1).map(Number);
+    if (major > 23 || (major === 23 && minor >= 6) || (major === 22 && minor >= 18)) return path;
+  }
+  return undefined;
+}
+const node = typeStrippingNode();
+
+const HERE = import.meta.dirname;
+const enc = (s: string) => new TextEncoder().encode(s);
+
+/** Records each call's arguments, a login's stdin, and the SESHI_ and INPUT_ variables it saw. */
+const STAND_IN = `#!/bin/sh
+echo "$*" >> "$FAKE_LOG"
+env | grep -E '^(SESHI_|INPUT_)' | sort >> "$FAKE_LOG.env"
+case "$1" in
+  --version) echo "seshi 1.2.3" ;;
+  login) cat > "$FAKE_LOG.stdin" ;;
+  upload) exit "\${FAKE_UPLOAD_EXIT:-0}" ;;
+esac
+`;
+
+function writeRelease(root: string, version: string): void {
+  const folder = join(root, `releases/download/v${version}`);
+  mkdirSync(folder, { recursive: true });
+  const files = new Map<string, Uint8Array>();
+  for (const target of TARGETS) {
+    const entries = [{ name: target.binary, data: enc(STAND_IN), mode: 0o755 }];
+    const archive = target.os === "windows" ? zip(entries) : tarGz(entries);
+    writeFileSync(join(folder, target.asset), archive);
+    files.set(target.asset, archive);
+  }
+  writeFileSync(join(folder, CHECKSUMS), checksumFile(files));
+}
+
+describe.skipIf(node === undefined || process.platform === "win32")(
+  "the action on a runner",
+  () => {
+    let dir: string;
+    let log: string;
+    let base: Record<string, string>;
+
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), "seshi-action-"));
+      log = join(dir, "seshi.log");
+      for (const sub of ["home", "tmp", "github"]) mkdirSync(join(dir, sub));
+      for (const file of ["env", "path", "state"]) writeFileSync(join(dir, "github", file), "");
+      writeRelease(join(dir, "site"), "1.2.3");
+      base = {
+        PATH: "/usr/bin:/bin",
+        HOME: join(dir, "home"),
+        RUNNER_TEMP: join(dir, "tmp"),
+        GITHUB_ENV: join(dir, "github/env"),
+        GITHUB_PATH: join(dir, "github/path"),
+        GITHUB_STATE: join(dir, "github/state"),
+        GITHUB_SERVER_URL: "https://github.com",
+        GITHUB_REPOSITORY: "acme/app",
+        GITHUB_RUN_ID: "42",
+        GITHUB_ACTION_REF: "v1.2.3",
+        FAKE_LOG: log,
+        INPUT_SERVER: "https://seshi.acme.com",
+        INPUT_TOKEN: "seshi_abc_s3cret",
+        INPUT_AGENTS: "codex, claude-code",
+        INPUT_VERSION: "",
+        "INPUT_BASE-URL": pathToFileURL(join(dir, "site/releases")).href,
+      };
+    });
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    function step(entry: "main" | "post", env: Record<string, string>) {
+      const r = spawnSync(node as string, [resolve(HERE, `${entry}.mjs`)], {
+        env,
+        encoding: "utf8",
+      });
+      return { status: r.status, out: `${r.stdout}${r.stderr}` };
+    }
+    const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+    /** GitHub gives post the state main saved, as STATE_<name>. */
+    function stateEnv(): Record<string, string> {
+      const out: Record<string, string> = {};
+      for (const line of read(base.GITHUB_STATE as string).split("\n")) {
+        const at = line.indexOf("=");
+        if (at > 0) out[`STATE_${line.slice(0, at)}`] = line.slice(at + 1);
+      }
+      return out;
+    }
+
+    it("installs the action's release, signs in, then uploads each agent and signs out", () => {
+      const main = step("main", base);
+      expect(main.status).toBe(0);
+      expect(main.out).toContain("::add-mask::seshi_abc_s3cret");
+      expect(main.out).not.toContain("::warning");
+      const bin = join(dir, "tmp/seshi-bin");
+      expect(read(log)).toBe("--version\nlogin --server https://seshi.acme.com --token -\n");
+      expect(read(`${log}.stdin`)).toBe("seshi_abc_s3cret");
+      // seshi saw the keychain off and the run's label, and none of the action's inputs.
+      expect(read(`${log}.env`)).toContain("SESHI_KEYCHAIN=false");
+      expect(read(`${log}.env`)).toContain(
+        "SESHI_LABELS__RUN=https://github.com/acme/app/actions/runs/42",
+      );
+      expect(read(`${log}.env`)).not.toContain("INPUT_");
+      expect(read(base.GITHUB_PATH as string)).toBe(`${bin}\n`);
+      expect(read(base.GITHUB_ENV as string)).toBe(
+        "SESHI_KEYCHAIN=false\nSESHI_LABELS__RUN=https://github.com/acme/app/actions/runs/42\n",
+      );
+      const state = stateEnv();
+      expect(state).toMatchObject({
+        STATE_seshi: join(bin, "seshi"),
+        STATE_server: "https://seshi.acme.com",
+        STATE_agents: "codex,claude-code",
+      });
+
+      writeFileSync(log, "");
+      const post = step("post", { ...base, ...state });
+      expect(post.status).toBe(0);
+      expect(read(log)).toMatch(
+        /^upload --since \d+m --agent codex\nupload --since \d+m --agent claude-code\nlogout --server https:\/\/seshi\.acme\.com\n$/,
+      );
+    });
+
+    it("uses a seshi already on the PATH when no version is asked for", () => {
+      const own = join(dir, "own-bin");
+      mkdirSync(own);
+      writeFileSync(join(own, "seshi"), STAND_IN, { mode: 0o755 });
+      const main = step("main", { ...base, PATH: `${own}:/usr/bin:/bin` });
+      expect(main.status).toBe(0);
+      expect(read(log)).toBe("login --server https://seshi.acme.com --token -\n");
+      expect(read(base.GITHUB_PATH as string)).toBe("");
+      expect(stateEnv().STATE_seshi).toBe(join(own, "seshi"));
+    });
+
+    it("warns and uploads nothing without a token, as on a fork's pull request", () => {
+      const main = step("main", { ...base, INPUT_TOKEN: "" });
+      expect(main.status).toBe(0);
+      expect(main.out).toContain("::warning title=seshi::no token");
+      expect(Object.keys(stateEnv())).toEqual(["STATE_started"]);
+      const post = step("post", { ...base, ...stateEnv() });
+      expect(post.status).toBe(0);
+      expect(read(log)).toBe("");
+    });
+
+    it("warns and uploads nothing for a version that is not X.Y.Z", () => {
+      const main = step("main", { ...base, INPUT_VERSION: "latest" });
+      expect(main.status).toBe(0);
+      expect(main.out).toContain("version takes X.Y.Z");
+      expect(read(log)).toBe("");
+    });
+
+    it("warns, and still signs out, when an upload fails", () => {
+      expect(step("main", base).status).toBe(0);
+      writeFileSync(log, "");
+      const post = step("post", { ...base, ...stateEnv(), FAKE_UPLOAD_EXIT: "7" });
+      expect(post.status).toBe(0);
+      expect(post.out).toContain("::warning title=seshi::seshi upload --since");
+      expect(post.out).toContain("exited 7");
+      expect(read(log)).toContain("logout --server https://seshi.acme.com");
+    });
+  },
+);

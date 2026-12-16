@@ -1,0 +1,165 @@
+/** seshi's GitHub Action (`action.yml` at the repository root): as the job starts it installs
+ * seshi and signs in; when the job ends, a failed one too, it uploads the sessions of the agents
+ * the job ran and signs out. Node runs this file as it is (node24 strips the types), so it uses
+ * Node's own modules only. Nothing here fails the job: a problem is a warning. */
+
+import { spawnSync } from "node:child_process";
+import { accessSync, appendFileSync, constants } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+
+type Env = Record<string, string | undefined>;
+
+/** The action's own checkout: `install.sh` is in it. */
+const ROOT = resolve(import.meta.dirname, "../..");
+
+/** An input as GitHub passes it: `INPUT_<NAME>`, upper-cased, spaces as `_`. */
+export function input(env: Env, name: string): string {
+  return (env[`INPUT_${name.toUpperCase().replaceAll(" ", "_")}`] ?? "").trim();
+}
+
+/** The link to this run, for the `run` label. */
+export function runLink(env: Env): string | undefined {
+  const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: id } = env;
+  return server && repo && id ? `${server}/${repo}/actions/runs/${id}` : undefined;
+}
+
+/** The release to install: the `version` input, else the release the action's own ref names
+ * (`uses: dosu-ai/seshi@v1.2.3`), else none (the latest). */
+export function releaseVersion(version: string, actionRef: string | undefined): string | undefined {
+  if (version) {
+    const bare = version.replace(/^v/, "");
+    if (!/^\d+\.\d+\.\d+$/.test(bare)) throw new Error(`version takes X.Y.Z, not '${version}'`);
+    return bare;
+  }
+  return /^v(\d+\.\d+\.\d+)$/.exec(actionRef ?? "")?.[1];
+}
+
+/** `--since` covering the job so far, with five minutes to spare. */
+export function sinceFor(startedMs: number, nowMs: number): string {
+  return `${Math.ceil(Math.max(0, nowMs - startedMs) / 60_000) + 5}m`;
+}
+
+export function agentNames(text: string): string[] {
+  return text.split(/[\s,]+/).filter(Boolean);
+}
+
+/** One `seshi upload` per agent named, or one for every agent. */
+export function uploadCalls(since: string, agents: string[]): string[][] {
+  const base = ["upload", "--since", since];
+  return agents.length ? agents.map((agent) => [...base, "--agent", agent]) : [base];
+}
+
+/** A workflow command's message: GitHub reads `%`, CR and LF in it as escapes. */
+export function escapeMessage(text: string): string {
+  return text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+}
+
+function warn(text: string): void {
+  console.log(`::warning title=seshi::${escapeMessage(text)}`);
+}
+
+/** Appends `name=value` to one of GitHub's files (GITHUB_ENV, GITHUB_STATE). */
+function setIn(file: string | undefined, name: string, value: string): void {
+  if (!file) return;
+  if (/[\r\n]/.test(value)) throw new Error(`${name} holds a line break`);
+  appendFileSync(file, `${name}=${value}\n`);
+}
+
+/** What seshi runs with: the job's environment without the action's inputs (the token is one),
+ * with the keychain off (a runner's may prompt or hang) and the run's label. */
+function seshiEnv(env: Env, link: string | undefined): Env {
+  const out: Env = {};
+  for (const [key, value] of Object.entries(env)) if (!key.startsWith("INPUT_")) out[key] = value;
+  out.SESHI_KEYCHAIN = "false";
+  if (link) out.SESHI_LABELS__RUN = link;
+  return out;
+}
+
+function onPath(env: Env, name: string): string | undefined {
+  for (const dir of (env.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const path = join(dir, name);
+    try {
+      accessSync(path, constants.X_OK);
+      return path;
+    } catch {}
+  }
+  return undefined;
+}
+
+function run(command: string, args: string[], env: Env, stdin?: string): number {
+  const result = spawnSync(command, args, {
+    env: env as NodeJS.ProcessEnv,
+    input: stdin,
+    stdio: [stdin === undefined ? "ignore" : "pipe", "inherit", "inherit"],
+  });
+  if (result.error) {
+    warn(`${command} did not start: ${result.error.message}`);
+    return 1;
+  }
+  return result.status ?? 1;
+}
+
+export function main(env: Env = process.env, now: number = Date.now()): void {
+  try {
+    setIn(env.GITHUB_STATE, "started", String(now));
+    const server = input(env, "server");
+    const token = input(env, "token");
+    if (token) console.log(`::add-mask::${token}`);
+    if (process.platform === "win32") {
+      warn("seshi's action runs on Linux and macOS runners: this job's sessions are not uploaded");
+      return;
+    }
+    if (!server || !token) {
+      // A pull request from a fork gets no secrets.
+      warn(`no ${server ? "token" : "server"}: this job's sessions are not uploaded`);
+      return;
+    }
+    const version = releaseVersion(input(env, "version"), env.GITHUB_ACTION_REF);
+    let seshi = input(env, "version") ? undefined : onPath(env, "seshi");
+    const link = runLink(env);
+    const child = seshiEnv(env, link);
+    if (!seshi) {
+      const dir = join(env.RUNNER_TEMP || tmpdir(), "seshi-bin");
+      const baseUrl = input(env, "base-url");
+      const args = [join(ROOT, "scripts/install/install.sh"), "--dir", dir, "--no-modify-path"];
+      if (version) args.push("--version", version);
+      if (baseUrl) args.push("--base-url", baseUrl);
+      if (run("sh", args, child) !== 0) {
+        warn("seshi did not install: this job's sessions are not uploaded");
+        return;
+      }
+      seshi = join(dir, "seshi");
+      if (env.GITHUB_PATH) appendFileSync(env.GITHUB_PATH, `${dir}\n`);
+    }
+    if (run(seshi, ["login", "--server", server, "--token", "-"], child, token) !== 0) {
+      warn("seshi did not sign in: this job's sessions are not uploaded");
+      return;
+    }
+    setIn(env.GITHUB_ENV, "SESHI_KEYCHAIN", "false");
+    if (link) setIn(env.GITHUB_ENV, "SESHI_LABELS__RUN", link);
+    setIn(env.GITHUB_STATE, "seshi", seshi);
+    setIn(env.GITHUB_STATE, "server", server);
+    setIn(env.GITHUB_STATE, "agents", agentNames(input(env, "agents")).join(","));
+  } catch (error) {
+    warn(`seshi's action: ${(error as Error).message}`);
+  }
+}
+
+export function post(env: Env = process.env, now: number = Date.now()): void {
+  try {
+    const seshi = env.STATE_seshi;
+    if (!seshi) return;
+    const child = seshiEnv(env, runLink(env));
+    const since = sinceFor(Number(env.STATE_started) || now, now);
+    for (const args of uploadCalls(since, agentNames(env.STATE_agents ?? ""))) {
+      const status = run(seshi, args, child);
+      if (status !== 0) warn(`seshi ${args.join(" ")} exited ${status}`);
+    }
+    // A self-hosted runner keeps its home folder: leave no token in it for the next job.
+    if (env.STATE_server) run(seshi, ["logout", "--server", env.STATE_server], child);
+  } catch (error) {
+    warn(`seshi's action: ${(error as Error).message}`);
+  }
+}

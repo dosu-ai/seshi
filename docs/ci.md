@@ -2,9 +2,9 @@
 
 A coding agent that a CI job runs (a review of every pull request, a nightly fix) works on a
 machine that is gone when the job ends, so no hook or background uploader is left to send its
-session. Give the job two steps of its own: sign seshi in before the agent runs, and upload the
-agent's sessions after it, even when the job failed. The agent runs as it already does, and
-nothing needs `seshi capture install`.
+session. In GitHub Actions, seshi's action signs seshi in before the agent runs and uploads the
+agent's sessions after it, even when the job failed; other CI systems take two steps that do the
+same. The agent runs as it already does, and nothing needs `seshi capture install`.
 
 ## A token for CI
 
@@ -28,50 +28,56 @@ The job signs in with a token kept in the CI's secrets. Give it no more than wri
   alice@acme.com --expires 365d`. It uploads as Alice and reads only her sessions.
 
 In serverless mode the job runs `seshi init --serverless --url <bucket> --owner <name>` instead
-of `seshi login`, with credentials that may write the bucket ([serverless.md](serverless.md)).
+of signing in, with credentials that may write the bucket ([serverless.md](serverless.md)).
 
-## The steps
+## GitHub Actions
 
-In GitHub Actions, with the token in a secret named `SESHI_CI_TOKEN`:
+Put seshi's action before the agent, with the token in a secret:
 
 ```yaml
 jobs:
   review:
     runs-on: ubuntu-latest
-    env:
-      SESHI_KEYCHAIN: "false"
-      SESHI_LABELS__RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
-      - name: Sign seshi in
-        continue-on-error: true
-        env:
-          TOKEN: ${{ secrets.SESHI_CI_TOKEN }}
-        run: |
-          npm i -g @dosu/seshi
-          printf '%s' "$TOKEN" | seshi login --server https://seshi.acme.com --token -
-      - name: Review
-        run: codex exec "Review this change"   # the agent, run as the job already runs it
-      - name: Upload the agent's session
-        if: always()
-        continue-on-error: true
-        run: seshi upload --since 6h --agent codex
+      - uses: dosu-ai/seshi@v1.2.3
+        with:
+          server: https://seshi.acme.com
+          token: ${{ secrets.SESHI_CI_TOKEN }}
+      - run: codex exec "Review this change"   # the agent, run as the job already runs it
 ```
 
-- `SESHI_KEYCHAIN=false` keeps the credentials in a file, since a runner's keychain may prompt or
-  hang. The token goes in on stdin: seshi takes no secret from its environment.
-- `SESHI_LABELS__RUN` labels each session with the run that made it, so `--label run=<link>` on
-  `seshi search` finds that run's sessions ([labels](config.md#labels)).
-- `if: always()` uploads the session of a failed run too, and `continue-on-error` keeps a seshi
-  problem from failing the job: a server that is down, or a pull request from a fork, which gets
-  no secrets.
-- `seshi upload --since` finds the agent's sessions as the background uploader's sweep does
-  ([capture.md](capture.md#uploading-by-hand)) and sends them through the same rules. `6h`
-  covers the longest job GitHub runs by default. A session takes its repository from the
-  checkout.
+- It installs the seshi release its tag names (`version` picks another; with neither, as when
+  the action is pinned to a commit, a seshi already on the runner's `PATH`, else the latest) and
+  signs in. `base-url` points it at a mirror of seshi's releases.
+- When the job ends, a failed one too, it uploads the sessions every agent started during the
+  job, then signs out. `agents` (`codex, claude-code`) uploads only those agents' sessions.
+- It labels each session with the run that made it, so `--label run=<link>` on `seshi search`
+  finds that run's sessions ([labels](config.md#labels)).
+- It never fails the job: a seshi problem is a warning, and so is a pull request from a fork,
+  which gets no secrets. It runs on Linux and macOS runners.
 
-Other CI systems take the same steps, with the upload in what runs after a failed job too
-(GitLab's `after_script`, for one).
+## Other CI systems
+
+Two steps around the agent, with the token in a variable whose name does not start with
+`SESHI_` (seshi reads those as settings, and takes no secret from them):
+
+```sh
+# before the agent
+export SESHI_KEYCHAIN=false SESHI_LABELS__RUN="<a link to this run>"
+printf '%s' "$UPLOAD_TOKEN" | seshi login --server https://seshi.acme.com --token -
+
+# after it, in what runs after a failed job too (GitLab's after_script, for one)
+seshi upload --since 6h
+seshi logout --server https://seshi.acme.com
+```
+
+Install seshi first ([install.md](install.md)). `SESHI_KEYCHAIN=false` keeps the credentials in
+a file, since a runner's keychain may prompt or hang. `seshi upload --since` finds the agents'
+sessions as the background uploader's sweep does ([capture.md](capture.md#uploading-by-hand))
+and sends them through the same rules; a session takes its repository from the checkout. Let
+neither step fail the job, and keep `--since` longer than the job. `seshi logout` leaves no token
+on a runner that outlives the job.
 
 ## Each agent
 
@@ -84,8 +90,8 @@ Other CI systems take the same steps, with the upload in what runs after a faile
 | Grok Build CLI (`cursor`) | `agent -p` ([its GitHub Actions guide](https://cursor.com/docs/cli/github-actions)) | `~/.cursor/projects` |
 | OpenCode (`opencode`) | `opencode run`, or its GitHub action ([OpenCode's guide](https://opencode.ai/docs/github/)) | `opencode.db` in its data folder (`XDG_DATA_HOME` moves it), or the file `OPENCODE_DB` names |
 
-The upload step has to see the folder the agent wrote: when the job moves it, give the upload
-step the same variable, and when the agent runs as another user or in a container of its own
-(`codex-action`'s `safety-strategy: unprivileged-user`, a `docker run`), point the folder
-somewhere the upload step can read. A job with several agents uploads each with its own
-`--agent`, or drops `--agent` to send them all.
+The upload has to see the folder the agent wrote. When the job moves it, set the variable for
+the whole job (`env:` on the job in GitHub Actions), where the upload sees it too. When the
+agent runs as another user or in a container of its own (`codex-action`'s
+`safety-strategy: unprivileged-user`, a `docker run`), point the folder somewhere the upload can
+read.

@@ -12,7 +12,7 @@ They are also published, with search and the HTTP API's reference, at
 |---|---|
 | [agent-setup.md](agent-setup.md) | Instructions a coding agent follows to set seshi up with you, for one laptop or a team (`/seshi:setup` in Claude Code's plugin) |
 | [install.md](install.md) | Installing `seshi`: the install scripts, npm, release archives, checksums, platforms |
-| [ci.md](ci.md) | Capturing agents a CI job runs (GitHub Actions and others): a token, a sign-in step and an upload step |
+| [ci.md](ci.md) | Capturing agents a CI job runs: the token, seshi's GitHub Action, the steps for other CI systems, where each agent keeps its sessions |
 | [fleet.md](fleet.md) | Rolling seshi out to every developer machine with an MDM/UEM (Jamf, Iru, Intune, Workspace ONE): the managed config, sign-in, compliance checks |
 | [capture.md](capture.md) | Capturing sessions from Claude Code, Codex, Grok Build, pi and OpenCode: hooks, the uploader, the status line, turning capture off, retraction |
 | [cli.md](cli.md) | Every command, its flags and exit codes; signing in; serverless mode |

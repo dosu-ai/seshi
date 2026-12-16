@@ -190,7 +190,7 @@ where seshi installs its hooks. seshi does not capture Grok Build's `grok` termi
 | Agent | Supported | How |
 |---|:-:|---|
 | Claude Managed Agents, and Messages API calls | ✓ | A Claude Console [OpenTelemetry destination](docs/otlp.md) |
-| The CLIs above in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, a [`seshi upload` step after the agent in CI](docs/ci.md), or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
+| The CLIs above in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, [seshi's GitHub Action or an upload step in CI](docs/ci.md), or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
 | Any agent that writes OpenTelemetry GenAI spans | ✓ | The [OTLP endpoint](docs/otlp.md) |
 | Cursor Cloud Agents | ✓ | A [Cursor Cloud source](docs/cursor-cloud.md) polls Cursor's Cloud Agents API with a Cursor API key |
 | Codex cloud, GitHub Copilot coding agent | — | |
