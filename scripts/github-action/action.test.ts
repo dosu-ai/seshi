@@ -21,6 +21,7 @@ import { checksumFile, tarGz, zip } from "../release/archive";
 import { CHECKSUMS, TARGETS } from "../release/targets";
 import {
   agentNames,
+  checkedMirror,
   checkedServer,
   escapeMessage,
   input,
@@ -58,11 +59,11 @@ describe("the action's helpers", () => {
     expect(() => releaseVersion("latest", undefined)).toThrow(/X\.Y\.Z/);
   });
 
-  it("covers the job so far with five minutes to spare", () => {
-    expect(sinceFor(0, 0)).toBe("5m");
-    expect(sinceFor(0, 1)).toBe("6m");
-    expect(sinceFor(0, 61 * 60_000)).toBe("66m");
-    expect(sinceFor(10, 0)).toBe("5m");
+  it("reaches back to the action's start, with two seconds to spare", () => {
+    expect(sinceFor(0, 0)).toBe("2s");
+    expect(sinceFor(0, 1)).toBe("3s");
+    expect(sinceFor(0, 61 * 60_000)).toBe("3662s");
+    expect(sinceFor(10, 0)).toBe("2s");
   });
 
   it("uploads one agent, or every agent, from a folder", () => {
@@ -94,6 +95,17 @@ describe("the action's helpers", () => {
     ]) {
       expect(() => checkedServer(bad)).toThrow(/https URL/);
     }
+  });
+
+  it("takes a mirror over https or file, or http only to this machine", () => {
+    for (const ok of [
+      "https://mirror.acme.com/seshi",
+      "file:///srv/releases",
+      "http://localhost:8080",
+    ]) {
+      expect(checkedMirror(ok)).toBe(ok);
+    }
+    expect(() => checkedMirror("http://mirror.acme.com/seshi")).toThrow(/base-url takes/);
   });
 
   it("stops a command that runs past its time limit", () => {
@@ -136,7 +148,7 @@ const enc = (s: string) => new TextEncoder().encode(s);
  * variables it saw. */
 const STAND_IN = `#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
-env | grep -E '^(SESHI_|INPUT_|XDG_CONFIG_HOME=)' | sort >> "$FAKE_LOG.env"
+env | grep -E '^(SESHI_|INPUT_|XDG_CONFIG_HOME=|XDG_STATE_HOME=)' | sort >> "$FAKE_LOG.env"
 case "$1" in
   --version) echo "seshi 1.2.3" ;;
   login) cat > "$FAKE_LOG.stdin" ;;
@@ -232,8 +244,12 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       );
       expect(read(`${log}.env`)).not.toContain("INPUT_");
       expect(read(base.GITHUB_PATH as string)).toBe(`${bin}\n`);
+      // Later steps: no uploader of their own, this use's state folder, the run's label.
+      const stateHome = state.STATE_state_home as string;
+      expect(stateHome.startsWith(join(dir, "tmp", "seshi-state-"))).toBe(true);
+      expect(read(`${log}.env`)).toContain(`XDG_STATE_HOME=${stateHome}`);
       expect(read(base.GITHUB_ENV as string)).toBe(
-        "SESHI_NO_UPLOADER=1\nSESHI_LABELS__RUN=https://github.com/acme/app/actions/runs/42\n",
+        `SESHI_NO_UPLOADER=1\nXDG_STATE_HOME=${stateHome}\nSESHI_LABELS__RUN=https://github.com/acme/app/actions/runs/42\n`,
       );
       expect(state).toMatchObject({
         STATE_server: "https://seshi.acme.com",
@@ -246,9 +262,9 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(post.status).toBe(0);
       const work = base.GITHUB_WORKSPACE as string;
       const lines = read(log).trimEnd().split("\n");
-      expect(lines.map((l) => l.replace(/--since \d+m/, "--since Nm"))).toEqual([
-        `upload --since Nm --in ${work} --agent codex`,
-        `upload --since Nm --in ${work} --agent claude-code`,
+      expect(lines.map((l) => l.replace(/--since \d+s/, "--since Ns"))).toEqual([
+        `upload --since Ns --in ${work} --agent codex`,
+        `upload --since Ns --in ${work} --agent claude-code`,
         "logout --server https://seshi.acme.com",
       ]);
     });
@@ -357,10 +373,18 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(main.out).toContain("::warning title=seshi::no token");
       expect(Object.keys(stateEnv())).toEqual(["STATE_started"]);
       // Hooks still leave the job's sessions alone rather than send them as the runner's.
-      expect(read(base.GITHUB_ENV as string)).toBe("SESHI_NO_UPLOADER=1\n");
+      expect(read(base.GITHUB_ENV as string)).toMatch(/^SESHI_NO_UPLOADER=1\nXDG_STATE_HOME=.+\n$/);
       const post = step("post", { ...base, ...stateEnv() });
       expect(post.status).toBe(0);
       expect(read(log)).toBe("");
+    });
+
+    it("installs nothing from a mirror reached in the clear", () => {
+      const main = step("main", { ...base, "INPUT_BASE-URL": "http://mirror.acme.com/seshi" });
+      expect(main.status).toBe(0);
+      expect(main.out).toContain("base-url takes");
+      expect(read(log)).toBe("");
+      expect(Object.keys(stateEnv())).toEqual(["STATE_started"]);
     });
 
     it("warns and uploads nothing for a version that is not X.Y.Z", () => {

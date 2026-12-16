@@ -308,16 +308,19 @@ function foldersOf(folder: string, home: string): string[] {
   return real !== undefined && real !== absolute ? [absolute, real] : [absolute];
 }
 
-/** Whether the session's folder, or a workspace it mounted, is one of `folders` or below it:
- * normalized first, so `/repo/app/../../other` is not taken for a folder under `/repo`. */
-function isIn(
+/** Whether every folder the session was in (its folder now, each it moved through, each
+ * workspace it mounted) is one of `folders` or below it: a session that worked anywhere else is
+ * not taken. Each is normalized first, so `/repo/app/../../other` is not taken for `/repo`'s. */
+export function isIn(
   session: { cwd?: string; folders?: string[] },
   folders: readonly string[],
   platform: NodeJS.Platform,
 ): boolean {
   const normalize = platform === "win32" ? win32.normalize : posix.normalize;
   const own = [session.cwd, ...(session.folders ?? [])].filter((f): f is string => !!f);
-  return own.some((f) => folders.some((base) => within(normalize(f), base, platform)));
+  return (
+    own.length > 0 && own.every((f) => folders.some((base) => within(normalize(f), base, platform)))
+  );
 }
 
 /** Lines for a dry run: what a real run would send. */
@@ -514,21 +517,21 @@ async function upload(
       keep ? undefined : path,
       scans,
     );
+    // `--in` leaves out unlisted what it does not take, as `--agent` does: in CI it may be
+    // someone else's, so not even one that cannot be read is named.
     if (history.unreadable) {
-      outcomes.push({ path, key, result: "skipped", reason: "could not be read; try again" });
+      if (!inFolders) {
+        outcomes.push({ path, key, result: "skipped", reason: "could not be read; try again" });
+      }
       continue;
     }
-    // `--in` leaves the rest out unlisted, as `--agent` does: in CI it may be someone else's.
     if (inFolders && !isIn(history.session, inFolders, host.platform)) {
-      // A transcript that names no folder is placed by the one it is kept under (Grok Build's).
+      // A transcript that names no folder is placed by the one it is kept for (Grok Build's), and
+      // judged, and recorded, as having run there, so the repo's rules apply.
       const kept = !history.session.cwd && !history.session.folders?.length && agent.keptFor;
-      const where = kept
-        ? inFolders.map((folder) => [folder, kept(path, folder, host)] as const)
-        : [];
-      const at = where.find(([, found]) => found === "at")?.[0];
-      // Kept under `--in`'s own folder: judged as having run there, so the repo's rules apply.
-      if (at !== undefined) history.session.cwd = at;
-      else if (!where.some(([, found]) => found === "below")) continue;
+      const at = kept ? inFolders.find((folder) => kept(path, folder, host)) : undefined;
+      if (at === undefined) continue;
+      history.session.cwd = at;
     }
     if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
     const cwd = history.session.cwd;

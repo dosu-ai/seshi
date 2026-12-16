@@ -1993,6 +1993,12 @@ describe("seshi upload (F8.1)", () => {
       join(file, "..", `${climbed}.jsonl`),
       HEAD.replaceAll('"cwd":"/repo/app"', '"cwd":"/repo/app/../../other"'),
     );
+    // This one's transcript starts in /elsewhere/tool, then works in /repo/app.
+    const moved = "6b2e3d4c-5b6a-4789-9abc-def012345678";
+    writeFileSync(
+      join(file, "..", `${moved}.jsonl`),
+      HEAD.replace('"cwd":"/repo/app"', '"cwd":"/elsewhere/tool"'),
+    );
     const run = await machine.seshi(["upload", "--since", "3650d", "--in", "/repo", "--json"]);
     expect(run.code, run.err).toBe(0);
     expect(JSON.parse(run.out).sessions.map((s: { key: string }) => s.key)).toEqual([
@@ -2001,6 +2007,7 @@ describe("seshi upload (F8.1)", () => {
     expect(await stored()).toMatchObject({ status: "stored" });
     expect(await stored(elsewhere)).toBeNull();
     expect(await stored(climbed)).toBeNull();
+    expect(await stored(moved)).toBeNull();
     // Whole folder names only.
     const partial = await machine.seshi(["upload", "--since", "3650d", "--in", "/rep", "--json"]);
     expect(JSON.parse(partial.out).sessions).toEqual([]);
@@ -2018,23 +2025,27 @@ describe("seshi upload (F8.1)", () => {
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, `${id}.jsonl`), line);
     }
-    const run = await machine.seshi([
-      "upload",
-      "--since",
-      "3650d",
-      "--in",
-      project,
-      "--dry-run",
-      "--json",
-    ]);
-    expect(run.code, run.err).toBe(0);
-    const doc = JSON.parse(run.out);
-    // Kept at `project` itself: judged as having run there, so the org's rules can be checked.
+    const dryRun = async () => {
+      const run = await machine.seshi([
+        "upload",
+        "--since",
+        "3650d",
+        "--in",
+        project,
+        "--dry-run",
+        "--json",
+      ]);
+      expect(run.code, run.err).toBe(0);
+      return JSON.parse(run.out);
+    };
+    // Only the one kept for `project` itself goes, judged as having run there; the others are not
+    // listed (one below it could not be judged: where it ran is not known).
+    const doc = await dryRun();
     expect(doc.preview.agents).toEqual({ cursor: 1 });
-    // Below it, the folder is not known, so with the org's rules here it is skipped.
-    expect(doc.sessions.map((s: { key: string; result: string }) => [s.key, s.result])).toEqual([
-      ["cursor:c-below", "skipped"],
-    ]);
+    expect(doc.sessions).toEqual([]);
+    // Once `code-app` is there too, its name is no longer `project`'s alone: none goes.
+    mkdirSync(join(machine.dir, "code-app"));
+    expect((await dryRun()).preview.sessions).toBe(0);
   });
 
   it("uploads a Grok Build session kept at --in's folder as having run there", async () => {

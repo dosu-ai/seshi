@@ -44,9 +44,11 @@ export function releaseVersion(version: string, actionRef: string | undefined): 
   return /^v(\d+\.\d+\.\d+)$/.exec(actionRef ?? "")?.[1];
 }
 
-/** `--since` covering the job so far, with five minutes to spare. */
+/** `--since` reaching back to when the action started, and no further: a session that started
+ * before it (a previous job's, on a runner that keeps its home) is not this job's. Two seconds
+ * spare cover a start time written to the second. */
 export function sinceFor(startedMs: number, nowMs: number): string {
-  return `${Math.ceil(Math.max(0, nowMs - startedMs) / 60_000) + 5}m`;
+  return `${Math.ceil(Math.max(0, nowMs - startedMs) / 1000) + 2}s`;
 }
 
 export function agentNames(text: string): string[] {
@@ -65,21 +67,43 @@ export function uploadArgs(since: string, folder?: string, agent?: string): stri
   ];
 }
 
-/** The `server` input, refused unless it is an https URL, or http to this machine (the token
- * would cross the network in the clear), with no spaces or control characters (seshi would accept
- * some, but a line break cannot be saved for the step that signs out). */
-export function checkedServer(text: string): string {
+/** Whether `text` is an https URL, or http to this machine (or, with `file`, a `file:` URL), with
+ * no spaces or control characters. */
+function secureUrl(text: string, file = false): boolean {
   let url: URL | undefined;
   try {
     url = new URL(text);
   } catch {}
+  if (url === undefined || /[\p{Cc}\s]/u.test(text)) return false;
   const local =
-    url?.protocol === "http:" &&
-    (url.hostname === "localhost" ||
-      url.hostname === "[::1]" ||
-      /^127(\.\d{1,3}){3}$/.test(url.hostname));
-  if (/[\p{Cc}\s]/u.test(text) || (url?.protocol !== "https:" && !local)) {
+    url.hostname === "localhost" ||
+    url.hostname === "[::1]" ||
+    /^127(\.\d{1,3}){3}$/.test(url.hostname);
+  return (
+    url.protocol === "https:" ||
+    (url.protocol === "http:" && local) ||
+    (file && url.protocol === "file:")
+  );
+}
+
+/** The `server` input, refused unless it is an https URL, or http to this machine: the token
+ * would cross the network in the clear. Nor spaces or control characters (seshi would accept
+ * some, but a line break cannot be saved for the step that signs out). */
+export function checkedServer(text: string): string {
+  if (!secureUrl(text)) {
     throw new Error(`server takes an https URL (http only to this machine), not '${text}'`);
+  }
+  return text;
+}
+
+/** The `base-url` input, refused unless it is https, http to this machine, or `file:`: a mirror
+ * reached in the clear could hand over another binary with a checksum to match, and the action
+ * gives that binary the token. */
+export function checkedMirror(text: string): string {
+  if (!secureUrl(text, true)) {
+    throw new Error(
+      `base-url takes an https or file URL (http only to this machine), not '${text}'`,
+    );
   }
   return text;
 }
@@ -128,24 +152,33 @@ function jobConfig(env: Env): string {
   if (existsSync(join(own, "seshi", "config.toml"))) {
     copyFileSync(join(own, "seshi", "config.toml"), join(dir, "seshi", "config.toml"));
   }
-  try {
-    if (existsSync(join(own, "git"))) symlinkSync(join(own, "git"), join(dir, "git"));
-  } catch (error) {
-    // seshi then reads git's config from ~/.gitconfig only: the upload goes on.
-    warn(`git's config is not linked for seshi: ${(error as Error).message}`);
+  if (existsSync(join(own, "git"))) {
+    try {
+      symlinkSync(join(own, "git"), join(dir, "git"));
+    } catch (error) {
+      // Without it seshi misses its rewrites of remote URLs, which repository exclusions match:
+      // upload nothing rather than miss one.
+      throw new Error(`git's config could not be linked for seshi: ${(error as Error).message}`);
+    }
   }
   return dir;
 }
 
 /** What seshi runs with: the job's environment without the action's inputs (the token is one) or
  * a SESHI_TOKEN (seshi would use it over the sign-in, for a server on this machine), with the
- * config folder and server of this use, the keychain off (a runner's may prompt or hang) and the
- * run's label. */
-function seshiEnv(env: Env, config: string, server: string, link: string | undefined): Env {
+ * config and state folders and server of this use, the keychain off (a runner's may prompt or
+ * hang) and the run's label. */
+function seshiEnv(
+  env: Env,
+  folders: { config: string; state: string },
+  server: string,
+  link: string | undefined,
+): Env {
   const out: Env = {};
   for (const [key, value] of Object.entries(env)) if (!key.startsWith("INPUT_")) out[key] = value;
   delete out.SESHI_TOKEN;
-  out.XDG_CONFIG_HOME = config;
+  out.XDG_CONFIG_HOME = folders.config;
+  out.XDG_STATE_HOME = folders.state;
   // The action's server, whatever SESHI_SERVER the job set.
   out.SESHI_SERVER = server;
   out.SESHI_KEYCHAIN = "false";
@@ -195,9 +228,13 @@ export function run(
 export function main(env: Env = process.env, now: number = Date.now()): void {
   try {
     setIn(env.GITHUB_STATE, "started", String(now));
-    // Hooks in later steps start no uploader of their own, whatever happens below: one would read
-    // the runner's config and sign-in, not this use's, and send the job's sessions as the runner's.
+    // Whatever happens below, seshi's hooks in later steps start no uploader of their own (it
+    // would send the job's sessions under the runner's sign-in), and queue what they capture in a
+    // state folder of this use's, which no uploader already running for the runner's account
+    // reads, and which records only this use's uploads.
     setIn(env.GITHUB_ENV, "SESHI_NO_UPLOADER", "1");
+    const state = ownFolder(env, "seshi-state");
+    setIn(env.GITHUB_ENV, "XDG_STATE_HOME", state);
     const server = input(env, "server");
     const token = input(env, "token");
     if (token) console.log(`::add-mask::${escapeMessage(token)}`);
@@ -217,14 +254,15 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     if (bad !== undefined) throw new Error(`agents takes seshi's agent names, not '${bad}'`);
     const folder = input(env, "folder") || env.GITHUB_WORKSPACE || "";
     if (/[\r\n]/.test(folder)) throw new Error("folder holds a line break");
+    const baseUrl = input(env, "base-url");
+    if (baseUrl) checkedMirror(baseUrl);
     const version = releaseVersion(input(env, "version"), env.GITHUB_ACTION_REF);
     let seshi = version ? undefined : onPath(env, "seshi");
     const link = runLink(env);
     const config = jobConfig(env);
-    const child = seshiEnv(env, config, server, link);
+    const child = seshiEnv(env, { config, state }, server, link);
     if (!seshi) {
       const dir = ownFolder(env, "seshi-bin");
-      const baseUrl = input(env, "base-url");
       const args = [join(ROOT, "scripts/install/install.sh"), "--dir", dir, "--no-modify-path"];
       if (version) args.push("--version", version);
       if (baseUrl) args.push("--base-url", baseUrl);
@@ -244,6 +282,7 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     if (link) setIn(env.GITHUB_ENV, "SESHI_LABELS__RUN", link);
     setIn(env.GITHUB_STATE, "seshi", seshi);
     setIn(env.GITHUB_STATE, "config", config);
+    setIn(env.GITHUB_STATE, "state_home", state);
     setIn(env.GITHUB_STATE, "server", server);
     setIn(env.GITHUB_STATE, "agents", agents.join(","));
     setIn(env.GITHUB_STATE, "folder", folder);
@@ -255,8 +294,9 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
 export function post(env: Env = process.env, clock: () => number = Date.now): void {
   try {
     const { STATE_seshi: seshi, STATE_config: config, STATE_server: server } = env;
-    if (!seshi || !config || !server) return;
-    const child = seshiEnv(env, config, server, runLink(env));
+    const state = env.STATE_state_home;
+    if (!seshi || !config || !state || !server) return;
+    const child = seshiEnv(env, { config, state }, server, runLink(env));
     const started = Number(env.STATE_started) || clock();
     const agents = agentNames(env.STATE_agents ?? "");
     for (const agent of agents.length ? agents : [undefined]) {

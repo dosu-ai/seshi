@@ -20,6 +20,7 @@ import {
   cursorInstaller,
   cursorProjectName,
   cursorTranscriptFor,
+  foldersNamed,
   identifyCursorTranscript,
   locateCursorTranscript,
 } from "./capture";
@@ -151,16 +152,29 @@ describe("which folder a transcript is for", () => {
     );
   });
 
-  it("is for the folder its project is named after, or a folder below it", () => {
+  it("finds every folder on disk that has a name", () => {
+    mkdirSync(join(home, "w", "my-app"), { recursive: true });
+    expect(foldersNamed("w-my-app", home)).toEqual([join(home, "w", "my-app")]);
+    mkdirSync(join(home, "w", "my_app"));
+    expect(foldersNamed("w-my-app", home)).toHaveLength(2);
+    expect(foldersNamed("w-other", home)).toEqual([]);
+  });
+
+  it("is surely for a folder only when that folder alone has its project's name", () => {
+    const app = join(home, "code", "app");
+    mkdirSync(app, { recursive: true });
     const file = (project: string) =>
       join(home, ".cursor", "projects", project, "agent-transcripts", "c1.jsonl");
-    const app = "/Users/dev/code/app";
-    expect(cursorTranscriptFor(file("Users-dev-code-app"), app, host)).toBe("at");
-    expect(cursorTranscriptFor(file("Users-dev-code-app-web"), app, host)).toBe("below");
-    expect(cursorTranscriptFor(file("Users-dev-code-application"), app, host)).toBeUndefined();
-    expect(cursorTranscriptFor(file("Users-dev-code"), app, host)).toBeUndefined();
-    expect(cursorTranscriptFor(join(home, "elsewhere", "c1.jsonl"), app, host)).toBeUndefined();
-    expect(cursorTranscriptFor(file("Users-dev-code-app"), "/", host)).toBeUndefined();
+    const name = cursorProjectName(app);
+    expect(cursorTranscriptFor(file(name), app, host)).toBe(true);
+    // A folder below it, or a sibling whose name goes on, is not it.
+    expect(cursorTranscriptFor(file(`${name}-web`), app, host)).toBe(false);
+    expect(cursorTranscriptFor(file(`${name}lication`), app, host)).toBe(false);
+    expect(cursorTranscriptFor(join(home, "elsewhere", "c1.jsonl"), app, host)).toBe(false);
+    // `code-app` would be named so too: which it was for cannot be told.
+    mkdirSync(join(home, "code-app"));
+    expect(cursorTranscriptFor(file(name), app, host)).toBe(false);
+    expect(cursorTranscriptFor(file(name), app, { ...host, platform: "win32" })).toBe(false);
   });
 });
 
