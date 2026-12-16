@@ -44,16 +44,15 @@ export function releaseVersion(version: string, actionRef: string | undefined): 
   return /^v(\d+\.\d+\.\d+)$/.exec(actionRef ?? "")?.[1];
 }
 
-/** `--since` as the time the action started, and no earlier: a session that started before it (a
- * previous job's, on a runner that keeps its home) is not this job's. */
+/** `--since` as the action's own start: a session from before it (a previous job's, on a runner
+ * that keeps its home) isn't this job's. */
 export function sinceFor(startedMs: number): string {
   return new Date(startedMs).toISOString();
 }
 
-/** Whether seshi already captures sessions on the runner's account: its own state is there.
- * Then its uploader can send the job's sessions too, found in the agents' folders, under its own
- * sign-in, and nothing here can stop it. A state folder of an earlier use of the action in this
- * job (under RUNNER_TEMP) is not the account's. */
+/** Whether seshi already captures on the runner's account (its state is there): its uploader can
+ * send the job's sessions too, under its own sign-in, and nothing here can stop it. An earlier
+ * use's state folder, under RUNNER_TEMP, doesn't count. */
 export function accountCaptures(env: Env): boolean {
   const state = env.XDG_STATE_HOME;
   const own = state && !(env.RUNNER_TEMP && state.startsWith(env.RUNNER_TEMP)) ? state : undefined;
@@ -65,14 +64,14 @@ export function agentNames(text: string): string[] {
   return text.split(/[\s,]+/).filter(Boolean);
 }
 
-/** A `seshi upload` for one agent, or every agent; with a folder, only the sessions in it, so a
- * self-hosted runner's other sessions (another runner's, a person's own) stay out. */
+/** A `seshi upload` of the sessions in `folder` only, for one agent or every agent: a self-hosted
+ * runner's other sessions (another runner's, a person's own) stay out. */
 export function uploadArgs(since: string, folder: string, agent?: string): string[] {
   return ["upload", "--since", since, "--in", folder, ...(agent ? ["--agent", agent] : [])];
 }
 
-/** Whether `text` is an https URL, or http to this machine (or, with `file`, a `file:` URL), with
- * no spaces or control characters. */
+/** https, or http to this machine (or, with `file`, `file:`), with no spaces or control
+ * characters. */
 function secureUrl(text: string, file = false): boolean {
   let url: URL | undefined;
   try {
@@ -90,9 +89,8 @@ function secureUrl(text: string, file = false): boolean {
   );
 }
 
-/** The `server` input, refused unless it is an https URL, or http to this machine: the token
- * would cross the network in the clear. Nor spaces or control characters (seshi would accept
- * some, but a line break cannot be saved for the step that signs out). */
+/** The `server` input: anything else would send the token in the clear, and a line break
+ * couldn't be saved for the end step. */
 export function checkedServer(text: string): string {
   if (!secureUrl(text)) {
     throw new Error(`server takes an https URL (http only to this machine), not '${text}'`);
@@ -100,9 +98,8 @@ export function checkedServer(text: string): string {
   return text;
 }
 
-/** The `base-url` input, refused unless it is https, http to this machine, or `file:`: a mirror
- * reached in the clear could hand over another binary with a checksum to match, and the action
- * gives that binary the token. */
+/** The `base-url` input: a mirror reached in the clear could hand over another binary with a
+ * checksum to match, and the action gives that binary the token. */
 export function checkedMirror(text: string): string {
   if (!secureUrl(text, true)) {
     throw new Error(
@@ -131,7 +128,6 @@ function warn(text: string): void {
   console.log(`::warning title=seshi::${escapeMessage(text)}`);
 }
 
-/** Appends `name=value` to one of GitHub's files (GITHUB_ENV, GITHUB_STATE). */
 function setIn(file: string | undefined, name: string, value: string): void {
   setAllIn(file, { [name]: value });
 }
@@ -155,9 +151,8 @@ function ownFolder(env: Env, name: string): string {
 }
 
 /** A CLI config folder of this use's own, so its sign-in neither replaces nor is signed out by
- * another seshi on the runner (another use of the action, a second runner on the host, a person's
- * own). It holds a copy of the runner's CLI config, whose settings (capture rules, labels) still
- * apply, and a link to git's config, which seshi also reads from this folder. */
+ * another seshi on the runner. It holds a copy of the runner's CLI config (its capture rules and
+ * labels still apply) and a link to git's config, which seshi reads from here too. */
 function jobConfig(env: Env): string {
   const dir = ownFolder(env, "seshi-config");
   const own = env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config");
@@ -177,10 +172,9 @@ function jobConfig(env: Env): string {
   return dir;
 }
 
-/** What seshi runs with: the job's environment without the action's inputs (the token is one) or
- * a SESHI_TOKEN (seshi would use it over the sign-in, for a server on this machine), with the
- * config and state folders and server of this use, the keychain off (a runner's may prompt or
- * hang) and the run's label. */
+/** The job's environment for seshi, without the action's inputs (the token is one) or SESHI_TOKEN
+ * (seshi prefers it to the sign-in for a server on this machine), and the keychain off (a
+ * runner's may prompt or hang). */
 function seshiEnv(
   env: Env,
   folders: { config: string; state: string },
@@ -241,10 +235,8 @@ export function run(
 export function main(env: Env = process.env, now: number = Date.now()): void {
   try {
     setIn(env.GITHUB_STATE, "started", String(now));
-    // Whatever happens below, seshi's hooks in later steps start no uploader of their own (it
-    // would send the job's sessions under the runner's sign-in), and queue what they capture in a
-    // state folder of this use's, which no uploader already running for the runner's account
-    // reads, and which records only this use's uploads.
+    // Whatever happens below, hooks in later steps start no uploader (it would send under the
+    // runner's sign-in) and queue into this use's own state folder, which no other uploader reads.
     setIn(env.GITHUB_ENV, "SESHI_NO_UPLOADER", "1");
     const state = ownFolder(env, "seshi-state");
     setIn(env.GITHUB_ENV, "XDG_STATE_HOME", state);
@@ -265,7 +257,7 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
       warn(`no ${server ? "token" : "server"}: this job's sessions are not uploaded`);
       return;
     }
-    // Everything the step that signs out needs is checked before signing in: it can be saved.
+    // Checked before signing in, so the end step can always sign out.
     checkedServer(server);
     const agents = agentNames(input(env, "agents"));
     const bad = agents.find((agent) => !/^[a-z0-9][a-z0-9-]*$/.test(agent));

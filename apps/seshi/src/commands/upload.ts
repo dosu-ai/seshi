@@ -348,11 +348,9 @@ function climbsAfterName(path: string, platform: NodeJS.Platform): boolean {
   return named >= 0 && parts.slice(named).includes("..");
 }
 
-/** Whether every folder the session was in (its folder now, each it moved through, each
- * workspace it mounted) is one of `folders` or below it: a session that worked anywhere else is
- * not taken. A folder with a `..` after a name is not taken either, nor one below a broken link.
- * Each is resolved, so a link in `/repo` to a folder elsewhere is not taken for `/repo`'s, nor a
- * folder gone below one. */
+/** Whether every folder the session was in (its folder, each it moved through, each workspace it
+ * mounted) is in `folders`, by its path and by where its links lead: a link in `/repo` to a folder
+ * elsewhere isn't `/repo`'s. None with a `..` after a name, or below a broken link, is. */
 export function isIn(
   session: { cwd?: string; folders?: string[] },
   folders: readonly string[],
@@ -569,8 +567,7 @@ async function upload(
       keep ? undefined : path,
       scans,
     );
-    // `--in` leaves out unlisted what it does not take, as `--agent` does: in CI it may be
-    // someone else's, so not even one that cannot be read is named.
+    // Under `--in`, one that can't be read isn't even listed: in CI it may be someone else's.
     if (history.unreadable) {
       if (!inFolders) {
         outcomes.push({ path, key, result: "skipped", reason: "could not be read; try again" });

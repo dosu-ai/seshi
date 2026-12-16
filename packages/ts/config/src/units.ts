@@ -29,8 +29,7 @@ export function parseDuration(text: string): number | undefined {
 const TIME_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d))?$/;
 
-/** A date (2026-11-01) or an RFC 3339 time as milliseconds; undefined for anything else, or a
- * day its month doesn't have. */
+/** `TIME_PATTERN` as milliseconds, on a day its month has; undefined for anything else. */
 export function parseTime(text: string): number | undefined {
   const day = TIME_PATTERN.exec(text);
   if (!day) return undefined;
