@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { HttpSeshi } from "@seshi/client";
-import { ampThread, ampUploadFields } from "@seshi/integration-amp";
 import { SessionConflict } from "@seshi/model";
+import { ampUpload } from "./amp-to-atif";
 
 const USAGE = `usage: seshi local exec -- bun scripts/import-amp.ts [--ids <file> | --replace | --rebuild]
 Read one full Amp export from stdin, or export the thread IDs in a file (one per line).
@@ -70,15 +70,12 @@ try {
   for (const expected of ids === undefined ? [undefined] : await approvedIds(ids)) {
     try {
       const transcript = expected ? await exportThread(expected) : await Bun.stdin.text();
-      const { id, thread } = ampThread(JSON.parse(transcript));
-      if (!THREAD_ID.test(id) || (expected && id !== expected)) throw new Error("wrong thread");
+      const upload = ampUpload(JSON.parse(transcript));
+      if (!THREAD_ID.test(upload.session_id) || (expected && upload.session_id !== expected))
+        throw new Error("wrong thread");
       const { status } = await local.ingest({
-        ...ampUploadFields(thread),
-        format: "amp",
-        encoding: "json",
-        session_id: id,
+        ...upload,
         visibility: "owner",
-        transcript,
         replace,
         rebuild,
       });

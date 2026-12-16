@@ -1,8 +1,16 @@
 # Import Amp threads
 
 Use the [full JSON export](https://ampcode.com/docs/threads#export-a-thread) to search your
-own Amp threads in `seshi local`. Only the creator can get that export. The importer reads
-only the IDs you give it. It installs no hooks or plugin and never lists your threads.
+own Amp threads in `seshi local`. Only the creator can get that export. The importer converts
+each selected thread to [ATIF-v1.8](formats.md#atif-documents) in memory. It installs no hooks
+or plugin and never lists your threads.
+
+**Use the imported session for search, not as a backup.** The converter writes full text
+results. During import, seshi's ATIF reader keeps up to 2,500 characters per tool result,
+including a marker between the beginning and end. The stored session can't recover the middle.
+The reader also skips system steps, including compaction summaries. The import counts cache
+reads and writes once in total input, but only reports reads separately. It doesn't preserve
+stop reasons or separate tool result timestamps. Images and redacted thinking become placeholders.
 
 Run these commands yourself in a private terminal, from the root of a trusted seshi checkout
 with Bun 1.4.2 or later and the Amp CLI signed in as the creator. The scripts run from source;
@@ -48,7 +56,7 @@ Expect one `accepted` per distinct ID on both passes. To inspect a result yourse
 replace `T-…` below. This command **prints session content**.
 
 ```sh
-bun run seshi local --dir "$HOME/.seshi-amp/store" sessions read amp T-…
+bun run seshi local --dir "$HOME/.seshi-amp/store" sessions read atif T-…
 ```
 
 ## Schedule one command in Amp
@@ -79,8 +87,8 @@ the thread or sandbox.
 
 The script validates the whole list before exporting, ignores blank lines and repeats, then
 runs `amp threads export` once per distinct ID in file order. It checks the exit code and ID
-before sending the document to the loopback API as `amp`, with owner visibility. seshi stores
-[redacted records](formats.md#amp-threads). Redaction can miss sensitive content.
+before sending the ATIF document to the loopback API with owner visibility. seshi files the
+session under `atif` and records `amp` as its source. Redaction can miss sensitive content.
 
 - `accepted` counts successful submissions, including retries. An [identical resend](server.md#post-v1sessions)
   can return the original `stored` answer without adding a trace. A failed batch can leave
@@ -102,16 +110,16 @@ amp threads export "$id" | bun run seshi local --dir "$HOME/.seshi-amp/store" ex
 
 Removing an ID stops future imports. Deleting or restricting a thread in Amp doesn't delete
 the local copy. To remove its traces, remove its ID from the list first, then run
-`bun run seshi local --dir "$HOME/.seshi-amp/store" sessions rm amp "$id"` and confirm.
+`bun run seshi local --dir "$HOME/.seshi-amp/store" sessions rm atif "$id"` and confirm.
 **This is irreversible.** The sandbox keeps a tombstone with metadata such as repository
 and labels and refuses future imports of that session.
 
 Stop the sandbox with `bun run seshi local --dir "$HOME/.seshi-amp/store" down` or, in the orb,
 `amp orb service stop seshi-amp`. Stopping preserves the data.
 
-## ATIF interchange
+## Convert without importing
 
-For another consumer, convert a full export to [ATIF-v1.8](formats.md#atif-documents).
+To keep the ATIF document before seshi reads it, run the converter on its own.
 The converter writes **unredacted** JSON, including reasoning and tool results. Keep the
 output private and outside the repository. Don't use this pipeline in a scheduled prompt.
 
@@ -131,7 +139,3 @@ The envelope includes the first repository, branch, commit and `amp.creator` lab
 available. For API pages, `ampUpload(thread, pages)` in `scripts/amp-to-atif.ts` takes a thread
 list entry to supply that metadata. `parentThreadID` becomes `parent_session_id`; confirm
 the relationship and access to both threads before supplying it.
-
-Prefer the native import for seshi. Its ATIF reader truncates long tool results, skips system
-steps (including compaction summaries), and doesn't recover separate cache writes or result
-times. Importing both formats creates two sessions.

@@ -1,6 +1,5 @@
 import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
 import { expect, it } from "vitest";
-import { transcript } from "../tests/tooling/testdata";
 import { ampUpload } from "./amp-to-atif";
 
 const registry = new FormatRegistry(BUILTIN_FORMATS);
@@ -145,8 +144,65 @@ it("joins API pages across a tool call without inventing usage or treating the a
   expect(steps[2]).toMatchObject({ source: "system", message: "Recap" });
 });
 
+it("writes the entire tool result to ATIF before Seshi applies its reader limits", () => {
+  const result = `start${"x".repeat(9992)}end`;
+  const { transcript } = ampUpload({
+    id: "T-1",
+    messages: [
+      prompt,
+      { ...calls, usage },
+      {
+        messageId: 3,
+        role: "user",
+        content: [{ ...success, run: { status: "done", result } }, failure],
+      },
+    ],
+  });
+  expect(JSON.parse(transcript).steps[1].observation.results[0].content).toBe(result);
+});
+
+it.each(["rejected-by-user", "cancelled"])(
+  "keeps %s outcomes and replaces opaque blocks",
+  (status) => {
+    const image = { type: "image", data: "opaque" };
+    const { transcript } = ampUpload({
+      id: "T-1",
+      messages: [
+        { ...prompt, content: [image] },
+        {
+          ...calls,
+          usage,
+          content: [{ type: "redacted_thinking", data: "opaque" }, ...calls.content.slice(2)],
+        },
+        {
+          messageId: 3,
+          role: "user",
+          content: [
+            { ...failure, run: { status } },
+            { ...success, run: { status: "done", result: { parts: [image] } } },
+          ],
+        },
+      ],
+    });
+    expect(transcript).not.toContain("opaque");
+    expect(JSON.parse(transcript).steps).toMatchObject([
+      { message: "[image]" },
+      {
+        reasoning_content: "[redacted thinking]",
+        observation: {
+          results: [
+            { content: JSON.stringify({ status }), extra: { is_error: true } },
+            { content: '{"parts":["[image]"]}', extra: { is_error: false } },
+          ],
+        },
+      },
+    ]);
+  },
+);
+
 it("refuses timestamp collisions that would lose usage on an ATIF round trip", () => {
-  const thread = JSON.parse(transcript("amp-mixed.amp.json"));
+  const reply = { ...calls, usage, content: [{ type: "text", text: "OK" }] };
+  const thread = { id: "T-1", messages: [prompt, reply, { ...reply, messageId: 3 }] };
   expect(() => ampUpload(thread)).toThrow(/repeated assistant timestamp/);
 });
 

@@ -9,7 +9,6 @@ import { ROOT } from "./testdata";
 
 /** Where each source's transcripts live. */
 const HOME: Record<string, string> = {
-  amp: "integrations/amp",
   "claude-code": "integrations/claude-code",
   codex: "integrations/codex",
   "datadog-trajectory": "integrations/datadog-trajectory",
@@ -28,85 +27,6 @@ function write(name: string, body: string) {
   writeFileSync(join(out, name), body);
   console.log(`wrote ${name}`);
 }
-
-// --- Amp ---------------------------------------------------------------------
-
-/** Two calls share a timestamp. Results arrive in reverse order, before a compaction. */
-write(
-  "amp-mixed.amp.json",
-  JSON.stringify(
-    {
-      id: "T-00000000-0000-4000-8000-000000000001",
-      env: { initial: { platform: { clientVersion: "1.2.3" } } },
-      messages: [
-        {
-          messageId: 1,
-          role: "user",
-          createdAt: "2026-03-02T15:10:00Z",
-          content: [{ type: "text", text: "Which files exist?" }],
-        },
-        {
-          messageId: 2,
-          protocolMessageID: "first",
-          role: "assistant",
-          createdAt: "2026-03-02T15:10:01Z",
-          state: { type: "complete", stopReason: "tool_use" },
-          usage: {
-            model: "model-a",
-            inputTokens: 7,
-            cacheReadInputTokens: 29,
-            cacheCreationInputTokens: 13,
-            totalInputTokens: 49,
-            outputTokens: 11,
-          },
-          content: [
-            { type: "thinking", thinking: "Check in parallel." },
-            { type: "text", text: "Checking both paths." },
-            { type: "tool_use", id: "a", name: "Read", input: { path: "one" } },
-            { type: "tool_use", id: "b", name: "Read", input: { path: "two" } },
-          ],
-        },
-        {
-          messageId: 3,
-          role: "user",
-          createdAt: "2026-03-02T15:10:03Z",
-          content: [
-            { type: "tool_result", toolUseID: "b", run: { status: "error", error: "No file" } },
-            {
-              type: "tool_result",
-              toolUseID: "a",
-              run: { status: "done", result: [{ type: "image", data: "YWJj" }] },
-            },
-          ],
-        },
-        {
-          messageId: 4,
-          role: "info",
-          content: [
-            { type: "summary", summary: { type: "message", summary: "Checked both files." } },
-          ],
-        },
-        {
-          messageId: 5,
-          protocolMessageID: "second",
-          role: "assistant",
-          createdAt: "2026-03-02T15:10:01Z",
-          state: { type: "complete", stopReason: "end_turn" },
-          usage: {
-            model: "model-b",
-            inputTokens: 20,
-            cacheReadInputTokens: 0,
-            cacheCreationInputTokens: 0,
-            outputTokens: 4,
-          },
-          content: [{ type: "text", text: "Only one exists." }],
-        },
-      ],
-    },
-    null,
-    2,
-  ),
-);
 
 // --- Claude Code --------------------------------------------------------------
 

@@ -24,9 +24,8 @@ adapter where there is none.
 | `opencode` | An OpenCode session export, `format: "json"` | No: whole documents |
 | `pi` | pi's session log (also its forks, OMP and OpenClaw) | Yes |
 | `gemini-cli` | Gemini CLI's session log (JSONL, since v0.39), or the JSON document it wrote before | No: whole logs |
-| `amp` | An [Amp thread](#amp-threads) from `amp threads export`, with `encoding: "json"` | No: whole documents |
 | `datadog-trajectory` | A [Datadog Trajectory](#datadog-trajectorys-format) session file | Yes |
-| `atif` | An [ATIF](#atif-documents) document, `encoding: "json"` | No: whole documents |
+| `atif` | An [ATIF](#atif-documents) document, `format: "json"` | No: whole documents |
 | `devin` | A Devin CLI session, rebuilt from Devin's database as an ATIF document with its subagents embedded, `format: "json"`; read as `atif` is, never detected | No: whole documents |
 | `trajectory` | [Records already in trajectory-v1](#trajectory-v1-records) | Yes |
 
@@ -75,7 +74,7 @@ is no conversation in them.
 [ATIF](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md) is
 Harbor's Agent Trajectory Interchange Format: one JSON document per session, exported from
 whichever harness ran it ([Decant](https://github.com/dosu-ai/decant) writes it). Post one with
-`format: "atif"` and `encoding: "json"`. `@letta-ai/trajectory`'s `atif` adapter normalizes it, and
+`agent: "atif"` and `format: "json"`. `@letta-ai/trajectory`'s `atif` adapter normalizes it, and
 the server applies these rules:
 
 - **Whole documents only.** An ATIF document is one JSON value, so a chunk (`offset` > 0) gets
@@ -118,25 +117,6 @@ the server applies these rules:
 The adapter also drops system steps (as it does for every source) and `extra` fields. The
 document's `cwd` and `git_branch` do not reach the trace, so send `project` and `branch` with
 the upload.
-
-## Amp threads
-
-The native `amp` format takes a whole creator export, with the thread ID as `session_id`.
-See [Import Amp threads](amp.md) for the local importer, a scheduled export and ATIF interchange.
-`seshi upload` and `local push` do not detect this format.
-
-Prose, reasoning and tool calls keep their order as separate records. They share the original
-message ID and name the same model call even when timestamps collide. Tool results link by call
-ID, retain their own timestamps and have no ATIF length limit. Cancelled and rejected calls
-keep their status and count as unsuccessful. Images and opaque reasoning become `[image]` and
-`[redacted thinking]`. Compaction summaries are synthetic user records. Missing times stay unknown.
-Unknown blocks, duplicate message or tool IDs, unfinished assistant messages and unpaired tool
-calls fail normalization.
-
-Input tokens include cache reads and writes once. The trace also records both counts separately.
-Missing usage stays unknown. A `Task` result contains the answer, not the subagent's transcript.
-`amp threads usage --details` can count other work, including subagents and title generation,
-so even a fully priced trace need not match the Amp bill.
 
 ## Trajectory-v1 records
 

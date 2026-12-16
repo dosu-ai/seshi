@@ -12,64 +12,6 @@ const read = transcript;
 
 const GITHUB_TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz012345";
 
-describe("Amp thread exports", () => {
-  const sample = () => JSON.parse(read("amp-mixed.amp.json"));
-  const normalizeAmp = (thread: unknown) =>
-    normalizeTranscript({ source: "amp", transcript: JSON.stringify(thread) });
-
-  it("keeps full tool output through redaction and distinguishes cancellation from success", () => {
-    const thread = sample();
-    const [cancelled, success] = thread.messages[2].content;
-    cancelled.run = { status: "cancelled" };
-    const output = "line\n".repeat(1000);
-    success.run.result = `${output}${GITHUB_TOKEN}\n${output}`;
-    const results = normalizeAmp(thread).records.filter((r) => r.role === "tool");
-    expect(results).toMatchObject([
-      { tool_call_id: "b", ok: false, content: '{"status":"cancelled"}' },
-      { tool_call_id: "a", ok: true, content: `${output}[redacted:github-token]\n${output}` },
-    ]);
-  });
-
-  it("keeps rejected calls and placeholders without storing opaque payloads", () => {
-    const thread = sample();
-    thread.messages[1].content[0] = { type: "redacted_thinking", data: "opaque" };
-    const [rejected, success] = thread.messages[2].content;
-    rejected.run = { status: "rejected-by-user" };
-    success.run.result = [{ type: "image", source: { type: "base64", data: "YWJj" } }];
-    const { records } = normalizeAmp(thread);
-    expect(records.find((r) => r.role === "reasoning")).toMatchObject({
-      content: "[redacted thinking]",
-      llm_call: "first",
-    });
-    expect(records.filter((r) => r.role === "tool")).toMatchObject([
-      { tool_call_id: "b", ok: false, content: '{"status":"rejected-by-user"}' },
-      { tool_call_id: "a", ok: true, content: '["[image]"]' },
-    ]);
-  });
-
-  it("links an unmetered assistant turn without borrowing usage from the same timestamp", () => {
-    const thread = sample();
-    delete thread.messages.at(-1).usage;
-    const trace = normalizeAmp(thread);
-    expect(trace.records.at(-1)).toMatchObject({ role: "assistant", llm_call: "second" });
-    expect(trace.empty ? undefined : trace.llm_calls?.at(-1)).toEqual({
-      id: "second",
-      started_at: "2026-03-02T15:10:01Z",
-      stop_reason: "end_turn",
-    });
-  });
-
-  it("rejects duplicate IDs and unfinished snapshots", () => {
-    const thread = sample();
-    const last = thread.messages.at(-1);
-    last.protocolMessageID = "first";
-    expect(() => normalizeAmp(thread)).toThrow(/duplicate message id/);
-    last.protocolMessageID = "other";
-    last.state.type = "streaming";
-    expect(() => normalizeAmp(thread)).toThrow(/unfinished assistant/);
-  });
-});
-
 describe("normalizeTranscript for Claude Code", () => {
   it("redacts every text that ships and keeps tool linkage intact", async () => {
     const { records } = normalizeTranscript({

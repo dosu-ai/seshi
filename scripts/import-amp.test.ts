@@ -3,11 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Upload } from "@seshi/model";
 import { expect, it, onTestFinished } from "vitest";
-import { transcript } from "../tests/tooling/testdata";
 
-const sample = transcript("amp-mixed.amp.json");
-const first: string = JSON.parse(sample).id;
+const first = "T-00000000-0000-4000-8000-000000000001";
 const second = `${first.slice(0, -1)}2`;
+const sample = JSON.stringify({
+  id: first,
+  parentThreadID: "unapproved",
+  messages: [{ messageId: 1, role: "user", content: [{ type: "text", text: "Check this" }] }],
+});
 
 /** Stand in for the two ends of `local exec`: an Amp CLI on PATH and a loopback server. */
 function sandbox() {
@@ -80,11 +83,17 @@ it.skipIf(process.platform === "win32")(
       `threads export ${first}\nthreads export ${second}\n`,
     );
     expect(uploads[0]).toEqual({
-      format: "amp",
+      format: "atif",
       encoding: "json",
       visibility: "owner",
       session_id: first,
-      transcript: sample,
+      transcript: expect.any(String),
+    });
+    expect(JSON.parse(uploads[0].transcript)).toEqual({
+      schema_version: "ATIF-v1.8",
+      session_id: first,
+      agent: { name: "amp", version: "unknown" },
+      steps: [{ step_id: 1, source: "user", message: "Check this" }],
     });
     expect(uploads[1]?.session_id).toBe(second);
     answers.push(Response.json({ status: "duplicate" }), Response.json({ status: "unchanged" }));

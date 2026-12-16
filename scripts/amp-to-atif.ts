@@ -1,93 +1,221 @@
 /** Convert one complete Amp thread. See docs/amp.md for the two input shapes. */
 import { parseArgs } from "node:util";
-import { ampThread, ampUploadFields } from "@seshi/integration-amp";
+import { isJsonObject, normalizeRemote, repoLabel } from "@seshi/kit";
 import type { AtifStep, Upload } from "@seshi/model";
 
 function check(condition: unknown, problem: string): asserts condition {
   if (!condition) throw new Error(problem);
 }
 
-function stepsOf(messages: ReturnType<typeof ampThread>["messages"], api: boolean): AtifStep[] {
+function name(value: unknown, field: string): string {
+  check(typeof value === "string" && value.trim() !== "", `expected nonempty ${field}`);
+  return value;
+}
+
+function tokens(value: unknown, field: string): number {
+  check(typeof value === "number" && Number.isSafeInteger(value) && value >= 0, `invalid ${field}`);
+  return value;
+}
+
+function usageOf(usage: unknown, at: string) {
+  check(isJsonObject(usage), `${at}: invalid usage`);
+  const reads = tokens(usage.cacheReadInputTokens, `${at} cacheReadInputTokens`);
+  const writes = tokens(usage.cacheCreationInputTokens, `${at} cacheCreationInputTokens`);
+  const input = tokens(usage.inputTokens, `${at} inputTokens`) + reads + writes;
+  check(
+    Number.isSafeInteger(input) &&
+      (usage.totalInputTokens === undefined || input === usage.totalInputTokens),
+    `${at}: input and cache counts disagree with totalInputTokens`,
+  );
+  return {
+    model_name: name(usage.model, `${at} usage.model`),
+    metrics: {
+      prompt_tokens: input,
+      completion_tokens: tokens(usage.outputTokens, `${at} outputTokens`),
+      cached_tokens: reads,
+    },
+  };
+}
+
+function toolResult(run: unknown, where: string) {
+  check(isJsonObject(run), `${where}: invalid tool run`);
+  const { status, error, result: output } = run;
+  let result: unknown;
+  if (status === "done") result = output;
+  else if (status === "error") result = "error" in run ? error : output;
+  else if (status === "cancelled" || status === "rejected-by-user")
+    result = { status, error, result: output };
+  else throw new Error(`${where}: unknown or unfinished tool status`);
+  check(result !== undefined, `${where}: missing tool result`);
+  const content =
+    typeof result === "string"
+      ? result
+      : JSON.stringify(result, (_, part) =>
+          isJsonObject(part) && part.type === "image" ? "[image]" : part,
+        );
+  return { content, extra: { is_error: status !== "done" } };
+}
+
+function stepsOf(messages: unknown[], api: boolean): AtifStep[] {
   const steps: AtifStep[] = [];
-  const owners = new Map<string, AtifStep>();
+  const pending = new Map<string, AtifStep>();
+  const calls = new Set<string>();
+  const ids = new Set<string>();
   const timestamps = new Set<number>();
-  for (const { at, role, timestamp, metrics, blocks } of messages) {
+  for (const [index, msg] of messages.entries()) {
+    const at = `message ${index + 1}`;
+    check(isJsonObject(msg) && Array.isArray(msg.content) && msg.content.length, `invalid ${at}`);
+    const key = api ? msg.messageID : (msg.protocolMessageID ?? msg.messageId);
+    const id =
+      typeof key === "number" && Number.isSafeInteger(key) ? String(key) : name(key, `${at} id`);
+    check(!ids.has(id), `${at}: duplicate message id`);
+    ids.add(id);
+    const { role, createdAt, usage, state } = msg;
+    check(role === "assistant" || role === "user" || role === "info", `${at}: unknown role`);
     const step: AtifStep = {
       step_id: steps.length + 1,
       source: role === "assistant" ? "agent" : role === "info" ? "system" : "user",
       message: "",
     };
-    if (timestamp) step.timestamp = timestamp;
-    if (role === "assistant" && !api) check(metrics, `${at}: missing assistant usage`);
-    if (metrics) {
+    if (createdAt !== undefined) {
+      check(
+        typeof createdAt === "string" && Number.isFinite(Date.parse(createdAt)),
+        `${at}: invalid createdAt`,
+      );
+      step.timestamp = createdAt;
+    }
+    if (role === "assistant" && state !== undefined) {
+      check(
+        isJsonObject(state) && state.type === "complete",
+        `${at}: unfinished assistant message`,
+      );
+    }
+    if (role === "assistant" && (!api || usage !== undefined)) {
+      check(usage !== undefined, `${at}: missing assistant usage`);
       // Seshi's ATIF reader links LLM calls by timestamp. A collision drops both calls.
-      check(timestamp, `${at}: missing assistant timestamp`);
-      const time = Date.parse(timestamp);
+      check(step.timestamp, `${at}: missing assistant timestamp`);
+      const time = Date.parse(step.timestamp);
       check(!timestamps.has(time), `${at}: repeated assistant timestamp`);
       timestamps.add(time);
-      step.model_name = metrics.model;
-      step.metrics = {
-        prompt_tokens: metrics.usage.input_tokens,
-        completion_tokens: metrics.usage.output_tokens,
-        cached_tokens: metrics.usage.cache_read_input_tokens,
-      };
+      Object.assign(step, usageOf(usage, at));
     }
     const text: string[] = [];
     const reasoning: string[] = [];
-    for (const block of blocks) {
-      if (block.role === "tool") {
-        const owner = owners.get(block.tool_call_id);
-        check(owner, `${at}: missing tool call`);
-        owner.observation ??= { results: [] };
-        owner.observation.results.push({
-          source_call_id: block.tool_call_id,
-          content: block.content,
-          extra: { is_error: !block.ok },
+    for (const [i, block] of msg.content.entries()) {
+      const where = `${at}, block ${i + 1}`;
+      check(isJsonObject(block), `invalid ${where}`);
+      if (role !== "info" && block.type === "text" && typeof block.text === "string") {
+        text.push(block.text);
+      } else if (role === "user" && block.type === "image") {
+        text.push("[image]");
+      } else if (role === "info" && block.type === "summary") {
+        const summary = block.summary;
+        check(
+          isJsonObject(summary) &&
+            summary.type === "message" &&
+            typeof summary.summary === "string",
+          `${where}: invalid compaction summary`,
+        );
+        text.push(summary.summary);
+      } else if (
+        role === "assistant" &&
+        block.type === "thinking" &&
+        typeof block.thinking === "string"
+      ) {
+        reasoning.push(block.thinking);
+      } else if (role === "assistant" && block.type === "redacted_thinking") {
+        reasoning.push("[redacted thinking]");
+      } else if (role === "assistant" && block.type === "tool_use") {
+        const call = name(block.id, `${where} tool id`);
+        check(!calls.has(call), `${where}: duplicate tool id`);
+        check(
+          isJsonObject(block.input) && block.complete !== false,
+          `${where}: invalid or incomplete tool input`,
+        );
+        calls.add(call);
+        pending.set(call, step);
+        step.tool_calls ??= [];
+        step.tool_calls.push({
+          tool_call_id: call,
+          function_name: name(block.name, `${where} tool name`),
+          arguments: block.input,
         });
-      } else if (block.role === "assistant" && block.content === null) {
-        for (const call of block.tool_calls) {
-          step.tool_calls ??= [];
-          step.tool_calls.push({
-            tool_call_id: call.id,
-            function_name: call.name,
-            arguments: JSON.parse(call.args),
-          });
-          owners.set(call.id, step);
-        }
-      } else if (block.role === "reasoning") reasoning.push(block.content);
-      else if (block.content !== null) text.push(block.content);
+      } else if (role === "user" && block.type === "tool_result") {
+        // Amp returns results as user blocks, sometimes out of call order.
+        const call = name(block.toolUseID, `${where} toolUseID`);
+        const owner = pending.get(call);
+        check(owner, `${where}: no pending call for tool result`);
+        pending.delete(call);
+        owner.observation ??= { results: [] };
+        owner.observation.results.push({ source_call_id: call, ...toolResult(block.run, where) });
+      } else {
+        throw new Error(`${where}: unsupported or malformed ${role} block`);
+      }
     }
     if (role === "user" && !text.length) continue;
     step.message = text.join("\n");
     if (reasoning.length) step.reasoning_content = reasoning.join("\n");
     steps.push(step);
   }
+  check(!pending.size, `incomplete thread: ${pending.size} unanswered tool calls`);
   return steps;
 }
 
+function apiMessages(input: unknown): unknown[] {
+  const pages = Array.isArray(input) ? input : [input];
+  return pages.flatMap((page, index) => {
+    check(isJsonObject(page) && Array.isArray(page.messages), `invalid messages page ${index + 1}`);
+    if (index < pages.length - 1) name(page.nextCursor, `nextCursor on page ${index + 1}`);
+    else check(page.nextCursor === undefined, "incomplete thread: fetch the nextCursor page");
+    return page.messages;
+  });
+}
+
 /** Pass a CLI export, or an API thread from the thread list plus its /messages page(s). */
-export function ampUpload(input: unknown, pages?: unknown): Upload {
-  const { id, version, messages, thread } = ampThread(input, pages);
+export function ampUpload(thread: unknown, pages?: unknown): Upload {
+  check(isJsonObject(thread), "expected an Amp thread");
+  const id = name(thread.id, "thread id (use --thread-id for API messages)");
+  const messages = pages === undefined ? thread.messages : apiMessages(pages);
+  check(
+    Array.isArray(messages) && messages.length && thread.nextCursor === undefined,
+    "expected a complete Amp export",
+  );
+  const initial = isJsonObject(thread.env) ? thread.env.initial : undefined;
+  const env = isJsonObject(initial) ? initial : {};
+  const version = isJsonObject(env.platform) ? env.platform.clientVersion : undefined;
   const steps = stepsOf(messages, pages !== undefined);
   const model = steps.find((step) => step.model_name)?.model_name;
   const document = {
     schema_version: "ATIF-v1.8",
     session_id: id,
-    agent: { name: "amp", version: version ?? "unknown", model_name: model },
+    agent: {
+      name: "amp",
+      version: version === undefined ? "unknown" : name(version, "clientVersion"),
+      model_name: model,
+    },
     steps,
   };
   const upload: Upload = {
-    ...ampUploadFields(thread),
     format: "atif",
     encoding: "json",
     session_id: id,
     transcript: JSON.stringify(document),
   };
-  const parent = thread.parentThreadID;
-  if (parent !== undefined) {
-    check(typeof parent === "string" && parent.trim() !== "", "expected nonempty parentThreadID");
-    upload.parent_session_id = parent;
+  const repo = Array.isArray(env.trees)
+    ? env.trees[0]?.repository
+    : Array.isArray(thread.repositories)
+      ? thread.repositories[0]
+      : undefined;
+  if (isJsonObject(repo)) {
+    const label = repoLabel(normalizeRemote(name(repo.url, "repository URL")));
+    if (label) upload.project = upload.repo = label;
+    if (repo.ref) upload.branch = name(repo.ref, "repository ref").replace(/^refs\/heads\//, "");
+    if (repo.sha) upload.commit = name(repo.sha, "repository sha");
   }
+  if (thread.creatorUserID !== undefined)
+    upload.labels = { "amp.creator": name(thread.creatorUserID, "creatorUserID") };
+  if (pages !== undefined && thread.parentThreadID !== undefined)
+    upload.parent_session_id = name(thread.parentThreadID, "parentThreadID");
   return upload;
 }
 

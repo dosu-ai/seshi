@@ -42,7 +42,6 @@
     "@seshi/config": "workspace:*",
     "@seshi/formats": "workspace:*",
     "@seshi/instance": "workspace:*",
-    "@seshi/integration-amp": "workspace:*",
     "@seshi/integration-antigravity": "workspace:*",
     "@seshi/integration-claude-code": "workspace:*",
     "@seshi/integration-claude-platform": "workspace:*",
