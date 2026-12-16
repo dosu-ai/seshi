@@ -27,8 +27,9 @@ The job signs in with a token kept in the CI's secrets. Give it no more than wri
 - **One person's pipeline**: a device token for them, `seshi tokens create device --owner
   alice@acme.com --expires 365d`. It uploads as Alice and reads only her sessions.
 
-In serverless mode the job runs `seshi init --serverless --url <bucket> --owner <name>` instead
-of signing in, with credentials that may write the bucket ([serverless.md](serverless.md)).
+In serverless mode, which the action does not take, the [steps for other CI
+systems](#other-ci-systems) run `seshi init --serverless --url <bucket> --owner <name>` instead of
+signing in, with credentials that may write the bucket ([serverless.md](serverless.md)).
 
 ## GitHub Actions
 
@@ -49,7 +50,8 @@ jobs:
 
 - It installs the seshi release its tag names (`version` picks another; with neither, as when
   the action is pinned to a commit, a seshi already on the runner's `PATH`, else the latest) and
-  signs in. `base-url` points it at a mirror of seshi's releases.
+  signs in, in a config folder of the job's own, so it leaves any other seshi sign-in on the
+  runner alone. `base-url` points it at a mirror of seshi's releases.
 - When the job ends, a failed one too, it uploads the sessions every agent started during the
   job, then signs out. `agents` (`codex, claude-code`) uploads only those agents' sessions.
 - It labels each session with the run that made it, so `--label run=<link>` on `seshi search`
@@ -59,12 +61,15 @@ jobs:
 
 ## Other CI systems
 
-Two steps around the agent, with the token in a variable whose name does not start with
-`SESHI_` (seshi reads those as settings, and takes no secret from them):
+Set two variables for the whole job, in the CI's own job variables rather than in one step's
+shell (GitLab, for one, runs `after_script` in a shell of its own): `SESHI_KEYCHAIN=false` keeps
+the credentials in a file, since a runner's keychain may prompt or hang, and
+`SESHI_LABELS__RUN=<a link to this run>` labels the sessions. Keep the token in a variable whose
+name does not start with `SESHI_` (seshi reads those as settings, and takes no secret from them).
+Then two steps around the agent:
 
 ```sh
 # before the agent
-export SESHI_KEYCHAIN=false SESHI_LABELS__RUN="<a link to this run>"
 printf '%s' "$UPLOAD_TOKEN" | seshi login --server https://seshi.acme.com --token -
 
 # after it, in what runs after a failed job too (GitLab's after_script, for one)
@@ -72,8 +77,7 @@ seshi upload --since 6h
 seshi logout --server https://seshi.acme.com
 ```
 
-Install seshi first ([install.md](install.md)). `SESHI_KEYCHAIN=false` keeps the credentials in
-a file, since a runner's keychain may prompt or hang. `seshi upload --since` finds the agents'
+Install seshi first ([install.md](install.md)). `seshi upload --since` finds the agents'
 sessions as the background uploader's sweep does ([capture.md](capture.md#uploading-by-hand))
 and sends them through the same rules; a session takes its repository from the checkout. Let
 neither step fail the job, and keep `--since` longer than the job. `seshi logout` leaves no token

@@ -4,8 +4,8 @@
  * Node's own modules only. Nothing here fails the job: a problem is a warning. */
 
 import { spawnSync } from "node:child_process";
-import { accessSync, appendFileSync, constants } from "node:fs";
-import { tmpdir } from "node:os";
+import { accessSync, appendFileSync, constants, existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
 type Env = Record<string, string | undefined>;
@@ -25,7 +25,7 @@ export function runLink(env: Env): string | undefined {
 }
 
 /** The release to install: the `version` input, else the release the action's own ref names
- * (`uses: dosu-ai/seshi@v1.2.3`), else none (the latest). */
+ * (`uses: dosu-ai/seshi@v1.2.3`), else none (a seshi on the PATH, or the latest). */
 export function releaseVersion(version: string, actionRef: string | undefined): string | undefined {
   if (version) {
     const bare = version.replace(/^v/, "");
@@ -66,11 +66,23 @@ function setIn(file: string | undefined, name: string, value: string): void {
   appendFileSync(file, `${name}=${value}\n`);
 }
 
+/** A CLI config folder of the job's own, so the sign-in neither replaces nor is signed out by
+ * another seshi on the runner (a second runner on the host, a person's own). seshi also reads
+ * git's config from this folder, so git's own is linked in. */
+function jobConfig(env: Env): string {
+  const dir = join(env.RUNNER_TEMP || tmpdir(), "seshi-config");
+  mkdirSync(dir, { recursive: true });
+  const git = join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "git");
+  if (existsSync(git) && !existsSync(join(dir, "git"))) symlinkSync(git, join(dir, "git"));
+  return dir;
+}
+
 /** What seshi runs with: the job's environment without the action's inputs (the token is one),
- * with the keychain off (a runner's may prompt or hang) and the run's label. */
-function seshiEnv(env: Env, link: string | undefined): Env {
+ * the job's config folder, the keychain off (a runner's may prompt or hang) and the run's label. */
+function seshiEnv(env: Env, config: string, link: string | undefined): Env {
   const out: Env = {};
   for (const [key, value] of Object.entries(env)) if (!key.startsWith("INPUT_")) out[key] = value;
+  out.XDG_CONFIG_HOME = config;
   out.SESHI_KEYCHAIN = "false";
   if (link) out.SESHI_LABELS__RUN = link;
   return out;
@@ -106,7 +118,7 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     setIn(env.GITHUB_STATE, "started", String(now));
     const server = input(env, "server");
     const token = input(env, "token");
-    if (token) console.log(`::add-mask::${token}`);
+    if (token) console.log(`::add-mask::${escapeMessage(token)}`);
     if (process.platform === "win32") {
       warn("seshi's action runs on Linux and macOS runners: this job's sessions are not uploaded");
       return;
@@ -117,9 +129,10 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
       return;
     }
     const version = releaseVersion(input(env, "version"), env.GITHUB_ACTION_REF);
-    let seshi = input(env, "version") ? undefined : onPath(env, "seshi");
+    let seshi = version ? undefined : onPath(env, "seshi");
     const link = runLink(env);
-    const child = seshiEnv(env, link);
+    const config = jobConfig(env);
+    const child = seshiEnv(env, config, link);
     if (!seshi) {
       const dir = join(env.RUNNER_TEMP || tmpdir(), "seshi-bin");
       const baseUrl = input(env, "base-url");
@@ -137,9 +150,10 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
       warn("seshi did not sign in: this job's sessions are not uploaded");
       return;
     }
-    setIn(env.GITHUB_ENV, "SESHI_KEYCHAIN", "false");
+    // Hooks in later steps label what they capture too.
     if (link) setIn(env.GITHUB_ENV, "SESHI_LABELS__RUN", link);
     setIn(env.GITHUB_STATE, "seshi", seshi);
+    setIn(env.GITHUB_STATE, "config", config);
     setIn(env.GITHUB_STATE, "server", server);
     setIn(env.GITHUB_STATE, "agents", agentNames(input(env, "agents")).join(","));
   } catch (error) {
@@ -149,15 +163,15 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
 
 export function post(env: Env = process.env, now: number = Date.now()): void {
   try {
-    const seshi = env.STATE_seshi;
-    if (!seshi) return;
-    const child = seshiEnv(env, runLink(env));
+    const { STATE_seshi: seshi, STATE_config: config } = env;
+    if (!seshi || !config) return;
+    const child = seshiEnv(env, config, runLink(env));
     const since = sinceFor(Number(env.STATE_started) || now, now);
     for (const args of uploadCalls(since, agentNames(env.STATE_agents ?? ""))) {
       const status = run(seshi, args, child);
       if (status !== 0) warn(`seshi ${args.join(" ")} exited ${status}`);
     }
-    // A self-hosted runner keeps its home folder: leave no token in it for the next job.
+    // RUNNER_TEMP is emptied after the job, but leave no token behind should it not be.
     if (env.STATE_server) run(seshi, ["logout", "--server", env.STATE_server], child);
   } catch (error) {
     warn(`seshi's action: ${(error as Error).message}`);

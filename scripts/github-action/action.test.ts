@@ -3,7 +3,16 @@
  * script standing in for seshi that records how it was called. Nothing leaves this machine. */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -81,14 +90,23 @@ function typeStrippingNode(): string | undefined {
   return undefined;
 }
 const node = typeStrippingNode();
+const ci = process.env.CI === "true" && process.platform !== "win32";
+
+it.runIf(ci)(
+  "finds a Node that strips types, as CI sets up, so the runs below are not skipped",
+  () => {
+    expect(node).toBeDefined();
+  },
+);
 
 const HERE = import.meta.dirname;
 const enc = (s: string) => new TextEncoder().encode(s);
 
-/** Records each call's arguments, a login's stdin, and the SESHI_ and INPUT_ variables it saw. */
+/** Records each call's arguments, a login's stdin, and the SESHI_, INPUT_ and config folder
+ * variables it saw. */
 const STAND_IN = `#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
-env | grep -E '^(SESHI_|INPUT_)' | sort >> "$FAKE_LOG.env"
+env | grep -E '^(SESHI_|INPUT_|XDG_CONFIG_HOME=)' | sort >> "$FAKE_LOG.env"
 case "$1" in
   --version) echo "seshi 1.2.3" ;;
   login) cat > "$FAKE_LOG.stdin" ;;
@@ -169,7 +187,10 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       const bin = join(dir, "tmp/seshi-bin");
       expect(read(log)).toBe("--version\nlogin --server https://seshi.acme.com --token -\n");
       expect(read(`${log}.stdin`)).toBe("seshi_abc_s3cret");
-      // seshi saw the keychain off and the run's label, and none of the action's inputs.
+      // seshi saw the job's config folder, the keychain off and the run's label, and none of the
+      // action's inputs.
+      const config = join(dir, "tmp/seshi-config");
+      expect(read(`${log}.env`)).toContain(`XDG_CONFIG_HOME=${config}`);
       expect(read(`${log}.env`)).toContain("SESHI_KEYCHAIN=false");
       expect(read(`${log}.env`)).toContain(
         "SESHI_LABELS__RUN=https://github.com/acme/app/actions/runs/42",
@@ -177,11 +198,12 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(read(`${log}.env`)).not.toContain("INPUT_");
       expect(read(base.GITHUB_PATH as string)).toBe(`${bin}\n`);
       expect(read(base.GITHUB_ENV as string)).toBe(
-        "SESHI_KEYCHAIN=false\nSESHI_LABELS__RUN=https://github.com/acme/app/actions/runs/42\n",
+        "SESHI_LABELS__RUN=https://github.com/acme/app/actions/runs/42\n",
       );
       const state = stateEnv();
       expect(state).toMatchObject({
         STATE_seshi: join(bin, "seshi"),
+        STATE_config: config,
         STATE_server: "https://seshi.acme.com",
         STATE_agents: "codex,claude-code",
       });
@@ -194,15 +216,45 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       );
     });
 
-    it("uses a seshi already on the PATH when no version is asked for", () => {
+    function ownSeshi(): string {
       const own = join(dir, "own-bin");
       mkdirSync(own);
       writeFileSync(join(own, "seshi"), STAND_IN, { mode: 0o755 });
-      const main = step("main", { ...base, PATH: `${own}:/usr/bin:/bin` });
+      return own;
+    }
+
+    it("installs the tag's release even with a seshi on the PATH", () => {
+      const own = ownSeshi();
+      expect(step("main", { ...base, PATH: `${own}:/usr/bin:/bin` }).status).toBe(0);
+      expect(stateEnv().STATE_seshi).toBe(join(dir, "tmp/seshi-bin/seshi"));
+    });
+
+    it("uses a seshi on the PATH when pinned to a commit with no version", () => {
+      const own = ownSeshi();
+      const main = step("main", {
+        ...base,
+        PATH: `${own}:/usr/bin:/bin`,
+        GITHUB_ACTION_REF: "0123456789abcdef0123456789abcdef01234567",
+      });
       expect(main.status).toBe(0);
       expect(read(log)).toBe("login --server https://seshi.acme.com --token -\n");
       expect(read(base.GITHUB_PATH as string)).toBe("");
       expect(stateEnv().STATE_seshi).toBe(join(own, "seshi"));
+    });
+
+    it("links git's config into the job's config folder", () => {
+      const git = join(dir, "home/.config/git");
+      mkdirSync(git, { recursive: true });
+      writeFileSync(join(git, "config"), "[url]\n");
+      expect(step("main", base).status).toBe(0);
+      const linked = join(dir, "tmp/seshi-config/git");
+      expect(lstatSync(linked).isSymbolicLink()).toBe(true);
+      expect(readlinkSync(linked)).toBe(git);
+    });
+
+    it("escapes the token it masks", () => {
+      const main = step("main", { ...base, INPUT_TOKEN: "seshi_abc_50%off" });
+      expect(main.out).toContain("::add-mask::seshi_abc_50%25off\n");
     });
 
     it("warns and uploads nothing without a token, as on a fork's pull request", () => {
