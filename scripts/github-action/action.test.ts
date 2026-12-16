@@ -71,6 +71,9 @@ describe("the action's helpers", () => {
       ["upload", "--since", "6m", "--agent", "codex"],
       ["upload", "--since", "6m", "--agent", "droid"],
     ]);
+    expect(uploadCalls("6m", [], "/w/app")).toEqual([
+      ["upload", "--since", "6m", "--in", "/w/app"],
+    ]);
   });
 
   it("escapes a workflow command's message", () => {
@@ -152,6 +155,7 @@ describe.skipIf(node === undefined || process.platform === "win32")(
         GITHUB_REPOSITORY: "acme/app",
         GITHUB_RUN_ID: "42",
         GITHUB_ACTION_REF: "v1.2.3",
+        GITHUB_WORKSPACE: join(dir, "work/app"),
         FAKE_LOG: log,
         INPUT_SERVER: "https://seshi.acme.com",
         INPUT_TOKEN: "seshi_abc_s3cret",
@@ -199,7 +203,7 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(read(`${log}.env`)).not.toContain("INPUT_");
       expect(read(base.GITHUB_PATH as string)).toBe(`${bin}\n`);
       expect(read(base.GITHUB_ENV as string)).toBe(
-        "SESHI_LABELS__RUN=https://github.com/acme/app/actions/runs/42\n",
+        "SESHI_LABELS__RUN=https://github.com/acme/app/actions/runs/42\nSESHI_NO_UPLOADER=1\n",
       );
       const state = stateEnv();
       expect(state).toMatchObject({
@@ -207,14 +211,24 @@ describe.skipIf(node === undefined || process.platform === "win32")(
         STATE_config: config,
         STATE_server: "https://seshi.acme.com",
         STATE_agents: "codex,claude-code",
+        STATE_folder: base.GITHUB_WORKSPACE,
       });
 
       writeFileSync(log, "");
       const post = step("post", { ...base, ...state });
       expect(post.status).toBe(0);
-      expect(read(log)).toMatch(
-        /^upload --since \d+m --agent codex\nupload --since \d+m --agent claude-code\nlogout --server https:\/\/seshi\.acme\.com\n$/,
-      );
+      const work = base.GITHUB_WORKSPACE as string;
+      const lines = read(log).trimEnd().split("\n");
+      expect(lines.map((l) => l.replace(/--since \d+m/, "--since Nm"))).toEqual([
+        `upload --since Nm --in ${work} --agent codex`,
+        `upload --since Nm --in ${work} --agent claude-code`,
+        "logout --server https://seshi.acme.com",
+      ]);
+    });
+
+    it("uploads only from the folder input when one is given", () => {
+      expect(step("main", { ...base, INPUT_FOLDER: "/srv/checkouts/app" }).status).toBe(0);
+      expect(stateEnv().STATE_folder).toBe("/srv/checkouts/app");
     });
 
     function ownSeshi(): string {

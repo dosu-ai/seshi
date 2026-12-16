@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -26,9 +26,10 @@ import {
   sweepAgent,
   updateState,
   withFound,
+  within,
 } from "@seshi/capture";
 import { parseDuration } from "@seshi/config";
-import type { CaptureAgent, TranscriptInfo } from "@seshi/kit";
+import { type CaptureAgent, expandTilde, type TranscriptInfo } from "@seshi/kit";
 import { allCaptureAgents } from "../capture-agents";
 import { captureRuntime } from "../capture-runtime";
 import { EXIT } from "../cli/exit";
@@ -40,11 +41,12 @@ import type { CommandContext } from "./index";
 import { sendInBatches } from "./passes";
 
 const USAGE = [
-  "usage: seshi upload <path>… [--agent <agent>] [--private] [--json]",
-  "       seshi upload (--since <duration> | --all) [--agent <agent>] [--limit <n>] [--private] [--dry-run] [--json]",
+  "usage: seshi upload <path>… [--agent <agent>] [--in <folder>] [--private] [--json]",
+  "       seshi upload (--since <duration> | --all) [--agent <agent>] [--in <folder>] [--limit <n>] [--private] [--dry-run] [--json]",
   "",
   "  --all       every past session of the installed agents, however old (no date range)",
   "  --dry-run   count what would be sent (sessions, repos, dates); reads transcripts here, sends nothing",
+  "  --in        only sessions in this folder or below it",
   "  --limit     send only the <n> most recently active sessions not yet stored",
   "  --private   store the sessions it adds owner-only (seshi share makes one visible later)",
   "  Ctrl-C      stops after the sessions being sent; the ones not sent yet are forgotten",
@@ -125,6 +127,9 @@ export interface UploadOptions {
   all?: boolean;
   /** New sessions are stored owner-only. */
   private?: boolean;
+  /** Only sessions in this folder or below it (`--in`), as given: `~` and a relative path are
+   * resolved here. */
+  in?: string;
   limit?: number;
   dryRun?: boolean;
   /** Aborted: stop after the sessions being sent, and forget the ones this run added but did
@@ -181,6 +186,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     all?: boolean;
     limit?: string;
     private?: boolean;
+    in?: string;
     "dry-run"?: boolean;
   };
   let positionals: string[];
@@ -193,6 +199,7 @@ export async function run(ctx: CommandContext): Promise<number> {
         all: { type: "boolean" },
         limit: { type: "string" },
         private: { type: "boolean" },
+        in: { type: "string" },
         "dry-run": { type: "boolean" },
       },
       strict: true,
@@ -246,6 +253,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     sinceMs,
     ...(values.all ? { all: true } : {}),
     ...(values.private ? { private: true } : {}),
+    ...(values.in !== undefined ? { in: values.in } : {}),
     ...(limit !== undefined ? { limit } : {}),
     ...(values["dry-run"] ? { dryRun: true } : {}),
     progress: !json,
@@ -286,6 +294,28 @@ export async function collect(
     if (err instanceof StateUnreadable) return fail(ctx, json, EXIT.config, "state", err.message);
     return failWith(ctx, json, err);
   }
+}
+
+/** `--in`'s folder, absolute, and its real path when a symbolic link leads to it. */
+function foldersOf(folder: string, home: string): string[] {
+  const absolute = resolve(expandTilde(folder, home));
+  let real: string | undefined;
+  try {
+    real = realpathSync(absolute);
+  } catch {
+    // Not there (yet): only sessions that name it as it is given.
+  }
+  return real !== undefined && real !== absolute ? [absolute, real] : [absolute];
+}
+
+/** Whether the session's folder, or a workspace it mounted, is one of `folders` or below it. */
+function isIn(
+  session: { cwd?: string; folders?: string[] },
+  folders: readonly string[],
+  platform: NodeJS.Platform,
+): boolean {
+  const own = [session.cwd, ...(session.folders ?? [])].filter((f): f is string => !!f);
+  return own.some((f) => folders.some((base) => within(f, base, platform)));
 }
 
 /** Lines for a dry run: what a real run would send. */
@@ -388,6 +418,7 @@ async function upload(
   },
 ): Promise<UploadReport> {
   const { agents, runtime, host, paths, signal } = options;
+  const inFolders = options.in === undefined ? undefined : foldersOf(options.in, host.home);
   const dryRun = options.dryRun === true;
   const progress = options.progress === true;
   const now = new Date();
@@ -485,6 +516,8 @@ async function upload(
       outcomes.push({ path, key, result: "skipped", reason: "could not be read; try again" });
       continue;
     }
+    // `--in` leaves the rest out unlisted, as `--agent` does: in CI it may be someone else's.
+    if (inFolders && !isIn(history.session, inFolders, host.platform)) continue;
     if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
     const cwd = history.session.cwd;
     const place = placeOf(cwd);

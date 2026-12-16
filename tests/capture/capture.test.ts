@@ -1981,6 +1981,24 @@ describe("seshi upload (F8.1)", () => {
     expect((await machine.seshi(["upload", "--since", "7d", "--all"])).code).toBe(2);
   });
 
+  it("sends only the sessions in a folder with --in, and lists no others", async () => {
+    const elsewhere = "4b2e3d4c-5b6a-4789-9abc-def012345678";
+    writeFileSync(
+      join(file, "..", `${elsewhere}.jsonl`),
+      HEAD.replaceAll('"cwd":"/repo/app"', '"cwd":"/elsewhere/tool"'),
+    );
+    const run = await machine.seshi(["upload", "--since", "3650d", "--in", "/repo", "--json"]);
+    expect(run.code, run.err).toBe(0);
+    expect(JSON.parse(run.out).sessions.map((s: { key: string }) => s.key)).toEqual([
+      `claude-code:${SESSION}`,
+    ]);
+    expect(await stored()).toMatchObject({ status: "stored" });
+    expect(await stored(elsewhere)).toBeNull();
+    // Whole folder names only.
+    const partial = await machine.seshi(["upload", "--since", "3650d", "--in", "/rep", "--json"]);
+    expect(JSON.parse(partial.out).sessions).toEqual([]);
+  });
+
   it("backfills every past session with --all, however old", async () => {
     const old = "3a2e3d4c-5b6a-4789-9abc-def012345678";
     const oldFile = join(file, "..", `${old}.jsonl`);

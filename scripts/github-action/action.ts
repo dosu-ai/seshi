@@ -54,9 +54,10 @@ export function agentNames(text: string): string[] {
   return text.split(/[\s,]+/).filter(Boolean);
 }
 
-/** One `seshi upload` per agent named, or one for every agent. */
-export function uploadCalls(since: string, agents: string[]): string[][] {
-  const base = ["upload", "--since", since];
+/** One `seshi upload` per agent named, or one for every agent; with a folder, only the sessions
+ * in it, so a self-hosted runner's other sessions (another runner's, a person's own) stay out. */
+export function uploadCalls(since: string, agents: string[], folder?: string): string[][] {
+  const base = ["upload", "--since", since, ...(folder ? ["--in", folder] : [])];
   return agents.length ? agents.map((agent) => [...base, "--agent", agent]) : [base];
 }
 
@@ -176,12 +177,15 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
       warn("seshi did not sign in: this job's sessions are not uploaded");
       return;
     }
-    // Hooks in later steps label what they capture too.
+    // Hooks in later steps label what they capture too, and start no uploader of their own (it
+    // would read the runner's config, not the job's, and take over the upload when the job ends).
     if (link) setIn(env.GITHUB_ENV, "SESHI_LABELS__RUN", link);
+    setIn(env.GITHUB_ENV, "SESHI_NO_UPLOADER", "1");
     setIn(env.GITHUB_STATE, "seshi", seshi);
     setIn(env.GITHUB_STATE, "config", config);
     setIn(env.GITHUB_STATE, "server", server);
     setIn(env.GITHUB_STATE, "agents", agentNames(input(env, "agents")).join(","));
+    setIn(env.GITHUB_STATE, "folder", input(env, "folder") || env.GITHUB_WORKSPACE || "");
   } catch (error) {
     warn(`seshi's action: ${(error as Error).message}`);
   }
@@ -193,7 +197,7 @@ export function post(env: Env = process.env, now: number = Date.now()): void {
     if (!seshi || !config) return;
     const child = seshiEnv(env, config, runLink(env));
     const since = sinceFor(Number(env.STATE_started) || now, now);
-    for (const args of uploadCalls(since, agentNames(env.STATE_agents ?? ""))) {
+    for (const args of uploadCalls(since, agentNames(env.STATE_agents ?? ""), env.STATE_folder)) {
       const status = run(seshi, args, child);
       if (status !== 0) warn(`seshi ${args.join(" ")} exited ${status}`);
     }

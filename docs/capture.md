@@ -984,6 +984,7 @@ seshi upload ~/.claude/projects/-code-app/1f2e….jsonl
 seshi upload ~/exports/              # every transcript in a folder
 seshi upload --since 30d --dry-run   # count what a backfill would send: sessions, repos, dates
 seshi upload --since 30d --private   # backfill the installed agents' recent sessions, owner-only
+seshi upload --since 2h --in ~/code/app   # only the sessions in that folder or below it
 seshi upload --all --private         # backfill every past session, however old (no date range)
 ```
 

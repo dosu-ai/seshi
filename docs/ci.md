@@ -52,18 +52,22 @@ jobs:
   the action is pinned to a commit, a seshi already on the runner's `PATH`, else the latest) and
   signs in, in a config folder of the job's own, so it leaves any other seshi sign-in on the
   runner alone. `base-url` points it at a mirror of seshi's releases.
-- When the job ends, a failed one too, it uploads the sessions every agent started during the
-  job, then signs out. `agents` (`codex, claude-code`) uploads only those agents' sessions.
+- When the job ends, a failed one too, it uploads the sessions agents started in the job's
+  workspace during the job, then signs out. Sessions elsewhere on a self-hosted runner (another
+  runner's, a person's own) stay out; `folder` names another folder than the workspace, and
+  `agents` (`codex, claude-code`) limits the upload to those agents.
 - It labels each session with the run that made it, so `--label run=<link>` on `seshi search`
-  finds that run's sessions ([labels](config.md#labels)).
+  finds that run's sessions ([labels](config.md#labels)), and sets `SESHI_NO_UPLOADER=1` for the
+  later steps, so seshi's hooks, on a runner that has them, leave the upload to it.
 - It never fails the job: a seshi problem is a warning, and so is a pull request from a fork,
   which gets no secrets. It runs on Linux and macOS runners.
 
 ## Other CI systems
 
-Set two variables for the whole job, in the CI's own job variables rather than in one step's
+Set three variables for the whole job, in the CI's own job variables rather than in one step's
 shell (GitLab, for one, runs `after_script` in a shell of its own): `SESHI_KEYCHAIN=false` keeps
-the credentials in a file, since a runner's keychain may prompt or hang, and
+the credentials in a file, since a runner's keychain may prompt or hang; `SESHI_NO_UPLOADER=1`
+leaves the upload to the step below, should the runner have seshi's hooks; and
 `SESHI_LABELS__RUN=<a link to this run>` labels the sessions. Keep the token in a variable whose
 name does not start with `SESHI_` (seshi reads those as settings, and takes no secret from them).
 Then two steps around the agent:
@@ -73,19 +77,20 @@ Then two steps around the agent:
 printf '%s' "$UPLOAD_TOKEN" | seshi login --server https://seshi.acme.com --token -
 
 # after it, in what runs after a failed job too (GitLab's after_script, for one)
-seshi upload --since 6h
+seshi upload --since 6h --in <the checkout>
 seshi logout --server https://seshi.acme.com
 ```
 
-Install seshi first ([install.md](install.md)). On a host where several runners run as one user,
-give each job's seshi commands a config folder of its own, so one job's `logout` does not sign
-another out: `XDG_CONFIG_HOME=<a folder of the job's>`, holding a copy of
+Install seshi first ([install.md](install.md)). `seshi upload --since` finds the agents' sessions
+as the background uploader's sweep does ([capture.md](capture.md#uploading-by-hand)) and sends
+them through the same rules; `--in` keeps it to the sessions in the job's checkout, so a runner's
+other sessions (another runner's, a person's own) stay out, and a session takes its repository
+from the checkout. Let neither step fail the job, and keep `--since` longer than the job.
+`seshi logout` leaves no token on a runner that outlives the job. On a host where several runners
+run as one user, give each job's seshi commands a config folder of its own, so one job's
+`logout` does not sign another out: `XDG_CONFIG_HOME=<a folder of the job's>`, holding a copy of
 `~/.config/seshi/config.toml` (the runner's seshi settings) and a link to `~/.config/git` (seshi
-reads git's config there too). `seshi upload --since` finds the agents'
-sessions as the background uploader's sweep does ([capture.md](capture.md#uploading-by-hand))
-and sends them through the same rules; a session takes its repository from the checkout. Let
-neither step fail the job, and keep `--since` longer than the job. `seshi logout` leaves no token
-on a runner that outlives the job.
+reads git's config there too).
 
 ## Each agent
 

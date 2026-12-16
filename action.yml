@@ -15,6 +15,10 @@ inputs:
     description: Only these agents' sessions, as seshi names them (claude-code, codex, copilot-cli, droid, cursor, opencode), comma-separated. Every agent's by default
     required: false
     default: ""
+  folder:
+    description: Only sessions in this folder or below it are uploaded. The job's workspace (GITHUB_WORKSPACE) by default
+    required: false
+    default: ""
   version:
     description: The seshi release to install, X.Y.Z. By default the one this action's tag names; with neither (the action pinned to a commit or branch), a seshi already on the PATH, else the latest
     required: false
