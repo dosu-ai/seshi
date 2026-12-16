@@ -77,7 +77,10 @@ seshi upload --since 6h
 seshi logout --server https://seshi.acme.com
 ```
 
-Install seshi first ([install.md](install.md)). `seshi upload --since` finds the agents'
+Install seshi first ([install.md](install.md)). On a host where several runners run as one user,
+give each job's seshi commands a config folder of its own (`XDG_CONFIG_HOME=<a folder of the
+job's>`, with `git` linked in from `~/.config`, since seshi reads git's config there too), so one
+job's `logout` does not sign another out. `seshi upload --since` finds the agents'
 sessions as the background uploader's sweep does ([capture.md](capture.md#uploading-by-hand))
 and sends them through the same rules; a session takes its repository from the checkout. Let
 neither step fail the job, and keep `--since` longer than the job. `seshi logout` leaves no token

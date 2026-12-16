@@ -11,6 +11,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -250,6 +251,34 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       const linked = join(dir, "tmp/seshi-config/git");
       expect(lstatSync(linked).isSymbolicLink()).toBe(true);
       expect(readlinkSync(linked)).toBe(git);
+    });
+
+    it("replaces a leftover git link whose folder is gone", () => {
+      const stale = join(dir, "tmp/seshi-config");
+      mkdirSync(stale, { recursive: true });
+      symlinkSync(join(dir, "gone"), join(stale, "git"));
+      const git = join(dir, "home/.config/git");
+      mkdirSync(git, { recursive: true });
+      const main = step("main", base);
+      expect(main.out).not.toContain("::warning");
+      expect(readlinkSync(join(stale, "git"))).toBe(git);
+      expect(read(log)).toContain("login --server");
+    });
+
+    it("carries the runner's own seshi settings into the job's folder, and only those", () => {
+      const own = join(dir, "home/.config/seshi");
+      mkdirSync(own, { recursive: true });
+      writeFileSync(join(own, "config.toml"), '[labels]\nteam = "platform"\n');
+      writeFileSync(join(own, "credentials.json"), "{}");
+      expect(step("main", base).status).toBe(0);
+      const copy = join(dir, "tmp/seshi-config/seshi");
+      expect(read(join(copy, "config.toml"))).toBe('[labels]\nteam = "platform"\n');
+      expect(existsSync(join(copy, "credentials.json"))).toBe(false);
+
+      // A later job on a runner whose settings are gone keeps none of the old copy.
+      rmSync(join(own, "config.toml"));
+      expect(step("main", base).status).toBe(0);
+      expect(existsSync(join(copy, "config.toml"))).toBe(false);
     });
 
     it("escapes the token it masks", () => {

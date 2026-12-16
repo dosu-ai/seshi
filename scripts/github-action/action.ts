@@ -4,7 +4,17 @@
  * Node's own modules only. Nothing here fails the job: a problem is a warning. */
 
 import { spawnSync } from "node:child_process";
-import { accessSync, appendFileSync, constants, existsSync, mkdirSync, symlinkSync } from "node:fs";
+import {
+  accessSync,
+  appendFileSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
@@ -67,13 +77,29 @@ function setIn(file: string | undefined, name: string, value: string): void {
 }
 
 /** A CLI config folder of the job's own, so the sign-in neither replaces nor is signed out by
- * another seshi on the runner (a second runner on the host, a person's own). seshi also reads
- * git's config from this folder, so git's own is linked in. */
+ * another seshi on the runner (a second runner on the host, a person's own). It holds a copy of
+ * the runner's CLI config, whose settings (capture rules, labels) still apply, and a link to
+ * git's config, which seshi also reads from this folder. */
 function jobConfig(env: Env): string {
   const dir = join(env.RUNNER_TEMP || tmpdir(), "seshi-config");
-  mkdirSync(dir, { recursive: true });
-  const git = join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "git");
-  if (existsSync(git) && !existsSync(join(dir, "git"))) symlinkSync(git, join(dir, "git"));
+  const own = env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config");
+  mkdirSync(join(dir, "seshi"), { recursive: true });
+  const settings = join(dir, "seshi", "config.toml");
+  if (existsSync(join(own, "seshi", "config.toml"))) {
+    copyFileSync(join(own, "seshi", "config.toml"), settings);
+  } else rmSync(settings, { force: true });
+  // `unlinkSync`, not `rmSync`: rmSync takes a link whose folder is gone for no file at all.
+  const link = join(dir, "git");
+  try {
+    unlinkSync(link);
+  } catch {
+    // None yet.
+  }
+  try {
+    if (existsSync(join(own, "git"))) symlinkSync(join(own, "git"), link);
+  } catch {
+    // Not a link: left as it is, so seshi reads git's config from ~/.gitconfig only.
+  }
   return dir;
 }
 
