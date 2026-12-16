@@ -64,13 +64,9 @@ export interface Thresholds {
  * cases (0.88 on true drops with five cases), while it never scored ordinary work above 0.8, so
  * drop sits between them. OpenAI's probabilities run higher on the same parts: it flags with
  * confidence, so its redact threshold is high, and its drop threshold sits just above it.
- * Gemini's thresholds were set on Gemini Decision 1, whose true drops scored 0.90 to 0.98 on
- * the 14 built-in fixtures against at most 0.09 for everything else, and whose redacts scored
- * 0.64 to 1 against at most 0.28 for allows. Gemini Decision 2, the default model, was checked
- * against them on those fixtures plus 40 synthetic sessions (12 of them 35k to 110k characters):
- * its true drops scored 0.96 to 0.99 against at most 0.15 for everything else, and its redacts
- * 0.55 to 1 against at most 0.18 for allows, so the same values fit. A likely drop below the
- * drop threshold is still redacted, never allowed. */
+ * Gemini's values were set on Gemini Decision 1 and rechecked on Gemini Decision 2, which
+ * scored true drops well above 0.75 and everything else well below 0.5 (docs/model-review.md).
+ * A likely drop below the drop threshold is still redacted, never allowed. */
 export const DEFAULT_THRESHOLDS: Readonly<Partial<Record<ReviewProvider, Thresholds>>> = {
   typesafe: { drop: 0.85, redact: 0.5 },
   "openai-decisions": { drop: 0.91, redact: 0.9 },

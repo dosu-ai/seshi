@@ -122,8 +122,9 @@ with `thresholds`: drop at `drop` (0.85 for Jev, 0.91 for OpenAI, 0.75 for Gemin
 otherwise redact when the chance that something must be removed is at least `redact` (0.5 for
 Jev and Gemini, 0.9 for OpenAI, whose probabilities run higher on the same parts), otherwise
 allow. On seshi's fixtures and 40 synthetic sessions, Gemini Decision 2 scored true drops 0.96
-to 0.99 and everything else at most 0.15, and answered in a median of about 170 ms a part. A likely drop below its
-threshold is still redacted when its drop score reaches `redact`, even if the model scored `flag`
+to 0.99 and everything else at most 0.15, flagged redacts at 0.55 or more and allows at most
+0.18, and answered in a median of about 170 ms a part. A likely drop below its threshold is
+still redacted when its drop score reaches `redact`, even if the model scored `flag`
 lower. The review record keeps each part's two scores and the
 model version that answered (`typesafe/jev-1.14.0`), never text. By default Jev keeps its
 32k-token limit and seshi splits envelopes into 40,000-character parts. `long_context = true`

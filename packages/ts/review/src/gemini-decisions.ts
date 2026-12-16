@@ -1,4 +1,4 @@
-/** The gemini-decisions provider: Gemini Decision 2 (by default) through Google's Decisions API
+/** The gemini-decisions provider: Google's Gemini Decision models through its Decisions API
  * (`POST /v1beta/decisions`), a decision model. It answers the decision step only, with one
  * `choice` question keyed `label` whose criteria are seshi's labels; its probabilities become the
  * two scores the reviewer turns into a label.
