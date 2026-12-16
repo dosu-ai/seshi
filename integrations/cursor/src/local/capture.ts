@@ -15,8 +15,8 @@
  * keep them beside the session, and the uploader sends the transcript with them added
  * (`./results`). */
 
-import { type Dirent, existsSync, readdirSync, statSync } from "node:fs";
-import { basename, join, relative, sep } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { basename, join } from "node:path";
 import {
   applyFileChanges,
   attachStatusLine,
@@ -149,52 +149,6 @@ export function identifyCursorTranscript(path: string, head: string): Transcript
     return null;
   }
   return { session_id: basename(path, ".jsonl") };
-}
-
-/** The name Grok Build gives a project's folder under `~/.cursor/projects`: its path with every run
- * of characters but letters and digits as one `-`, none at either end (`/Users/dev/code/app` is
- * `Users-dev-code-app`). Two folders whose paths differ only there share a name. */
-export function cursorProjectName(folder: string): string {
-  return folder.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
-}
-
-/** Every folder on disk whose path Grok Build names `name`, found by walking down from `/` only
- * through entries whose own name could start what is left of it; it stops at two. */
-export function foldersNamed(name: string, root = "/"): string[] {
-  const found: string[] = [];
-  const walk = (dir: string, rest: string): void => {
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (found.length > 1) return;
-      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-      const part = cursorProjectName(entry.name);
-      if (part === "") continue;
-      const path = join(dir, entry.name);
-      if (rest === part) {
-        if (statSync(path, { throwIfNoEntry: false })?.isDirectory()) found.push(path);
-      } else if (rest.startsWith(`${part}-`)) walk(path, rest.slice(part.length + 1));
-    }
-  };
-  if (name !== "") walk(root, name);
-  return found;
-}
-
-/** Whether a transcript under `~/.cursor/projects/<name>/` is surely for `folder`: `<name>` is
- * the name Grok Build gives `folder`, and no other folder on disk has it (`my-app`, `my_app` and
- * `my/app` share one, and then which it was for cannot be told). Not on Windows, where Grok
- * Build's names are not known. */
-export function cursorTranscriptFor(path: string, folder: string, host: CaptureHost): boolean {
-  if (host.platform === "win32") return false;
-  const under = relative(join(cursorDir(host), "projects"), path);
-  if (under === "" || under.startsWith("..")) return false;
-  const name = cursorProjectName(under.split(sep)[0] ?? "");
-  if (name === "" || name !== cursorProjectName(folder)) return false;
-  return foldersNamed(name).length === 1;
 }
 
 export function locateCursorTranscript(sessionId: string, host: CaptureHost): string | undefined {
@@ -468,7 +422,6 @@ export const CURSOR_CAPTURE: CaptureAgent = {
   ],
   identify: identifyCursorTranscript,
   locate: locateCursorTranscript,
-  keptFor: cursorTranscriptFor,
   installer: cursorInstaller,
   compose: cursorComposer,
   redactToolCalls: redactCursorToolCalls,

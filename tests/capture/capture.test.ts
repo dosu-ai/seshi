@@ -2013,64 +2013,24 @@ describe("seshi upload (F8.1)", () => {
     expect(JSON.parse(partial.out).sessions).toEqual([]);
   });
 
-  it("places a Grok Build session, which names no folder, by its project's folder with --in", async () => {
-    const line = '{"role":"user","message":{"content":"hi"}}\n';
-    const name = project.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
-    for (const [folder, id] of [
-      [name, "c-at"],
-      [`${name}-web`, "c-below"],
-      [`${name}ication`, "c-out"],
-    ]) {
-      const dir = join(machine.dir, ".cursor", "projects", folder as string, "agent-transcripts");
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, `${id}.jsonl`), line);
-    }
-    const dryRun = async () => {
-      const run = await machine.seshi([
-        "upload",
-        "--since",
-        "3650d",
-        "--in",
-        project,
-        "--dry-run",
-        "--json",
-      ]);
-      expect(run.code, run.err).toBe(0);
-      return JSON.parse(run.out);
-    };
-    // Only the one kept for `project` itself goes, judged as having run there; the others are not
-    // listed (one below it could not be judged: where it ran is not known).
-    const doc = await dryRun();
-    expect(doc.preview.agents).toEqual({ cursor: 1 });
-    expect(doc.sessions).toEqual([]);
-    // Once `code-app` is there too, its name is no longer `project`'s alone: none goes.
-    mkdirSync(join(machine.dir, "code-app"));
-    expect((await dryRun()).preview.sessions).toBe(0);
-  });
-
-  it("uploads a Grok Build session kept at --in's folder as having run there", async () => {
+  it("leaves out with --in a Grok Build session, which names no folder", async () => {
     const name = project.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
     const dir = join(machine.dir, ".cursor", "projects", name, "agent-transcripts");
     mkdirSync(dir, { recursive: true });
-    writeFileSync(
-      join(dir, "c-real.jsonl"),
-      readFileSync(
-        join(
-          import.meta.dirname,
-          "../../integrations/cursor/testdata/hooks/session-1/transcript.jsonl",
-        ),
-      ),
-    );
-    const run = await machine.seshi(["upload", "--since", "3650d", "--in", project, "--json"]);
-    expect(run.code, run.err).toBe(0);
-    expect(JSON.parse(run.out).sessions).toEqual([
-      expect.objectContaining({ key: "cursor:c-real", result: "uploaded" }),
+    writeFileSync(join(dir, "c-1.jsonl"), '{"role":"user","message":{"content":"hi"}}\n');
+    const run = await machine.seshi([
+      "upload",
+      "--since",
+      "3650d",
+      "--in",
+      project,
+      "--dry-run",
+      "--json",
     ]);
-    // The uploader sends it judged by the folder recorded for it.
-    expect(state().sessions["cursor:c-real"]?.cwd).toBe(project);
-    expect(await getSession(server.instance.store, OWNER, "cursor", "c-real")).toMatchObject({
-      status: "stored",
-    });
+    expect(run.code, run.err).toBe(0);
+    const doc = JSON.parse(run.out);
+    expect(doc.preview.sessions).toBe(0);
+    expect(doc.sessions).toEqual([]);
   });
 
   it("backfills every past session with --all, however old", async () => {

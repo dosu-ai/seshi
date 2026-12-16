@@ -525,14 +525,8 @@ async function upload(
       }
       continue;
     }
-    if (inFolders && !isIn(history.session, inFolders, host.platform)) {
-      // A transcript that names no folder is placed by the one it is kept for (Grok Build's), and
-      // judged, and recorded, as having run there, so the repo's rules apply.
-      const kept = !history.session.cwd && !history.session.folders?.length && agent.keptFor;
-      const at = kept ? inFolders.find((folder) => kept(path, folder, host)) : undefined;
-      if (at === undefined) continue;
-      history.session.cwd = at;
-    }
+    // A session that names no folder (Grok Build's, which no hook saw) is never in it.
+    if (inFolders && !isIn(history.session, inFolders, host.platform)) continue;
     if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
     const cwd = history.session.cwd;
     const place = placeOf(cwd);

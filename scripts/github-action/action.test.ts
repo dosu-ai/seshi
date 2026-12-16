@@ -59,11 +59,11 @@ describe("the action's helpers", () => {
     expect(() => releaseVersion("latest", undefined)).toThrow(/X\.Y\.Z/);
   });
 
-  it("reaches back to the action's start, with two seconds to spare", () => {
-    expect(sinceFor(0, 0)).toBe("2s");
-    expect(sinceFor(0, 1)).toBe("3s");
-    expect(sinceFor(0, 61 * 60_000)).toBe("3662s");
-    expect(sinceFor(10, 0)).toBe("2s");
+  it("reaches back to the action's start, with a second to spare", () => {
+    expect(sinceFor(0, 0)).toBe("1s");
+    expect(sinceFor(0, 1)).toBe("2s");
+    expect(sinceFor(0, 61 * 60_000)).toBe("3661s");
+    expect(sinceFor(10, 0)).toBe("1s");
   });
 
   it("uploads one agent, or every agent, from a folder", () => {
@@ -377,6 +377,28 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       const post = step("post", { ...base, ...stateEnv() });
       expect(post.status).toBe(0);
       expect(read(log)).toBe("");
+    });
+
+    it("warns when seshi already captures sessions on the runner's account", () => {
+      const own = join(dir, "home", ".local", "state", "seshi");
+      mkdirSync(own, { recursive: true });
+      writeFileSync(join(own, "state.json"), "{}");
+      const main = step("main", base);
+      expect(main.status).toBe(0);
+      expect(main.out).toContain("::warning title=seshi::seshi already captures sessions");
+      // It still signs in: the warning is for whoever runs the runner.
+      expect(read(log)).toContain("login --server");
+      // An earlier use's state folder in this job, with its hooks' state, is not the account's.
+      const earlier = join(dir, "tmp", "seshi-state-x");
+      mkdirSync(join(earlier, "seshi"), { recursive: true });
+      writeFileSync(join(earlier, "seshi", "state.json"), "{}");
+      writeFileSync(base.GITHUB_STATE as string, "");
+      const again = step("main", {
+        ...base,
+        HOME: join(dir, "other-home"),
+        XDG_STATE_HOME: earlier,
+      });
+      expect(again.out).not.toContain("already captures");
     });
 
     it("installs nothing from a mirror reached in the clear", () => {

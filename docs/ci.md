@@ -56,18 +56,23 @@ jobs:
 - When the job ends, a failed one too, it uploads the sessions agents started since the action
   did that worked only in the job's workspace, then signs out. Sessions from before it (a previous
   job's, on a runner that keeps its home) and sessions that also worked elsewhere (another
-  runner's, a person's own) stay out, and so does a session that names no folder, but for
-  Grok Build's: one kept under the workspace's own name goes up when no other folder on disk has
-  that name. `folder` names another folder than the workspace, and `agents`
+  runner's, a person's own) stay out, as the folders each agent records tell it: a Claude Code
+  session by the folder its transcript starts in, so one that later moved out still counts. A
+  session that names no folder stays out too, as a Grok Build CLI session does unless seshi's
+  hooks saw it. `folder` names another folder than the workspace, and `agents`
   (`codex, claude-code`) limits the upload to those agents.
 - It labels each session with the run that made it, so `--label run=<link>` on `seshi search`
   finds that run's sessions ([labels](config.md#labels)). First thing, even when it then cannot
   sign in, it gives the later steps `SESHI_NO_UPLOADER=1` and a state folder of its own
   (`XDG_STATE_HOME`), so seshi's hooks, on a runner that has them, start no uploader and queue
-  what they capture where only the action reads it, not an uploader already running for the
-  runner's account. Other tools in those steps keep their own state there too.
+  what they capture where only the action reads it. Other tools in those steps keep their own
+  state there too.
 - It never fails the job: a seshi problem is a warning, and so is a pull request from a fork,
   which gets no secrets. It runs on Linux and macOS runners.
+
+Run a self-hosted runner as a user no one runs seshi under. A seshi uploader of that account finds
+the job's sessions in the agents' folders by itself and sends them under its own sign-in, which
+nothing in the job can stop; the action warns when it finds seshi's state there.
 
 ## Other CI systems
 
@@ -109,7 +114,7 @@ link to `~/.config/git` (seshi reads git's config there too).
 | Codex (`codex`) | `codex exec`, or [`openai/codex-action`](https://github.com/openai/codex-action) | `~/.codex/sessions`, or under `$CODEX_HOME` (the action's `codex-home` sets it). `--ephemeral` keeps none |
 | Copilot CLI (`copilot-cli`) | `copilot -p` ([GitHub's guide](https://docs.github.com/en/copilot/how-tos/copilot-cli/automate-copilot-cli/automate-with-actions)) | `~/.copilot/session-state`, or under `$COPILOT_HOME` |
 | Factory Droid (`droid`) | `droid exec` ([Factory's guide](https://docs.factory.ai/cli/droid-exec/overview)) | `~/.factory/sessions` |
-| Grok Build CLI (`cursor`) | `agent -p` ([its GitHub Actions guide](https://cursor.com/docs/cli/github-actions)) | `~/.cursor/projects/<name>`, its transcripts naming no folder: `--in` goes by `<name>`, which Grok Build makes from the project's path |
+| Grok Build CLI (`cursor`) | `agent -p` ([its GitHub Actions guide](https://cursor.com/docs/cli/github-actions)) | `~/.cursor/projects`; its transcripts record no folder, so the action and `--in` leave them out |
 | OpenCode (`opencode`) | `opencode run`, or its GitHub action ([OpenCode's guide](https://opencode.ai/docs/github/)) | `opencode.db` in its data folder (`XDG_DATA_HOME` moves it), or the file `OPENCODE_DB` names |
 
 The upload has to see the folder the agent wrote. When the job moves it, set the variable for

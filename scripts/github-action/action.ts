@@ -45,10 +45,21 @@ export function releaseVersion(version: string, actionRef: string | undefined): 
 }
 
 /** `--since` reaching back to when the action started, and no further: a session that started
- * before it (a previous job's, on a runner that keeps its home) is not this job's. Two seconds
- * spare cover a start time written to the second. */
+ * before it (a previous job's, on a runner that keeps its home) is not this job's. A second spare
+ * covers a start time written to the second. */
 export function sinceFor(startedMs: number, nowMs: number): string {
-  return `${Math.ceil(Math.max(0, nowMs - startedMs) / 1000) + 2}s`;
+  return `${Math.ceil(Math.max(0, nowMs - startedMs) / 1000) + 1}s`;
+}
+
+/** Whether seshi already captures sessions on the runner's account: its own state is there.
+ * Then its uploader can send the job's sessions too, found in the agents' folders, under its own
+ * sign-in, and nothing here can stop it. A state folder of an earlier use of the action in this
+ * job (under RUNNER_TEMP) is not the account's. */
+export function accountCaptures(env: Env): boolean {
+  const state = env.XDG_STATE_HOME;
+  const own = state && !(env.RUNNER_TEMP && state.startsWith(env.RUNNER_TEMP)) ? state : undefined;
+  const base = own ?? join(env.HOME || homedir(), ".local", "state");
+  return existsSync(join(base, "seshi", "state.json"));
 }
 
 export function agentNames(text: string): string[] {
@@ -238,6 +249,11 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     const server = input(env, "server");
     const token = input(env, "token");
     if (token) console.log(`::add-mask::${escapeMessage(token)}`);
+    if (accountCaptures(env)) {
+      warn(
+        "seshi already captures sessions on this runner's account: its own uploader can send this job's sessions under its own sign-in too. Run the runner as a user no one runs seshi under.",
+      );
+    }
     if (process.platform === "win32") {
       warn("seshi's action runs on Linux and macOS runners: this job's sessions are not uploaded");
       return;
