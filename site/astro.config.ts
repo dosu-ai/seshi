@@ -4,8 +4,21 @@ import { defineConfig } from "astro/config";
 import starlightLinksValidator from "starlight-links-validator";
 import starlightLlmsTxt from "starlight-llms-txt";
 import starlightOpenAPI, { openAPISidebarGroups } from "starlight-openapi";
+import { forAgents, pageList } from "./scripts/for-agents.ts";
 import { SITE } from "./site.config.ts";
+import pages from "./src/generated/pages.json" with { type: "json" };
 import sidebar from "./src/generated/sidebar.json" with { type: "json" };
+
+const siteUrl = `${SITE.origin}${SITE.base}/`;
+// llms-small.txt holds the home page, the overview and the pages for using seshi; the groups for
+// running and building on a server are each a set of their own, and all are in llms-full.txt.
+const userGroup = "Using it";
+if (!sidebar.some((group) => group.label === userGroup)) {
+  throw new Error(`docs/README.md has no "${userGroup}" section for llms-small.txt`);
+}
+const referenceGroups = sidebar.filter((group) => group.label !== userGroup);
+const description =
+  "Capture, redact, store and search coding-agent sessions, in your own storage.";
 
 export default defineConfig({
   site: SITE.origin,
@@ -15,9 +28,10 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "seshi",
-      description:
-        "Capture, redact, store and search coding-agent sessions, in your own storage.",
+      description,
       favicon: "/favicon.svg",
+      // Links each page to its Markdown copy (src/route-data.ts).
+      routeMiddleware: "./src/route-data.ts",
       components: {
         Hero: "./src/components/Hero.astro",
         SiteTitle: "./src/components/SiteTitle.astro",
@@ -61,8 +75,17 @@ export default defineConfig({
         ]),
         starlightLlmsTxt({
           projectName: "seshi",
-          details:
-            "seshi is one binary: the server, the CLI, and the hooks that capture coding-agent sessions. The pages come from docs/ in https://github.com/dosu-ai/seshi.",
+          details: [
+            `seshi is one binary: the server, the CLI, and the hooks that capture coding-agent sessions. The pages come from docs/ in ${SITE.repo}.`,
+            forAgents(siteUrl),
+            pageList(pages, siteUrl),
+          ].join("\n\n"),
+          exclude: referenceGroups.flatMap((group) => group.items),
+          customSets: referenceGroups.map((group) => ({
+            label: group.label,
+            paths: group.items,
+            description: `the pages under "${group.label}": ${group.items.join(", ")}`,
+          })),
         }),
         starlightLinksValidator(),
       ],
