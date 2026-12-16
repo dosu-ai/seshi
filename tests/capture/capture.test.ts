@@ -2003,7 +2003,8 @@ describe("seshi upload (F8.1)", () => {
     const line = '{"role":"user","message":{"content":"hi"}}\n';
     const name = project.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
     for (const [folder, id] of [
-      [name, "c-in"],
+      [name, "c-at"],
+      [`${name}-web`, "c-below"],
       [`${name}ication`, "c-out"],
     ]) {
       const dir = join(machine.dir, ".cursor", "projects", folder as string, "agent-transcripts");
@@ -2020,10 +2021,12 @@ describe("seshi upload (F8.1)", () => {
       "--json",
     ]);
     expect(run.code, run.err).toBe(0);
-    // Only the session in the project named after `project` is judged; with the org's rules here
-    // it is then skipped, as any session whose folder is not known is.
-    expect(JSON.parse(run.out).sessions.map((s: { key: string }) => s.key)).toEqual([
-      "cursor:c-in",
+    const doc = JSON.parse(run.out);
+    // Kept at `project` itself: judged as having run there, so the org's rules can be checked.
+    expect(doc.preview.agents).toEqual({ cursor: 1 });
+    // Below it, the folder is not known, so with the org's rules here it is skipped.
+    expect(doc.sessions.map((s: { key: string; result: string }) => [s.key, s.result])).toEqual([
+      ["cursor:c-below", "skipped"],
     ]);
   });
 

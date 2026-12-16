@@ -120,16 +120,18 @@ else
   download_url="$base_url/download/v$version"
 fi
 
+# A download that stalls gives up instead of waiting for ever: curl when under 1 KB/s for a
+# minute, wget when nothing arrives for a minute.
 download() {
   if command -v curl >/dev/null 2>&1; then
     case "$1" in
-      https://*) curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2" ;;
-      *) curl -fsSL "$1" -o "$2" ;;
+      https://*) curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 "$1" -o "$2" ;;
+      *) curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 "$1" -o "$2" ;;
     esac
   elif command -v wget >/dev/null 2>&1; then
     case "$1" in
-      https://*) wget --https-only -q -O "$2" "$1" ;;
-      *) wget -q -O "$2" "$1" ;;
+      https://*) wget --https-only -q --timeout=60 --tries=2 -O "$2" "$1" ;;
+      *) wget -q --timeout=60 --tries=2 -O "$2" "$1" ;;
     esac
   else
     fail "neither curl nor wget is installed"

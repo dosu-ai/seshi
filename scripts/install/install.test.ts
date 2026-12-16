@@ -185,6 +185,20 @@ describe.skipIf(windows)("install.sh", () => {
     }
   });
 
+  it("gives up on a download that stalls instead of waiting for ever", async () => {
+    writeRelease(root, "1.2.3");
+    const args = join(dir, "curl-args");
+    // curl's exit code when a transfer stays under --speed-limit for --speed-time.
+    fake("curl", `echo "$@" >> "${args}"; exit 28`);
+    const ran = await install(["--base-url", base(), "--dir", join(dir, "bin")]);
+    expect(ran.code).not.toBe(0);
+    expect(readFileSync(args, "utf8")).toContain(
+      "--connect-timeout 30 --speed-limit 1024 --speed-time 60",
+    );
+    // wget, where there is no curl, gives up when nothing arrives for a minute.
+    expect(readFileSync(SCRIPT, "utf8")).toContain("--timeout=60 --tries=2");
+  });
+
   it("refuses an archive that does not match SHA256SUMS and installs nothing", async () => {
     const folder = writeRelease(root, "1.2.3");
     writeFileSync(

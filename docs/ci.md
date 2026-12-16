@@ -77,7 +77,7 @@ Then two steps around the agent:
 printf '%s' "$UPLOAD_TOKEN" | seshi login --server https://seshi.acme.com --token -
 
 # after it, in what runs after a failed job too (GitLab's after_script, for one)
-seshi upload --since 6h --in <the checkout> || true   # so logout runs even so
+seshi upload --since 6h --in <the checkout> || true   # a failed upload still lets logout run
 seshi logout --server https://seshi.acme.com
 ```
 

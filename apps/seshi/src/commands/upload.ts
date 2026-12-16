@@ -518,8 +518,15 @@ async function upload(
     }
     // `--in` leaves the rest out unlisted, as `--agent` does: in CI it may be someone else's.
     if (inFolders && !isIn(history.session, inFolders, host.platform)) {
+      // A transcript that names no folder is placed by the one it is kept under (Grok Build's).
       const kept = !history.session.cwd && !history.session.folders?.length && agent.keptFor;
-      if (!kept || !inFolders.some((folder) => kept(path, folder, host))) continue;
+      const where = kept
+        ? inFolders.map((folder) => [folder, kept(path, folder, host)] as const)
+        : [];
+      const at = where.find(([, found]) => found === "at")?.[0];
+      // Kept under `--in`'s own folder: judged as having run there, so the repo's rules apply.
+      if (at !== undefined) history.session.cwd = at;
+      else if (!where.some(([, found]) => found === "below")) continue;
     }
     if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
     const cwd = history.session.cwd;

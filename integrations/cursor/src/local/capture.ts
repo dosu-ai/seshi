@@ -158,15 +158,20 @@ export function cursorProjectName(folder: string): string {
   return folder.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
-/** Whether a transcript under `~/.cursor/projects/<name>/` is for `folder` or a folder below it,
- * by `<name>`: so a folder whose path goes on past `folder` with a `-`, `_` or `.` (a sibling
- * `app-old` of `app`) counts as below it too. */
-export function cursorTranscriptFor(path: string, folder: string, host: CaptureHost): boolean {
+/** Whether a transcript under `~/.cursor/projects/<name>/` is for `folder` itself or a folder
+ * below it, by `<name>`: so a folder whose path goes on past `folder` with a `-`, `_` or `.` (a
+ * sibling `app-old` of `app`) counts as below it too. */
+export function cursorTranscriptFor(
+  path: string,
+  folder: string,
+  host: CaptureHost,
+): "at" | "below" | undefined {
   const under = relative(join(cursorDir(host), "projects"), path);
-  if (under === "" || under.startsWith("..")) return false;
+  if (under === "" || under.startsWith("..")) return undefined;
   const name = cursorProjectName(under.split(sep)[0] ?? "");
   const want = cursorProjectName(folder);
-  return want !== "" && (name === want || name.startsWith(`${want}-`));
+  if (want === "") return undefined;
+  return name === want ? "at" : name.startsWith(`${want}-`) ? "below" : undefined;
 }
 
 export function locateCursorTranscript(sessionId: string, host: CaptureHost): string | undefined {
