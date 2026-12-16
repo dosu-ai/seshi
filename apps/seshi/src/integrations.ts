@@ -1,4 +1,5 @@
 import { BUILTIN_FORMATS, FormatRegistry, OTLP_GENAI, otlpGenAiFormat } from "@seshi/formats";
+import { amp } from "@seshi/integration-amp";
 import { antigravity } from "@seshi/integration-antigravity";
 import { claudeCode } from "@seshi/integration-claude-code";
 import { claudePlatform } from "@seshi/integration-claude-platform";
@@ -24,6 +25,7 @@ export const INTEGRATIONS: readonly Integration[] = [
   devin,
   droid,
   geminiCli,
+  amp,
   datadogTrajectory,
   claudePlatform,
 ];

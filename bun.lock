@@ -17,6 +17,7 @@
         "@seshi/config": "workspace:*",
         "@seshi/formats": "workspace:*",
         "@seshi/instance": "workspace:*",
+        "@seshi/integration-amp": "workspace:*",
         "@seshi/integration-claude-code": "workspace:*",
         "@seshi/integration-devin": "workspace:*",
         "@seshi/integration-opencode": "workspace:*",
@@ -57,6 +58,7 @@
         "@seshi/config": "workspace:*",
         "@seshi/formats": "workspace:*",
         "@seshi/instance": "workspace:*",
+        "@seshi/integration-amp": "workspace:*",
         "@seshi/integration-antigravity": "workspace:*",
         "@seshi/integration-claude-code": "workspace:*",
         "@seshi/integration-claude-platform": "workspace:*",
@@ -79,6 +81,13 @@
         "@seshi/sources": "workspace:*",
         "@seshi/sql": "workspace:*",
         "@seshi/store": "workspace:*",
+      },
+    },
+    "integrations/amp": {
+      "name": "@seshi/integration-amp",
+      "dependencies": {
+        "@seshi/kit": "workspace:*",
+        "@seshi/model": "workspace:*",
       },
     },
     "integrations/antigravity": {
@@ -530,6 +539,8 @@
     "@seshi/formats": ["@seshi/formats@workspace:packages/ts/formats"],
 
     "@seshi/instance": ["@seshi/instance@workspace:packages/ts/instance"],
+
+    "@seshi/integration-amp": ["@seshi/integration-amp@workspace:integrations/amp"],
 
     "@seshi/integration-antigravity": ["@seshi/integration-antigravity@workspace:integrations/antigravity"],
 

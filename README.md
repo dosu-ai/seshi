@@ -193,6 +193,7 @@ where seshi installs its hooks. seshi does not capture Grok Build's `grok` termi
 | Claude Code, Codex or Grok Build CLI in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
 | Any agent that writes OpenTelemetry GenAI spans | ✓ | The [OTLP endpoint](docs/otlp.md) |
 | Cursor Cloud Agents | ✓ | A [Cursor Cloud source](docs/cursor-cloud.md) polls Cursor's Cloud Agents API with a Cursor API key |
+| Amp (preview) | ✓ | [Import selected creator exports](docs/amp.md) into `seshi local` from a source checkout, manually or on a schedule |
 | Codex cloud, GitHub Copilot coding agent | — | |
 
 A new agent is an [integration](integrations).

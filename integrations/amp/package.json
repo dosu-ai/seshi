@@ -1,0 +1,15 @@
+{
+  "name": "@seshi/integration-amp",
+  "private": true,
+  "description": "Amp: whole JSON thread exports.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@seshi/kit": "workspace:*",
+    "@seshi/model": "workspace:*"
+  }
+}
