@@ -350,9 +350,9 @@ const atifLetta = lettaAdapter({
 export const ATIF_FORMAT: FormatAdapter = {
   ...atifLetta,
   split: splitAtif,
-  normalize(transcript, chunk) {
+  normalize(transcript, chunk, hints) {
     const unsupported = unsupportedAtifVersion(transcript);
     if (unsupported) throw new AtifInputError(unsupported);
-    return atifLetta.normalize(transcript, chunk);
+    return atifLetta.normalize(transcript, chunk, hints);
   },
 };
