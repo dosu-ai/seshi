@@ -45,7 +45,7 @@ A Bun workspace, laid out as in the design decisions (X3,
 | `scripts/` | Repository scripts: the layer check, the generators below, the hook timing check, the release build, npm packages and smoke test (`scripts/release/`), the install scripts (`scripts/install/`), the brand outliner (`scripts/brand/`) |
 | `deploy/compose/` | The Docker kit: Compose files that run the published image, with its `.env.example` and README. `scripts/docker-kit-smoke.sh` boots it |
 | `docs/` | The user docs; [`docs/README.md`](docs/README.md) is the index. `docs/seshi/` holds the design decisions and the build notes |
-| `site/` | The documentation site, published to GitHub Pages: Astro and Starlight, built from `docs/`, `spec/openapi.yaml` and `brand/`. The home page is `site/src/home.mdx`; every other page comes from `docs/`. It has its own `package.json` and lockfile, outside the workspace. `cd site && bun install && bun run dev` serves it |
+| `site/` | The documentation site at https://docs.dosu.dev/seshi/ (deployed from `site/` by Vercel, `site/vercel.json`; also published to GitHub Pages): Astro and Starlight, built from `docs/`, `spec/openapi.yaml` and `brand/`. The home page is `site/src/home.mdx`; every other page comes from `docs/`. It has its own `package.json` and lockfile, outside the workspace. `cd site && bun install && bun run dev` serves it |
 | `brand/` | The brand files and colour tokens ([`brand/README.md`](brand/README.md)) |
 
 Packages are layered, and `bun run check` runs the layer check (`scripts/check-layers.ts`)
@@ -97,6 +97,17 @@ bun scripts/bench/ingest.ts --backlog --sessions 60 --turns 1500 --result-chars 
 `--backlog` uploads every session to an API-only server first, then starts the worker on them,
 so the samples are the worker catching up alone. `--result-chars` adds that many characters to
 each tool result. The summary counts the LanceDB compactions the server logged, by trigger.
+
+`--session-mb` sends one session of about that many MB instead, to find the size of session a
+change lets the server take and what it costs: whole, as a backfill or a first upload sends it,
+or with `--chunk-mb` in pieces as the uploader sends a live session. The summary says whether
+the server stored it (`refused` names the error and the offset it stopped at), each piece's
+latency (`piece_ms`) and the server's peak memory:
+
+```sh
+bun scripts/bench/ingest.ts --session-mb 128 --result-chars 8000              # whole
+bun scripts/bench/ingest.ts --session-mb 600 --chunk-mb 8 --result-chars 8000 # in pieces
+```
 
 ## Scenarios
 

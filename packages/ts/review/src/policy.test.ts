@@ -209,7 +209,7 @@ describe("loadPolicy", () => {
     });
     expect(policy.decision.provider).toMatchObject({
       kind: "gemini-decisions",
-      model: "gemini-decision-1",
+      model: "gemini-decision-2",
       endpoint: "https://generativelanguage.googleapis.com",
     });
     expect((policy.decision.provider as GeminiDecisions).instructions).toContain(

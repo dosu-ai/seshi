@@ -1,0 +1,60 @@
+[
+  {
+    "id": "d2000004",
+    "model": "claude-opus-9",
+    "provider": "anthropic",
+    "usage": {
+      "input_tokens": 12,
+      "output_tokens": 180,
+      "cache_read_input_tokens": 0,
+      "cache_creation_input_tokens": 5200,
+      "cache_creation_1h_input_tokens": 5200,
+      "total_tokens": 5392
+    },
+    "stop_reason": "toolUse",
+    "request_id": "msg_01Usage0001"
+  },
+  {
+    "id": "d2000006",
+    "model": "claude-opus-9",
+    "provider": "anthropic",
+    "usage": {
+      "input_tokens": 40,
+      "output_tokens": 25,
+      "cache_read_input_tokens": 5200,
+      "cache_creation_input_tokens": 0,
+      "total_tokens": 5265
+    },
+    "stop_reason": "stop",
+    "request_id": "msg_01Usage0002"
+  },
+  {
+    "id": "d2000009",
+    "model": "gpt-9-2026-11-20",
+    "provider": "openai",
+    "usage": {
+      "input_tokens": 900,
+      "output_tokens": 60,
+      "cache_read_input_tokens": 4800,
+      "cache_creation_input_tokens": 0,
+      "reasoning_tokens": 32,
+      "total_tokens": 5760
+    },
+    "stop_reason": "toolUse",
+    "request_id": "resp_Usage0003"
+  },
+  {
+    "id": "d2000012",
+    "model": "gpt-9",
+    "provider": "openai",
+    "usage": {
+      "input_tokens": 150,
+      "output_tokens": 14,
+      "cache_read_input_tokens": 5632,
+      "cache_creation_input_tokens": 0,
+      "reasoning_tokens": 0,
+      "total_tokens": 5796
+    },
+    "stop_reason": "stop"
+  }
+]
