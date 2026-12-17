@@ -159,14 +159,14 @@ seshi init --serverless --url s3://<bucket>/<prefix> --region <region> --owner <
 seshi admin config pull seshi-config
 ```
 
-Offer to review `seshi-config/seshi.toml` (redaction packs, model review, search; see [Configuration](config.md)). Store model review keys as `{ env = "NAME" }`, never literal values. Preview and apply with:
+Offer to review `seshi-config/seshi.toml` (redaction packs, model review, search; see [Configuration](https://github.com/dosu-ai/seshi/blob/main/docs/config.md)). Store model review keys as `{ env = "NAME" }`, never literal values. Preview and apply with:
 
 ```sh
 seshi admin config push seshi-config --dry-run
 seshi admin config push seshi-config
 ```
 
-Each team member needs their own bucket credentials scoped to their `owners/<name>/` prefix where supported (see [Example AWS IAM policies](serverless.md#example-aws-iam-policies); R2, Azure, and GCS do not support per-prefix credential scoping).
+Each team member needs their own bucket credentials scoped to their `owners/<name>/` prefix where supported (see [Example AWS IAM policies](https://github.com/dosu-ai/seshi/blob/main/docs/serverless.md#example-aws-iam-policies); R2, Azure, and GCS do not support per-prefix credential scoping).
 
 Prepare an onboarding snippet for the admin to share with teammates:
 
@@ -274,7 +274,7 @@ test -s "$f" && echo "already saved" || ( umask 077; set -C
   else rm -f "$f.new"; exit 1; fi )
 ```
 
-With an IdP, use `seshi invite --email <address>` (or omit arguments to allow any IdP member). Track redemptions with `seshi tokens ls --kind invite --all`. Once all members have joined, the admin can disable org-key auth by setting `auth.org_key.enabled = false` ([Configuration](config.md)).
+With an IdP, use `seshi invite --email <address>` (or omit arguments to allow any IdP member). Track redemptions with `seshi tokens ls --kind invite --all`. Once all members have joined, the admin can disable org-key auth by setting `auth.org_key.enabled = false` ([Configuration](https://github.com/dosu-ai/seshi/blob/main/docs/config.md)).
 
 Proceed to [Step 4](#4-wire-in-the-agents).
 
@@ -325,7 +325,7 @@ seshi capture install <agents…> --json
 - **Claude Code plugin:** If you are running inside Claude Code with the Seshi plugin installed, the plugin already provides hooks and `/session-capture`. Omit `claude-code` from `capture install` (skip `install` if no other agents are selected) and offer to add `"statusLine": {"type": "command", "command": "seshi statusline"}` to `~/.claude/settings.json`.
 - Remind the developer to restart pi and OpenCode after installation; note the optional Grok Build status bar extension.
 
-Offer to configure the read-only MCP server ([MCP server](agents.md)):
+Offer to configure the read-only MCP server ([MCP server](https://github.com/dosu-ai/seshi/blob/main/docs/agents.md)):
 
 - **Claude Code:** `claude mcp add --scope user seshi -- seshi mcp`
 - **Codex:** `codex mcp add seshi -- seshi mcp`
