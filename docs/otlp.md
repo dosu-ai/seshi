@@ -4,6 +4,7 @@ Seshi ingests OpenTelemetry data over OTLP/HTTP at `POST /otlp/v1/traces` and `P
 
 - **Claude Console OpenTelemetry destinations**, which trace every Messages API request and Managed Agents session.
 - **Claude Code telemetry**, including log events and beta traces ([Set up Claude Code](#set-up-claude-code)).
+- **Devin CLI telemetry**, exported as log events from local sessions ([Set up Devin CLI](#set-up-devin-cli)).
 - **OpenTelemetry GenAI producers** that follow the `gen_ai.*` semantic conventions.
 
 `POST /otlp/v1/metrics` returns `200` and discards the payload. This prevents exporters that send all signals to a single endpoint (such as Claude Code) from retrying or logging delivery errors. Seshi stores conversation sessions, and the counters that Claude Code tracks via metrics (tokens, cost, lines, commits) are already reported per request in its log events.
