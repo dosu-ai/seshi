@@ -1,5 +1,5 @@
 ---
-/** The header's links: back to the Dosu docs this site sits inside, then Starlight's own. */
+/** Link back to Dosu Docs alongside Starlight's social links. */
 import Default from "@astrojs/starlight/components/SocialIcons.astro";
 import { SITE } from "../../site.config.ts";
 ---
@@ -9,13 +9,24 @@ import { SITE } from "../../site.config.ts";
 
 <style>
   .seshi-parent {
-    font-size: var(--sl-text-sm);
-    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    height: var(--seshi-header-control);
+    padding-inline: 0.5rem;
+    font-size: 0.85rem;
+    font-weight: 550;
     color: var(--sl-color-gray-2);
     white-space: nowrap;
     text-decoration: none;
+    border-radius: var(--seshi-control-radius);
   }
   .seshi-parent:hover {
     color: var(--sl-color-white);
+    background: var(--seshi-surface-hover);
+  }
+  @media (max-width: 56rem) {
+    .seshi-parent {
+      display: none;
+    }
   }
 </style>
