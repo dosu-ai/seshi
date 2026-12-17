@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  convertCallouts,
   rewriteHref,
   rewriteLinks,
   type SiteContext,
@@ -91,6 +92,57 @@ describe("splitPage", () => {
 
   it("fails on a page with no first-level heading", () => {
     assert.throws(() => splitPage("## Only a section\n"), /no first-level heading/);
+  });
+});
+
+describe("convertCallouts", () => {
+  it("converts GitHub-Flavored Markdown alerts to Starlight asides outside code blocks", () => {
+    const md = [
+      "> [!NOTE]",
+      "> First line.",
+      "> Second line.",
+      "",
+      "> [!IMPORTANT]",
+      "> Critical detail.",
+      "",
+      "1. Step one",
+      "   > [!WARNING]",
+      "   > Indented warning.",
+      "",
+      "```md",
+      "> [!WARNING]",
+      "> Inside code fence.",
+      "```not-a-closing-fence",
+      "> [!NOTE]",
+      "> Still inside code fence.",
+      "```",
+    ].join("\n");
+    assert.equal(
+      convertCallouts(md),
+      [
+        ":::note",
+        "First line.",
+        "Second line.",
+        ":::",
+        "",
+        ":::note[Important]",
+        "Critical detail.",
+        ":::",
+        "",
+        "1. Step one",
+        "   :::caution",
+        "   Indented warning.",
+        "   :::",
+        "",
+        "```md",
+        "> [!WARNING]",
+        "> Inside code fence.",
+        "```not-a-closing-fence",
+        "> [!NOTE]",
+        "> Still inside code fence.",
+        "```",
+      ].join("\n"),
+    );
   });
 });
 

@@ -1,4 +1,4 @@
-# Capturing agents in CI
+# Capture in CI
 
 A coding agent that a CI job runs (a review of every pull request, a nightly fix) works on a
 machine that is gone when the job ends, so no hook or background uploader is left to send its

@@ -21,6 +21,9 @@ export interface NormalizeHints {
   /** With a chunk: the time of the session's last record stored before it, which the chunk's
    * records follow until one of them is dated. */
   after?: Date;
+  /** The most code points normalization keeps of one tool result or one tool call's arguments
+   * (`[limits] max_tool_chars`): `DEFAULT_MAX_TOOL_CHARS` when absent, `null` for no cap. */
+  max_tool_chars?: number | null;
 }
 
 /** A top-level key's value in a document's head: its kind, and the text of a string. */
