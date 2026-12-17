@@ -58,6 +58,7 @@ import {
   type Writer,
 } from "@seshi/model";
 import {
+  collectGarbage,
   DEFAULT_LIMITS,
   finishTombstone,
   getSession,
@@ -254,6 +255,113 @@ async function readJson(
   return parsed as Record<string, unknown>;
 }
 
+/** The media type of an upload sent as NDJSON: a first line with the upload's fields as JSON
+ * object (all but `transcript`), then the transcript itself, as it is on disk. */
+export const NDJSON_UPLOAD = "application/x-ndjson";
+
+/** The ways `POST /v1/sessions` takes an upload, as `GET /v1/auth/config` names them. */
+export const UPLOAD_BODIES = ["json", "ndjson"] as const;
+
+/** The largest NDJSON upload that `max_upload_bytes` of transcript can make: the transcript is
+ * not escaped, so only the first line comes on top. */
+export function maxNdjsonBytes(maxUploadBytes: number): number {
+  return maxUploadBytes + ENVELOPE_FIELDS_ALLOWANCE;
+}
+
+function isNdjson(request: Request): boolean {
+  const type = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+  return type === NDJSON_UPLOAD;
+}
+
+/** An NDJSON body of more bytes than this (inflated) is followed by a garbage collection. */
+const NDJSON_COLLECT_FROM = 32 * 1024 * 1024;
+
+/** An NDJSON upload's fields, with the rest of the body as its `transcript`. The body is never
+ * held as JSON: its bytes become the transcript's text as they arrive (decoded chunk by chunk,
+ * so a raw upload's bytes are not kept beside the text), and the first line alone is parsed. */
+
+async function readNdjsonUpload(
+  request: Request,
+  max: number,
+  onBytes?: (total: number) => void,
+): Promise<Record<string, unknown>> {
+  const declared = Number(request.headers.get("content-length") ?? Number.NaN);
+  if (Number.isFinite(declared) && declared > max) throw tooLarge(max);
+  const encoding = request.headers.get("content-encoding")?.toLowerCase();
+  if (encoding && encoding !== "identity" && encoding !== "gzip") {
+    throw new HttpError(415, "unsupported_encoding", `Content-Encoding ${encoding} not supported`);
+  }
+  // Decoded as it arrives (inflated first, when gzipped), never held as bytes and text at once.
+  const parts: string[] = [];
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  const take = (chunk: Uint8Array) => {
+    bytes += chunk.byteLength;
+    parts.push(decoder.decode(chunk, { stream: true }));
+  };
+  const stream = request.body;
+  if (stream && encoding === "gzip") {
+    await inflateCapped(
+      stream,
+      { wire: max, inflated: max },
+      {
+        wire: () => tooLarge(max),
+        inflated: () => tooLarge(max),
+        invalid: () => new HttpError(400, "bad_encoding", "body is not valid gzip"),
+      },
+      onBytes,
+      take,
+    );
+  } else if (stream) {
+    const reader = stream.getReader();
+    let length = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      try {
+        if (length > max) throw tooLarge(max);
+        onBytes?.(length);
+      } catch (err) {
+        await reader.cancel().catch(() => {});
+        throw err;
+      }
+      take(value);
+    }
+  }
+  parts.push(decoder.decode());
+  const text = parts.join("");
+  parts.length = 0;
+  // The decoded parts, now joined into one string, are garbage the runtime would keep until its
+  // heap grew: for a long body, as much again as the log.
+  if (bytes > NDJSON_COLLECT_FROM) collectGarbage();
+  const newline = text.indexOf("\n");
+  if (newline < 0) {
+    throw new HttpError(400, "bad_json", "an NDJSON upload starts with a line of its fields");
+  }
+  let fields: unknown;
+  try {
+    fields = JSON.parse(text.slice(0, newline));
+  } catch {
+    throw new HttpError(400, "bad_json", "the first line of an NDJSON upload is not valid JSON");
+  }
+  if (typeof fields !== "object" || fields === null || Array.isArray(fields)) {
+    throw new HttpError(
+      400,
+      "bad_json",
+      "the first line of an NDJSON upload must be a JSON object",
+    );
+  }
+  if ("transcript" in fields) {
+    throw new HttpError(
+      400,
+      "bad_field",
+      "an NDJSON upload's transcript is the body after its first line, not a field",
+    );
+  }
+  return { ...(fields as Record<string, unknown>), transcript: text.slice(newline + 1) };
+}
+
 function optionalStrings<K extends string>(
   body: Record<string, unknown>,
   keys: readonly K[],
@@ -392,6 +500,7 @@ export function createApp(instance: Instance) {
   const aliases = auth.aliases;
   const routes: Route[] = [];
   const bodyLimit = maxBodyBytes(instance.limits.max_upload_bytes);
+  const ndjsonLimit = maxNdjsonBytes(instance.limits.max_upload_bytes);
   const ingest = new IngestGate(
     instance.limits.max_concurrent_ingest ?? (DEFAULT_LIMITS.max_concurrent_ingest as number),
     instance.limits.max_ingest_bytes ?? (DEFAULT_LIMITS.max_ingest_bytes as number),
@@ -538,7 +647,9 @@ export function createApp(instance: Instance) {
 
   if (!instance.api) return { fetch: dispatch(routes), auth, pipeline };
 
-  route("GET", "/v1/auth/config", () => json({ version: VERSION, ...auth.modes() }));
+  route("GET", "/v1/auth/config", () =>
+    json({ version: VERSION, ...auth.modes(), uploads: UPLOAD_BODIES }),
+  );
 
   route("POST", "/v1/auth/exchange", async ({ request }) => {
     const body = await readJson(request, 64 * 1024);
@@ -637,7 +748,9 @@ export function createApp(instance: Instance) {
     principal: Principal,
     ticket: IngestTicket,
   ): Promise<Response> {
-    const body = await readJson(request, bodyLimit, ticket.reach);
+    const body = isNdjson(request)
+      ? await readNdjsonUpload(request, ndjsonLimit, ticket.reach)
+      : await readJson(request, bodyLimit, ticket.reach);
     // Before seshi 0.16 the format was sent as `agent` and the encoding as `format`: a body
     // with `agent` is read that way, so uploaders installed before keep working.
     const legacy = body.agent !== undefined;

@@ -35,9 +35,9 @@ import {
 import { join } from "node:path";
 import { type CaptureHost, keptSessionDir, type TranscriptComposer } from "@seshi/kit";
 
-/** The most of one result kept, in characters: the head and the tail, with the cut marked. The
- * normalizer keeps less of each result in the stored session (2,500 characters); this bounds what
- * waits on the machine and what is redacted before upload. */
+/** The most of one result kept, in characters: the head and the tail, with the cut marked. This
+ * bounds what waits on the machine and what is redacted before upload; the normalizer keeps what
+ * arrives whole, up to `limits.max_tool_chars`. */
 export const RESULT_MAX_CHARS = 32_000;
 
 /** The hook events that keep a result. */

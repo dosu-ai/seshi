@@ -1,0 +1,185 @@
+---
+import config from "virtual:starlight/user-config";
+import LanguageSelect from "virtual:starlight/components/LanguageSelect";
+import Search from "virtual:starlight/components/Search";
+import SiteTitle from "virtual:starlight/components/SiteTitle";
+import SocialIcons from "virtual:starlight/components/SocialIcons";
+import ThemeSelect from "virtual:starlight/components/ThemeSelect";
+import { SITE } from "../../site.config.ts";
+
+const shouldRenderSearch =
+  config.pagefind || config.components.Search !== "@astrojs/starlight/components/Search.astro";
+
+const pathname = Astro.url.pathname.endsWith("/") ? Astro.url.pathname : `${Astro.url.pathname}/`;
+const navItems = [
+  { label: "Install", href: `${SITE.base}/install/` },
+  { label: "Capture", href: `${SITE.base}/capture/` },
+  { label: "Server", href: `${SITE.base}/server/` },
+  { label: "MCP", href: `${SITE.base}/agents/` },
+  { label: "API", href: `${SITE.base}/api/` },
+];
+---
+
+<div class="seshi-header">
+  <div class="left-group">
+    <SiteTitle />
+    <nav class="top-nav" aria-label="Primary documentation">
+      {navItems.map((item) => {
+        const active =
+          item.href === `${SITE.base}/api/`
+            ? pathname.startsWith(item.href)
+            : pathname === item.href;
+        return (
+          <a
+            href={item.href}
+            class:list={["top-nav-link", { active }]}
+            aria-current={active ? "page" : undefined}
+          >
+            {item.label}
+          </a>
+        );
+      })}
+    </nav>
+  </div>
+  <div class="search-slot sl-flex print:hidden">{shouldRenderSearch && <Search />}</div>
+  <div class="right-group print:hidden">
+    <div class="sl-flex social-icons"><SocialIcons /></div>
+    <ThemeSelect />
+    <LanguageSelect />
+  </div>
+</div>
+
+<style>
+  .seshi-header,
+  .left-group,
+  .top-nav,
+  .right-group,
+  .social-icons {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+  }
+
+  .seshi-header {
+    height: 100%;
+    gap: var(--sl-nav-gap);
+  }
+
+  :global(html:not([data-has-sidebar])) .seshi-header {
+    max-width: 74rem;
+    margin-inline: auto;
+  }
+
+  .top-nav {
+    display: none;
+    gap: 0.25rem;
+  }
+
+  .top-nav-link {
+    display: inline-flex;
+    align-items: center;
+    height: var(--seshi-header-control);
+    padding-inline: 0.625rem;
+    border-radius: var(--seshi-control-radius);
+    font-size: 0.875rem;
+    font-weight: 550;
+    color: var(--sl-color-gray-2);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .top-nav-link:hover {
+    color: var(--sl-color-white);
+    background: var(--seshi-surface-hover);
+  }
+
+  .top-nav-link.active {
+    color: var(--sl-color-text-accent);
+    background: var(--seshi-surface-hover);
+    font-weight: 650;
+  }
+
+  .search-slot {
+    flex: 1;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+
+  .search-slot :global(button[data-open-modal]),
+  .right-group :global(select) {
+    height: var(--seshi-header-control);
+    padding-block: 0;
+  }
+
+  .social-icons :global(a) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--seshi-header-control);
+    height: var(--seshi-header-control);
+    padding: 0;
+    margin: 0;
+    color: var(--sl-color-gray-2);
+    border-radius: var(--seshi-control-radius);
+  }
+
+  .social-icons :global(a:hover) {
+    color: var(--sl-color-white);
+    background: var(--seshi-surface-hover);
+  }
+
+  .social-icons {
+    gap: 0.5rem;
+  }
+
+  .social-icons::after {
+    content: "";
+    height: 1.25rem;
+    border-inline-end: 1px solid var(--seshi-border-strong);
+  }
+
+  @media (min-width: 68rem) {
+    .top-nav {
+      display: flex;
+    }
+  }
+
+  @media (min-width: 50rem) {
+    .search-slot :global(button[data-open-modal]) {
+      max-width: 20rem;
+      background: var(--seshi-surface-subtle);
+      border-color: var(--seshi-border-strong);
+      border-radius: var(--seshi-control-radius);
+    }
+
+    .search-slot :global(button[data-open-modal]:hover) {
+      border-color: var(--sl-color-gray-3);
+    }
+  }
+
+  @media (width < 50rem) {
+    .seshi-header {
+      gap: 0.75rem;
+    }
+
+    :global(html[data-has-sidebar]) .right-group {
+      display: none;
+    }
+
+    .search-slot :global(button[data-open-modal]) {
+      width: var(--seshi-header-control);
+      justify-content: center;
+      padding: 0;
+    }
+
+    .right-group :global(select) {
+      font-size: 0.875rem;
+    }
+  }
+
+  @media (max-width: 25rem) {
+    .social-icons {
+      display: none;
+    }
+  }
+</style>

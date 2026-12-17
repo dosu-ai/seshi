@@ -1,0 +1,145 @@
+---
+import { SITE } from "../../site.config.ts";
+import pages from "../generated/pages.json";
+
+const { entry, id } = Astro.locals.starlightRoute;
+const slug = id === "" ? "index" : id.replace(/\/$/, "");
+const markdownSlugs = new Set(["index", ...pages.flatMap((group) => group.pages.map((p) => p.slug))]);
+const hasMarkdown = markdownSlugs.has(slug);
+const mdHref = `${SITE.base}/${slug}.md`;
+---
+
+<div class="seshi-page-header">
+  <h1 id="_top">{entry.data.title}</h1>
+  {hasMarkdown && (
+    <div class="seshi-page-actions print:hidden">
+      <button type="button" class="seshi-md-btn" data-copy-md={mdHref}>
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+        </svg>
+        <span class="seshi-md-btn-label">Copy Markdown</span>
+      </button>
+      <a class="seshi-md-link" href={mdHref} title="Open raw Markdown">
+        View .md
+      </a>
+      <span class="sr-only" aria-live="polite" data-copy-md-status></span>
+    </div>
+  )}
+</div>
+
+<script>
+  // Add a keyboard tab stop only when a code block overflows horizontally.
+  const codeObserver = new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      if (target.scrollWidth > target.clientWidth) target.setAttribute("tabindex", "0");
+      else target.removeAttribute("tabindex");
+    }
+  });
+  document.querySelectorAll(".expressive-code pre").forEach((pre) => codeObserver.observe(pre));
+
+  document.querySelectorAll<HTMLButtonElement>("[data-copy-md]").forEach((btn) => {
+    const url = btn.dataset.copyMd;
+    const label = btn.querySelector(".seshi-md-btn-label");
+    const status = btn.parentElement?.querySelector<HTMLElement>("[data-copy-md-status]");
+    if (!url || !label) return;
+    const prev = label.textContent;
+    let reset: number;
+    btn.addEventListener("click", async () => {
+      clearTimeout(reset);
+      try {
+        if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+          const blobPromise = fetch(url)
+            .then((res) => {
+              if (!res.ok) throw new Error("fetch failed");
+              return res.text();
+            })
+            .then((text) => new Blob([text], { type: "text/plain" }));
+          await navigator.clipboard.write([new ClipboardItem({ "text/plain": blobPromise })]);
+        } else {
+          const res = await fetch(url);
+          if (!res.ok) throw new Error("fetch failed");
+          await navigator.clipboard.writeText(await res.text());
+        }
+        label.textContent = "Copied";
+        btn.dataset.copied = "true";
+        if (status) status.textContent = "Page Markdown copied to clipboard.";
+      } catch {
+        delete btn.dataset.copied;
+        label.textContent = "Copy failed";
+        if (status) status.textContent = "Could not copy Markdown. Use View .md instead.";
+      }
+      reset = window.setTimeout(() => {
+        label.textContent = prev;
+        delete btn.dataset.copied;
+        if (status) status.textContent = "";
+      }, 1800);
+    });
+  });
+</script>
+
+<style>
+  .seshi-page-header,
+  .seshi-page-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .seshi-page-header {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.875rem 1rem;
+  }
+
+  h1 {
+    font-size: var(--sl-text-h1);
+    color: var(--sl-color-white);
+    line-height: var(--sl-line-height-headings);
+    letter-spacing: -0.03em;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+
+  .seshi-md-btn,
+  .seshi-md-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-height: 2rem;
+    font: 550 0.8125rem/1.25 var(--sl-font);
+    padding: 0.375rem 0.625rem;
+    border-radius: var(--seshi-control-radius);
+    border: 1px solid var(--seshi-border-strong);
+    background: var(--sl-color-bg);
+    color: var(--sl-color-gray-2);
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .seshi-md-btn {
+    min-width: 9rem;
+  }
+
+  .seshi-md-btn:hover,
+  .seshi-md-link:hover {
+    color: var(--sl-color-white);
+    background: var(--seshi-surface-hover);
+  }
+
+  .seshi-md-btn[data-copied="true"] {
+    color: var(--sl-color-text-accent);
+    background: var(--seshi-accent-subtle);
+  }
+</style>
