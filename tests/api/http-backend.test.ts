@@ -375,3 +375,106 @@ describe("a 409 that is not an offset mismatch", () => {
     await expect(refused).rejects.toMatchObject({ status: 409, code: "no_storage" });
   });
 });
+
+describe("uploads sent as NDJSON", () => {
+  /** An `HttpSeshi` over the server that records each request's path and media type, with
+   * `config` standing in for what `GET /v1/auth/config` answers when given. */
+  function watched(
+    options: { ndjsonFrom?: number; config?: unknown; refuse?: number; code?: string } = {},
+  ) {
+    const app = createApp({
+      store,
+      storage: { url: store.url },
+      tokens: [{ token: TOKEN, owner: "acme" }],
+    });
+    const seen: string[] = [];
+    const client = new HttpSeshi({
+      server: "http://seshi.test",
+      token: TOKEN,
+      gzipFrom: 1024,
+      ndjsonFrom: options.ndjsonFrom ?? 1024,
+      fetch: async (input, init) => {
+        const path = new URL(input).pathname;
+        const type = new Headers(init?.headers).get("content-type");
+        seen.push(`${init?.method ?? "GET"} ${path}${type ? ` ${type}` : ""}`);
+        if (path === "/v1/auth/config" && options.config !== undefined) {
+          return Response.json(options.config);
+        }
+        if (type === "application/x-ndjson" && options.refuse) {
+          return Response.json(
+            { error: { code: options.code ?? "bad_json", message: "no" } },
+            { status: options.refuse },
+          );
+        }
+        return app.fetch(new Request(input, init));
+      },
+    });
+    return { client, seen };
+  }
+  const upload = (session_id: string, text = CLAUDE) => ({
+    format: "claude-code",
+    session_id,
+    transcript: text,
+  });
+
+  it("sends a long log as NDJSON to a server that takes it, asking it once, and gets what JSON gets", async () => {
+    const { client, seen } = watched();
+    const a = stored(await client.ingest(upload("n1")));
+    await client.ingest(upload("n2"));
+    expect(seen).toEqual([
+      "GET /v1/auth/config",
+      "POST /v1/sessions application/x-ndjson",
+      "POST /v1/sessions application/x-ndjson",
+    ]);
+    const b = stored(await http.ingest(upload("n3")));
+    expect(a).toMatchObject({
+      records_total: b.records_total,
+      prefix_sha256: b.prefix_sha256,
+      bytes_total: b.bytes_total,
+    });
+  });
+
+  it("answers an NDJSON upload's own 400 as it is, without going back to JSON", async () => {
+    const { client, seen } = watched({ refuse: 400, code: "bad_field" });
+    await expect(client.ingest(upload("b1"))).rejects.toThrow();
+    await expect(client.ingest(upload("b2"))).rejects.toThrow();
+    expect(seen).toEqual([
+      "GET /v1/auth/config",
+      "POST /v1/sessions application/x-ndjson",
+      "POST /v1/sessions application/x-ndjson",
+    ]);
+  });
+
+  it("sends JSON for a short log, a json document, and to a server that does not list ndjson", async () => {
+    const short = watched({ ndjsonFrom: 1 << 20 });
+    await short.client.ingest(upload("s1"));
+    expect(short.seen).toEqual(["POST /v1/sessions application/json"]);
+    const old = watched({ config: { version: "0.70.0", org_key: true, oidc: null } });
+    stored(await old.client.ingest(upload("s2")));
+    expect(old.seen).toEqual(["GET /v1/auth/config", "POST /v1/sessions application/json"]);
+  });
+
+  it("sends JSON, and asks again next time, when the server's answer cannot be read", async () => {
+    const { client, seen } = watched({ config: null });
+    stored(await client.ingest(upload("e1")));
+    stored(await client.ingest(upload("e2")));
+    expect(seen).toEqual([
+      "GET /v1/auth/config",
+      "POST /v1/sessions application/json",
+      "GET /v1/auth/config",
+      "POST /v1/sessions application/json",
+    ]);
+  });
+
+  it("falls back to JSON, and stays there, when the NDJSON body is refused as a bad request", async () => {
+    const { client, seen } = watched({ refuse: 400 });
+    stored(await client.ingest(upload("f1")));
+    await client.ingest(upload("f2"));
+    expect(seen).toEqual([
+      "GET /v1/auth/config",
+      "POST /v1/sessions application/x-ndjson",
+      "POST /v1/sessions application/json",
+      "POST /v1/sessions application/json",
+    ]);
+  });
+});

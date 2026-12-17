@@ -41,7 +41,7 @@ export const DEFAULT_MODELS: Readonly<Partial<Record<ReviewProvider, string>>> =
   anthropic: DEFAULT_REVIEW_MODEL,
   typesafe: "jev-latest",
   "openai-decisions": "gpt-6-luna",
-  "gemini-decisions": "gemini-decision-1",
+  "gemini-decisions": "gemini-decision-2",
 };
 
 export const DEFAULT_BASE_URLS: Readonly<Partial<Record<ReviewProvider, string>>> = {
@@ -64,11 +64,9 @@ export interface Thresholds {
  * cases (0.88 on true drops with five cases), while it never scored ordinary work above 0.8, so
  * drop sits between them. OpenAI's probabilities run higher on the same parts: it flags with
  * confidence, so its redact threshold is high, and its drop threshold sits just above it.
- * On seshi's 14 built-in fixtures, Gemini Decision 1 scored true drops 0.90 to 0.98 and
- * everything else at most 0.09, with four or six drop cases alike, and scored redacts 0.64 to 1
- * against at most 0.28 for allows. Its drop threshold sits well below its lowest true drop, since
- * the gap is wide, and its redact threshold sits midway. A likely drop below the drop threshold
- * is still redacted, never allowed. */
+ * Gemini's values were set on Gemini Decision 1 and rechecked on Gemini Decision 2, which
+ * scored true drops well above 0.75 and everything else well below 0.5 (docs/model-review.md).
+ * A likely drop below the drop threshold is still redacted, never allowed. */
 export const DEFAULT_THRESHOLDS: Readonly<Partial<Record<ReviewProvider, Thresholds>>> = {
   typesafe: { drop: 0.85, redact: 0.5 },
   "openai-decisions": { drop: 0.91, redact: 0.9 },
