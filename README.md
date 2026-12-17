@@ -158,7 +158,8 @@ seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --owner a
 seshi capture install
 ```
 
-Everything else is in [docs/](docs/README.md).
+Everything else is in [docs/](docs/README.md), also published with search and the HTTP API's
+reference at [docs.dosu.dev/seshi](https://docs.dosu.dev/seshi/).
 
 ## How it works
 

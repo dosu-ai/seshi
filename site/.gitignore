@@ -7,3 +7,7 @@ public/
 dist/
 .astro/
 node_modules/
+# The build laid out for Vercel (scripts/stage-vercel.ts).
+dist-vercel/
+# Redirect stubs published to GitHub Pages (scripts/stage-gh-pages-redirects.ts).
+dist-gh-pages/

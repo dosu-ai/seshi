@@ -801,7 +801,7 @@ describe("review", () => {
     const { decision: d } = resolveSteps(config.review.policies[0] as ReviewPolicy);
     expect(d).toMatchObject({
       provider: "gemini-decisions",
-      model: "gemini-decision-1",
+      model: "gemini-decision-2",
       base_url: "https://generativelanguage.googleapis.com/v1beta",
       timeout_ms: 10_000,
       thresholds: { drop: 0.75, redact: 0.5 },

@@ -1,0 +1,32 @@
+# Guards the uploader's first upload of a long session. It used to go whole, so a session the
+# machine first saw past the server's caps ([limits] max_records, max_records_bytes: a backfill,
+# a moved transcript) was refused for good with 422 too_large, though the same session captured
+# as it grew went up in chunks. Here the caps and the uploader's piece size are small, so a few
+# dozen turns stand in for hundreds of MB.
+name: a long session goes up in pieces
+description: >
+  A session of 60 turns, far past the server's record cap, is first uploaded when already that
+  long, as a backfill sends one. It goes up in one pass: its first piece at offset 0, the
+  rest as chunks, each under the cap. Its transcript then moves, and the whole log goes again
+  in pieces as a replace. The stored session matches the transcript each time.
+guards: "the first upload of a long session goes in pieces"
+setup:
+  server: | # a whole upload of 60 turns is far past this
+    [limits]
+    max_records = 60
+  chunk_bytes: 16384
+steps:
+  - turns: { session: long, count: 60 }
+  - pass
+  - expect:
+      pass: { failed: 0 }
+      sessions:
+        long: { server: present, matches-transcript: true, sent-all: true, doctor: ok }
+  - move-transcript: { session: long, to: code/moved, hook: none }
+  - turns: { session: long, count: 1, hook: none }
+  - pass
+  - expect:
+      pass: { failed: 0 }
+      sessions:
+        long: { server: present, matches-transcript: true, sent-all: true, doctor: ok }
+  - settle
