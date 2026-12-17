@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { type FormatRegistry, NormalizeError } from "@seshi/formats";
 import {
   type AppliedEnvelope,
+  DEFAULT_MAX_TOOL_CHARS,
   type DroppedPrefix,
   EMPTY_PREFIX_SHA256,
   type Envelope,
@@ -67,6 +68,7 @@ import {
   getSession,
   getTrace,
   type IngestMetadata,
+  type IngestResult,
   ingest,
   recordProgress,
   type StubInput,
@@ -74,6 +76,7 @@ import {
   type WriteContext,
 } from "./ingest";
 import { DEFAULT_LIMITS, type Limits } from "./limits";
+import { collectGarbage } from "./memory";
 import { storedLinks } from "./pull-requests";
 import { redactSpanPart } from "./spans";
 import {
@@ -108,6 +111,9 @@ export interface PipelineOptions {
   filter?: FilterSetting;
   /** Size caps, config's `[limits]`; `DEFAULT_LIMITS` when omitted. */
   limits?: Readonly<Limits>;
+  /** A new session's whole jsonl log longer than this is written in pieces of at most this
+   * many bytes, as an uploader sends it in chunks (`PIECE_BYTES` when omitted). */
+  pieceBytes?: number;
   /** Stage 1; `permissiveAuthorizer()` when omitted. */
   authorizer?: Authorizer;
   /** Stage 5; `noReview()` when omitted. */
@@ -172,6 +178,53 @@ const NOTHING: ShippedState = {
 };
 
 const PLAN_ATTEMPTS = 3;
+
+/** The size of the pieces a long whole log is written in: an uploader's default chunk. Only one
+ * piece is ever normalized at a time, so a write's memory follows this, not the log's size. */
+export const PIECE_BYTES = 8 * 1024 * 1024;
+
+/** One piece of a whole log: its text is `text.slice(start, end)`, `offset` bytes in. */
+interface Piece {
+  start: number;
+  end: number;
+  offset: number;
+}
+
+/** A log cut into pieces of at most `max` bytes, each ending at a line end (a line longer than
+ * `max` is a piece of its own); `undefined` when it fits in one piece. */
+export function piecesOf(text: string, max: number): Piece[] | undefined {
+  const pieces: Piece[] = [];
+  let start = 0;
+  let offset = 0;
+  while (start < text.length) {
+    let end = start;
+    let bytes = 0;
+    while (end < text.length) {
+      const newline = text.indexOf("\n", end);
+      const next = newline === -1 ? text.length : newline + 1;
+      const line = utf8Length(text.slice(end, next));
+      if (bytes > 0 && bytes + line > max) break;
+      bytes += line;
+      end = next;
+    }
+    pieces.push({ start, end, offset });
+    offset += bytes;
+    start = end;
+  }
+  return pieces.length > 1 ? pieces : undefined;
+}
+
+/** The idempotency key of a piece before a log's last one: derived from the envelope's, so a
+ * resend finds the pieces already written. The last piece carries the envelope's own key. */
+/** A piece's idempotency key: the envelope's, the piece's place and where it is cut, so a resend
+ * cut elsewhere (another piece size) finds none of them and goes whole. */
+function pieceKey(key: string, index: number, piece: Piece): string {
+  const at = `${key}\n${index}\n${piece.offset}\n${piece.end - piece.start}`;
+  return `piece#${createHash("sha256").update(at).digest("hex")}`;
+}
+
+/** A piece found the session not as `inPieces` left it: the log goes whole instead. */
+class PiecesOverrun extends Error {}
 
 class StalePlan extends Error {
   constructor() {
@@ -413,6 +466,115 @@ interface Plan {
   dropped_prefix?: DroppedPrefix;
 }
 
+/** One trace of a write split past `[limits]`: what it writes, what it continues, and where
+ * the session's log stands once it is in. */
+interface Slice {
+  records: NormalizedRecord[];
+  continuation?: { from_record: number; prefix_sha256: string };
+  normalized: NormalizedState;
+}
+
+/** The JSON bytes of `record` as one element of the records array `ingest` measures. */
+function recordBytes(record: NormalizedRecord): number {
+  return utf8Length(JSON.stringify(record));
+}
+
+/**
+ * `write` (the plan's records as review left them) as several traces when one would be past
+ * `limits` (`max_records`, `max_records_bytes`), which `ingest` refuses with `too_large`: the
+ * first as the plan writes it (its continuation, if any), each next a continuation of the one
+ * before, led by the session's meta record as a chunk's trace is. Together they are what one
+ * trace would have held, so the session reads the same. Each but the last leaves the session's
+ * log at the records it covers, its prefix hash, and `bytes` 0: a chunk sent meanwhile is
+ * answered `offset_mismatch` with `expected: 0`, and the whole log sent again extends from
+ * there, should the write stop part way.
+ *
+ * No cut parts records that name the same LLM call, so each call is stored in one trace and
+ * counted once. The first trace of a session's first write holds a user record and an
+ * assistant record, as any session's first trace must.
+ *
+ * Undefined when one trace holds it, or when it cannot be split: a single record past the bytes
+ * (`ingest` then refuses it as before), a call's records past them together, a first trace that
+ * would not be a conversation, or a continuation whose prefix hash cannot be resumed here
+ * (`base`, the hash state at `plan.continuation.from_record`).
+ */
+export function sliceWrite(
+  plan: Pick<Plan, "write" | "continuation" | "normalized">,
+  write: readonly NormalizedRecord[],
+  base: PrefixHash | undefined,
+  limits: Pick<Limits, "max_records" | "max_records_bytes">,
+): Slice[] | undefined {
+  const sizes = write.map(recordBytes);
+  const total = sizes.reduce((n, b) => n + b, 0) + Math.max(write.length - 1, 0) + 2;
+  if (write.length <= limits.max_records && total <= limits.max_records_bytes) return undefined;
+  const meta = metaOf(write);
+  // A continuation's lead meta record is written again but not counted in the session's log;
+  // a first write's is its first record.
+  const lead = plan.continuation && meta ? 1 : 0;
+  const hash = plan.continuation ? base : PrefixHash.empty();
+  if (!hash || hash.records !== (plan.continuation?.from_record ?? 0)) return undefined;
+  const leadBytes = meta ? (sizes[0] as number) : 0;
+  const slices: Slice[] = [];
+  let start = lead;
+  while (start < write.length) {
+    // The first slice of a first write starts with its own meta record; every other slice is a
+    // continuation that repeats it.
+    const repeats = meta !== undefined && (slices.length > 0 || lead === 1);
+    const room = {
+      records: limits.max_records - (repeats ? 1 : 0),
+      bytes: limits.max_records_bytes - 2 - (repeats ? leadBytes + 1 : 0),
+    };
+    let end = start;
+    let bytes = 0;
+    while (end < write.length && end - start < room.records) {
+      const next = bytes + (end > start ? 1 : 0) + (sizes[end] as number);
+      if (next > room.bytes) break;
+      bytes = next;
+      end++;
+    }
+    // Not between two records of one LLM call.
+    const callOf = (i: number) => (write[i] as { llm_call?: string } | undefined)?.llm_call;
+    while (
+      end > start &&
+      end < write.length &&
+      callOf(end) !== undefined &&
+      callOf(end) === callOf(end - 1)
+    ) {
+      end--;
+    }
+    if (end === start) return undefined;
+    if (slices.length === 0 && !plan.continuation) {
+      const roles = new Set(write.slice(start, end).map((r) => r.role));
+      if (!roles.has("user") || !roles.has("assistant")) {
+        return undefined;
+      }
+    }
+    const continuation =
+      slices.length === 0
+        ? plan.continuation
+        : { from_record: hash.records, prefix_sha256: hash.digest() };
+    for (let i = start; i < end; i++) hash.append(plan.write[i]);
+    slices.push({
+      records: [...(repeats ? [meta] : []), ...write.slice(start, end)],
+      ...(continuation ? { continuation } : {}),
+      normalized: {
+        bytes: 0,
+        records: hash.records,
+        prefix_sha256: hash.digest(),
+        hash_state: hash.export(),
+      },
+    });
+    start = end;
+  }
+  // The split must end where the plan does, or it is not the plan's write.
+  if (hash.records !== plan.normalized.records || hash.digest() !== plan.normalized.prefix_sha256) {
+    return undefined;
+  }
+  const last = slices.at(-1) as Slice;
+  last.normalized = plan.normalized;
+  return slices;
+}
+
 interface Outcome {
   result: StoreSessionResult;
   replay?: boolean;
@@ -428,6 +590,7 @@ export class Pipeline {
   private redactor: Redactor;
   private readonly filter: FilterSetting | undefined;
   private readonly limits: Readonly<Limits>;
+  private readonly pieceBytes: number;
   private readonly authorizer: Authorizer;
   private reviewer: Reviewer;
   private readonly assembler: SpanAssembler | undefined;
@@ -448,6 +611,7 @@ export class Pipeline {
     this.redactor = options.redactor ?? ruleRedactor(options.redaction ?? redactionRules());
     this.filter = options.filter;
     this.limits = options.limits ?? DEFAULT_LIMITS;
+    this.pieceBytes = options.pieceBytes ?? PIECE_BYTES;
     this.authorizer = options.authorizer ?? permissiveAuthorizer();
     this.reviewer = options.reviewer ?? noReview();
     this.assembler = options.assembler;
@@ -777,15 +941,19 @@ export class Pipeline {
         options,
       );
     }
-    if (payload.text.trim() === "") throw new SessionRejected("empty", "transcript is empty");
+    if (!/\S/.test(payload.text)) throw new SessionRejected("empty", "transcript is empty");
+    const parent = envelope.parent_session_id ?? this.parentOf(envelope.format, payload.text);
+    if (parent !== undefined) envelope = { ...envelope, parent_session_id: parent };
+    const pieces = this.piecesFor(envelope);
+    if (pieces) {
+      const outcome = await this.inPieces(envelope, auth, options, pieces);
+      if (outcome) return outcome;
+    }
     const { records, llm_calls, pull_requests } = this.normalize(
       envelope.format,
       payload.text,
       envelope.session_key,
     );
-    const parent =
-      envelope.parent_session_id ?? this.formats.parentOf(envelope.format, payload.text);
-    if (parent !== undefined) envelope = { ...envelope, parent_session_id: parent };
     return this.planned(
       envelope,
       auth,
@@ -798,6 +966,121 @@ export class Pipeline {
           ...(pull_requests ? { pull_requests } : {}),
           recordsBeforeCut: (bytes) => this.recordsBeforeCut(envelope, bytes),
         }),
+      options,
+    );
+  }
+
+  /** The pieces a whole log is written in, or `undefined` when it goes in one write: only a
+   * jsonl log in a format that takes chunks, ending at a line end, longer than one piece, and not
+   * a rebuild or a fork (which read the stored session, or its parent's, against the whole log). */
+  private piecesFor(envelope: LogEnvelope): Piece[] | undefined {
+    const { payload } = envelope;
+    if (payload.encoding !== "jsonl" || !this.formats.isChunkable(envelope.format))
+      return undefined;
+    if (envelope.rebuild === true || envelope.fork_of !== undefined || envelope.shipped) {
+      return undefined;
+    }
+    // A model review judges the session whole, as its writer sent it, not a piece at a time.
+    if (this.reviewer !== noReview()) return undefined;
+    // A string of n UTF-16 units is at most 3n UTF-8 bytes: a short one is never cut.
+    if (!payload.text.endsWith("\n") || payload.text.length * 3 <= this.pieceBytes) {
+      return undefined;
+    }
+    return piecesOf(payload.text, this.pieceBytes);
+  }
+
+  /** A long whole log of a new session, written as an uploader that sends it in chunks would:
+   * the first piece as a whole log (so the filter judges it, and it carries the meta record),
+   * then each later piece as a chunk at its offset. Only one piece is normalized at a time. Each
+   * piece is applied under its own idempotency key and the last under the envelope's, so a resend
+   * after a failure part way carries on after the last piece written, and one after success is
+   * answered as the first time. `undefined` (write the log whole) for a session already stored
+   * that no earlier send of this log started, and for a first piece the filter turns away, which
+   * the whole log may pass. The answer is the last piece's, as a chunked upload's last chunk's:
+   * its trace is the session's head, and its totals are the whole log's. */
+  private async inPieces(
+    envelope: LogEnvelope,
+    auth: Authorization,
+    options: SubmitOptions,
+    pieces: Piece[],
+  ): Promise<Outcome | undefined> {
+    await this.layout();
+    const archive = archiveId(auth.owner, envelope.format, envelope.session_key);
+    const session = await readMetadata(this.store, auth.owner, archive);
+    const last = pieces.length - 1;
+    const keys = pieces.map((piece, i) =>
+      i === last ? envelope.idempotency_key : pieceKey(envelope.idempotency_key, i, piece),
+    );
+    let from = 0;
+    if (session !== null) {
+      const applied = new Set(session.applied?.map((a) => a.idempotency_key));
+      const written = keys.findLastIndex((key) => applied.has(key));
+      if (written < 0) return undefined;
+      from = Math.min(written + 1, last);
+    }
+    let outcome: Outcome | undefined;
+    let stored: Outcome | undefined;
+    for (let i = from; i <= last; i++) {
+      // The runtime would keep the last piece's garbage, and the upload's own copies before the
+      // first, until the heap grew: collected here, a write's peak follows what is in use.
+      collectGarbage();
+      const piece = pieces[i] as Piece;
+      const text = envelope.payload.text.slice(piece.start, piece.end);
+      const part: LogEnvelope = {
+        ...envelope,
+        idempotency_key: keys[i] as string,
+        payload: { ...envelope.payload, text, offset: piece.offset },
+      };
+      try {
+        outcome =
+          i === 0
+            ? await this.firstPiece(part, auth, options)
+            : await this.planned(part, auth, (run) => this.chunk(run, text, piece.offset), options);
+      } catch (err) {
+        // Another write moved the session meanwhile (a newer send of the log, or one that made
+        // it first): the whole log goes, and is compared with what the session holds now.
+        if (err instanceof PiecesOverrun || err instanceof OffsetMismatch) return undefined;
+        throw err;
+      }
+      if (i === 0 && outcome.result.status === "filtered") return undefined;
+      if (outcome.result.status === "stored") stored = outcome;
+    }
+    // A last piece that wrote nothing (only lines the session does not keep) answers with the
+    // last trace the log wrote, and the whole log's totals.
+    if (outcome && stored && outcome.result.status !== "stored") {
+      const { records_total, prefix_sha256, bytes_total } = outcome.result as StoreSessionResult;
+      return {
+        ...outcome,
+        result: { ...stored.result, records_total, prefix_sha256, bytes_total },
+      };
+    }
+    return outcome;
+  }
+
+  /** A long log's first piece, written as a whole log of a new session. */
+  private firstPiece(
+    envelope: LogEnvelope,
+    auth: Authorization,
+    options: SubmitOptions,
+  ): Promise<Outcome> {
+    const { payload } = envelope;
+    const { records, llm_calls, pull_requests } = this.normalize(
+      envelope.format,
+      payload.text,
+      envelope.session_key,
+    );
+    return this.planned(
+      envelope,
+      auth,
+      (run) => {
+        // Made by another write since `inPieces` read it: not this log's first piece to write.
+        if (run.session !== null) throw new PiecesOverrun();
+        return this.whole(run, records, utf8Length(payload.text), {
+          replace: envelope.replace === true,
+          ...(llm_calls ? { llm_calls } : {}),
+          ...(pull_requests ? { pull_requests } : {}),
+        });
+      },
       options,
     );
   }
@@ -868,6 +1151,24 @@ export class Pipeline {
     }
   }
 
+  /** The parent a log names, a log its format cannot read refused as `normalize` refuses it. */
+  private parentOf(format: string, text: string): string | undefined {
+    try {
+      return this.formats.parentOf(format, text);
+    } catch (err) {
+      if (err instanceof NormalizeError) {
+        throw new SessionRejected(`normalize_${err.code}`, err.message);
+      }
+      throw err;
+    }
+  }
+
+  /** `[limits] max_tool_chars` as normalization takes it: `null` for no cap. */
+  private maxToolChars(): number | null {
+    const max = this.limits.max_tool_chars ?? DEFAULT_MAX_TOOL_CHARS;
+    return max === 0 ? null : max;
+  }
+
   private normalize(
     format: string,
     text: string,
@@ -880,8 +1181,11 @@ export class Pipeline {
         source: format,
         transcript: text,
         ...(offset > 0 ? { chunk: { offset, session_id: sessionId } } : {}),
-        // A log with no times of its own carries on from the session's last stored record.
-        ...(offset > 0 && after ? { hints: { after: new Date(after) } } : {}),
+        hints: {
+          // A log with no times of its own carries on from the session's last stored record.
+          ...(offset > 0 && after ? { after: new Date(after) } : {}),
+          max_tool_chars: this.maxToolChars(),
+        },
       });
       return outcome.empty ? { records: outcome.records } : outcome;
     } catch (err) {
@@ -1198,46 +1502,137 @@ export class Pipeline {
       write = [...plan.write.slice(0, lead), ...decision.records];
     }
     const calls = redactLlmCalls(run.redactor, callsFor(write, plan.llm_calls));
-    const pull_requests = storedLinks(plan.pull_requests, write, run.redactor);
     const summary = withCounts(plan.summary, calls.counts);
-
-    const result = await ingest({
-      store: this.store,
-      owner: run.owner,
-      records: write,
-      metadata: {
-        session_id: envelope.session_key,
-        format: envelope.format,
-        project: plan.project,
-        branch: plan.branch,
-        ...scopeOf(envelope),
-        ...this.labelsOf(run),
-        parent_session_id: envelope.parent_session_id,
-        ...(plan.continuation ? { continuation: plan.continuation } : {}),
-        normalizer: this.formats.normalizerFor(envelope.format),
-        ...(pull_requests.length > 0 ? { pull_requests } : {}),
-      },
-      ...(plan.sessionNormalizer ? { session_normalizer: plan.sessionNormalizer } : {}),
-      normalized: plan.normalized,
-      withheld_calls: plan.withheld,
-      applied: { idempotency_key: envelope.idempotency_key },
-      replace: plan.replace,
-      guard: plan.guard,
-      layout_checked: true,
-      client: this.client,
-      now: this.now,
-      limits: this.limits,
-      llm_calls: calls.calls,
-      redaction: summary,
-      ...(envelope.retract_hash ? { retract_hash: envelope.retract_hash } : {}),
-      ...(plan.dropped_prefix ? { dropped_prefix: plan.dropped_prefix } : {}),
-      ...this.context(run),
-    });
     const note = "note" in decision ? decision.note : undefined;
-    if (result.status === "stored" && note) {
-      await this.writeNote(run, result.content_hash, decision, note);
+    // As one trace first: ingest refuses one past `[limits]` before it writes anything, and
+    // only then is the write measured and split.
+    const one: Slice = {
+      records: write,
+      ...(plan.continuation ? { continuation: plan.continuation } : {}),
+      normalized: plan.normalized,
+    };
+    let slices = [one];
+    let written: { final: IngestResult; records: number; events: number; stored: boolean };
+    try {
+      written = await this.writeSlices(run, plan, slices, write, calls.calls, summary);
+    } catch (err) {
+      if (!(err instanceof IngestRejected && err.code === "too_large")) throw err;
+      const split = sliceWrite(plan, write, this.resumedHash(run, plan), this.limits);
+      if (!split) throw err;
+      slices = split;
+      written = await this.writeSlices(run, plan, slices, write, calls.calls, summary);
     }
-    return { ...result, ...shippedOf(plan.normalized) };
+    const { final, records, events, stored } = written;
+    if (final.status === "stored" && note) {
+      await this.writeNote(run, final.content_hash, decision, note);
+    }
+    return {
+      ...final,
+      ...(slices.length > 1 ? { status: stored ? "stored" : final.status, records, events } : {}),
+      ...shippedOf(plan.normalized),
+    };
+  }
+
+  /** `slices` written in order, each its own trace; what the last answered, and what all of
+   * them wrote. */
+  private async writeSlices(
+    run: Run,
+    plan: Plan,
+    slices: readonly Slice[],
+    write: readonly NormalizedRecord[],
+    allCalls: LlmCall[] | undefined,
+    summary: RedactionSummary | undefined,
+  ): Promise<{ final: IngestResult; records: number; events: number; stored: boolean }> {
+    const { envelope } = run;
+    const pull_requests = storedLinks(plan.pull_requests, write, run.redactor);
+    let result: IngestResult | undefined;
+    let records = 0;
+    let events = 0;
+    let stored = false;
+    for (const [i, slice] of slices.entries()) {
+      const first = i === 0;
+      const last = i === slices.length - 1;
+      // A slice after the first goes on from the one before it, and only from it.
+      const after = result?.content_hash;
+      const from = slice.continuation?.prefix_sha256;
+      const guard = first
+        ? plan.guard
+        : (existing: SessionMetadata | null) => {
+            if (
+              existing?.head !== after ||
+              existing?.normalized?.prefix_sha256 !== from ||
+              existing?.redaction?.rule_set !== summary?.rule_set
+            ) {
+              throw new StalePlan();
+            }
+          };
+      const sliceCalls = callsFor(slice.records, allCalls);
+      result = await ingest({
+        store: this.store,
+        owner: run.owner,
+        records: slice.records,
+        metadata: {
+          session_id: envelope.session_key,
+          format: envelope.format,
+          project: plan.project,
+          branch: plan.branch,
+          ...scopeOf(envelope),
+          ...this.labelsOf(run),
+          parent_session_id: envelope.parent_session_id,
+          ...(slice.continuation ? { continuation: slice.continuation } : {}),
+          normalizer: this.formats.normalizerFor(envelope.format),
+          ...(last && pull_requests.length > 0 ? { pull_requests } : {}),
+        },
+        ...(plan.sessionNormalizer ? { session_normalizer: plan.sessionNormalizer } : {}),
+        normalized: slice.normalized,
+        // The envelope is applied, and its withheld calls kept, only once all of it is in: a
+        // resend after a stop part way writes the rest rather than replay a partial answer.
+        ...(last ? { withheld_calls: plan.withheld } : {}),
+        ...(last
+          ? {
+              applied: {
+                idempotency_key: envelope.idempotency_key,
+                ...(slices.length > 1 ? { earlier: { records, events } } : {}),
+              },
+            }
+          : {}),
+        replace: first ? plan.replace : undefined,
+        guard,
+        layout_checked: true,
+        client: this.client,
+        now: this.now,
+        limits: this.limits,
+        ...(sliceCalls ? { llm_calls: sliceCalls } : {}),
+        // Every trace names the rules it was redacted under; the counts go in once.
+        ...(summary
+          ? { redaction: first ? summary : { rule_set: summary.rule_set, counts: {} } }
+          : {}),
+        ...(envelope.retract_hash ? { retract_hash: envelope.retract_hash } : {}),
+        ...(first && plan.dropped_prefix ? { dropped_prefix: plan.dropped_prefix } : {}),
+        ...this.context(run),
+      });
+      records += result.records;
+      events += result.events;
+      if (result.status === "stored") stored = true;
+    }
+    return { final: result as IngestResult, records, events, stored };
+  }
+
+  /** The prefix hash of the session's log where `plan` continues it, resumed from the state the
+   * session keeps (`normalized.hash_state`), for a write split into several traces; undefined
+   * when the plan starts the session's log, or the session keeps no state for that point. */
+  private resumedHash(run: Run, plan: Plan): PrefixHash | undefined {
+    const at = plan.continuation;
+    const state = run.session?.normalized;
+    if (!at || !state?.hash_state) return undefined;
+    if (state.records !== at.from_record || state.prefix_sha256 !== at.prefix_sha256) {
+      return undefined;
+    }
+    try {
+      return PrefixHash.resume(state.hash_state);
+    } catch {
+      return undefined;
+    }
   }
 
   private async progress(
