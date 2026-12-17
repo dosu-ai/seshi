@@ -465,8 +465,8 @@ paused, or in a folder the capture rules exclude keeps nothing. Turning a sessio
 what it kept, and so does a rule that turns it off later (a folder, the repo), at its next tool
 call or the next sweep. A command or MCP arguments are kept only as a digest, to tell calls apart;
 a result is removed once it is in the uploaded file. A result longer than 32,000 characters keeps its head and tail with
-`[… N characters cut by seshi …]` between them (the normalizer stores at most 2,500 characters of
-any result, as for every agent). A conversation that never shows up in the state file (a Task's
+`[… N characters cut by seshi …]` between them (the normalizer keeps the rest whole, up to
+`limits.max_tool_chars`, as for every agent). A conversation that never shows up in the state file (a Task's
 subagent, whose tools carry its own conversation id) is removed a day after its last result.
 
 **What is uploaded**: before it reads a Grok Build session, the uploader brings
