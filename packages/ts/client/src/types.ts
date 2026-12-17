@@ -30,6 +30,9 @@ export interface AuthConfig {
   session_token_seconds: number;
   /** How recent a session token must be to delete (X5.3). */
   delete_fresh_seconds: number;
+  /** How `POST /v1/sessions` takes an upload: `json`, and `ndjson` (its fields on a first line,
+   * then the transcript as it is) on servers since it (absent from servers before). */
+  uploads?: string[];
 }
 
 /** `POST /v1/auth/exchange`'s body: an IdP's `id_token`, or a `github_token` on a server that

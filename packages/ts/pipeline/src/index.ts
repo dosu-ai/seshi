@@ -66,6 +66,7 @@ export {
   withApplied,
 } from "./ingest";
 export { DEFAULT_LIMITS, type Limits } from "./limits";
+export { collectGarbage } from "./memory";
 export { normalizeTranscript } from "./normalize";
 export {
   type FailedResult,

@@ -81,7 +81,14 @@ export interface HttpClientOptions extends TransportOptions {
   user?: string;
   /** Bodies past this many bytes are sent `Content-Encoding: gzip`. Default 8 KiB. */
   gzipFrom?: number;
+  /** A `jsonl` upload whose transcript is at least this many bytes is sent as NDJSON (its fields
+   * on a first line, then the transcript as it is) to a server that takes it, which then never
+   * holds the transcript as JSON. Default 1 MiB; `Infinity` always sends JSON. */
+  ndjsonFrom?: number;
 }
+
+/** The media type of an upload sent as NDJSON (`POST /v1/sessions`). */
+export const NDJSON_UPLOAD = "application/x-ndjson";
 
 /** The header a retraction carries its secret in (F9.7). */
 export const RETRACT_HEADER = "x-seshi-retract";
@@ -147,6 +154,9 @@ interface RequestOptions {
   body?: unknown;
   /** Sent as it is (`application/octet-stream`), instead of `body` as JSON. */
   content?: Uint8Array;
+  /** `content`'s media type, when not `application/octet-stream`; such content is gzipped past
+   * `gzipFrom` as a JSON body is. */
+  contentType?: string;
   query?: Record<string, string | number | boolean | readonly string[] | undefined>;
   headers?: Record<string, string>;
   gzipFrom?: number;
@@ -177,7 +187,15 @@ async function send(
     ...options.headers,
   };
   let body: BodyInit | undefined;
-  if (options.content !== undefined) {
+  if (options.content !== undefined && options.contentType !== undefined) {
+    headers["content-type"] = options.contentType;
+    if (options.content.length >= (options.gzipFrom ?? Number.POSITIVE_INFINITY)) {
+      headers["content-encoding"] = "gzip";
+      body = new Uint8Array(gzipSync(options.content));
+    } else {
+      body = new Uint8Array(options.content);
+    }
+  } else if (options.content !== undefined) {
     headers["content-type"] = "application/octet-stream";
     body = new Uint8Array(options.content);
   } else if (options.body !== undefined) {
@@ -305,6 +323,20 @@ export async function redeemInvite(
   return body as RedeemResult;
 }
 
+/** Whether a server takes NDJSON uploads, by the `fetch` that reaches it and its URL: asked once
+ * for all the clients of one process (the uploader makes one an upload). */
+const ndjsonServers = new WeakMap<object, Map<string, Promise<boolean>>>();
+
+function ndjsonKnown(transport: TransportOptions): Map<string, Promise<boolean>> {
+  const via = transport.fetch ?? globalThis.fetch;
+  let known = ndjsonServers.get(via);
+  if (!known) {
+    known = new Map();
+    ndjsonServers.set(via, known);
+  }
+  return known;
+}
+
 /** The server's API over `fetch`. Every refusal the server maps to a status comes back as the
  * error the pipeline would have thrown. */
 export class HttpSeshi implements Seshi {
@@ -313,12 +345,14 @@ export class HttpSeshi implements Seshi {
   private readonly user: string | undefined;
   private readonly transport: TransportOptions;
   private readonly gzipFrom: number;
+  private readonly ndjsonFrom: number;
 
   constructor(options: HttpClientOptions) {
     this.server = options.server.replace(/\/+$/, "");
     this.token = options.token;
     this.user = options.user;
     this.gzipFrom = options.gzipFrom ?? 8 * 1024;
+    this.ndjsonFrom = options.ndjsonFrom ?? 1024 * 1024;
     this.transport = {
       server: this.server,
       ...(options.fetch ? { fetch: options.fetch } : {}),
@@ -343,14 +377,59 @@ export class HttpSeshi implements Seshi {
   /** `POST /v1/sessions`. With `retractSecret` (for a `replace` with the org key) the secret
    * goes in `X-Seshi-Retract`, never the body. */
   async ingest(upload: Upload, options: IngestOptions = {}): Promise<StoreSessionResult> {
-    const { status, body, headers } = await this.request("POST", "/v1/sessions", {
-      body: upload,
-      ...(options.retractSecret !== undefined
+    const secret =
+      options.retractSecret !== undefined
         ? { headers: { [RETRACT_HEADER]: options.retractSecret } }
-        : {}),
-    });
+        : {};
+    let answer: Answer | undefined;
+    if (await this.sendsNdjson(upload)) {
+      const { transcript, ...fields } = upload;
+      const encoder = new TextEncoder();
+      const head = encoder.encode(`${JSON.stringify(fields)}\n`);
+      const text = encoder.encode(transcript);
+      const content = new Uint8Array(head.length + text.length);
+      content.set(head);
+      content.set(text, head.length);
+      answer = await this.request("POST", "/v1/sessions", {
+        content,
+        contentType: NDJSON_UPLOAD,
+        ...secret,
+      });
+      // A server (or a proxy before it) that did not read the body as NDJSON after all: JSON
+      // from now on. Another 400 is the upload's own fault, answered as it is.
+      const code = (answer.body as ErrorBody | null)?.error?.code;
+      if (answer.status === 415 || (answer.status === 400 && code === "bad_json")) {
+        ndjsonKnown(this.transport).set(this.server, Promise.resolve(false));
+        answer = undefined;
+      }
+    }
+    const { status, body, headers } =
+      answer ?? (await this.request("POST", "/v1/sessions", { body: upload, ...secret }));
     if (status !== 200 && status !== 201) refuse(status, body, upload.offset ?? 0, headers);
     return body as StoreSessionResult;
+  }
+
+  /** Whether `upload` goes as NDJSON: a `jsonl` log of at least `ndjsonFrom` bytes, to a server
+   * whose `GET /v1/auth/config` lists `ndjson` in `uploads`. */
+  private async sendsNdjson(upload: Upload): Promise<boolean> {
+    if ((upload.encoding ?? "jsonl") !== "jsonl") return false;
+    // A string is at most 3 bytes of UTF-8 a unit: a short one is never measured.
+    if (upload.transcript.length * 3 < this.ndjsonFrom) return false;
+    if (Buffer.byteLength(upload.transcript, "utf8") < this.ndjsonFrom) return false;
+    const known = ndjsonKnown(this.transport);
+    let takes = known.get(this.server);
+    if (!takes) {
+      // Not answered, or not readably (the server restarting): JSON this time, and asked again
+      // next time.
+      takes = authConfig(this.transport)
+        .then((config) => config.uploads?.includes("ndjson") === true)
+        .catch(() => {
+          known.delete(this.server);
+          return false;
+        });
+      known.set(this.server, takes);
+    }
+    return takes;
   }
 
   private sessionPath(format: string, sessionId: string): string {
