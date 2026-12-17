@@ -52,7 +52,7 @@ describe("Cursor tool result sizes", () => {
       size?: { chars: number };
     }[];
     expect(tools.map((t) => t.size)).toEqual([{ chars: codePoints(original) }, { chars: 5 }]);
-    expect(codePoints(tools[0]?.content ?? "")).toBeLessThanOrEqual(2_500);
+    expect(tools[0]?.content).toBe(capText(original).text);
   });
 
   it("reads nothing from a transcript no result was cut in", () => {

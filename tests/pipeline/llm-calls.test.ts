@@ -1,11 +1,12 @@
 /** Log adapters keep what each model call cost (X6.2): raw is not stored (X6.3), so the
- * token usage and the model of every turn must reach the stored trace from a Claude Code or
- * Codex log, whether it arrives whole or in chunks. */
+ * token usage and the model of every turn must reach the stored trace from a Claude Code, Codex
+ * or pi log, whether it arrives whole or in chunks. */
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LlmCall } from "@seshi/model";
+import { callCost } from "@seshi/model/pricing";
 import { getSession, getTrace, storeSession } from "@seshi/pipeline";
 import { archiveId, FsStore } from "@seshi/store";
 import { buildFormats } from "seshi/integrations";
@@ -135,5 +136,124 @@ describe("LLM calls from a log", () => {
       "gpt-9-codex",
       "gpt-9-codex-mini",
     ]);
+  });
+
+  it("stores each pi response's model and usage, as pi counts them", async () => {
+    const session = "01a1ea8c-0000-7000-8000-000000000004";
+    const log = transcript("pi-usage.pi.jsonl");
+    await storeSession(
+      { owner, format: "pi", session_id: session, transcript: log, encoding: "jsonl" },
+      { store, formats, filter },
+    );
+    const [head] = await tracesOf("pi", session);
+    expect(head?.llm_calls).toEqual([
+      {
+        id: "d2000004",
+        model: "claude-opus-9",
+        provider: "anthropic",
+        usage: {
+          input_tokens: 12,
+          output_tokens: 180,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 5200,
+          cache_creation_1h_input_tokens: 5200,
+          total_tokens: 5392,
+        },
+        stop_reason: "toolUse",
+        request_id: "msg_01Usage0001",
+      },
+      {
+        id: "d2000006",
+        model: "claude-opus-9",
+        provider: "anthropic",
+        usage: {
+          input_tokens: 40,
+          output_tokens: 25,
+          cache_read_input_tokens: 5200,
+          cache_creation_input_tokens: 0,
+          total_tokens: 5265,
+        },
+        stop_reason: "stop",
+        request_id: "msg_01Usage0002",
+      },
+      {
+        // The model the provider says answered, not the alias pi asked for.
+        id: "d2000009",
+        model: "gpt-9-2026-11-20",
+        provider: "openai",
+        usage: {
+          input_tokens: 900,
+          output_tokens: 60,
+          cache_read_input_tokens: 4800,
+          cache_creation_input_tokens: 0,
+          reasoning_tokens: 32,
+          total_tokens: 5760,
+        },
+        stop_reason: "toolUse",
+        request_id: "resp_Usage0003",
+      },
+      {
+        id: "d2000012",
+        model: "gpt-9",
+        provider: "openai",
+        usage: {
+          input_tokens: 150,
+          output_tokens: 14,
+          cache_read_input_tokens: 5632,
+          cache_creation_input_tokens: 0,
+          reasoning_tokens: 0,
+          total_tokens: 5796,
+        },
+        stop_reason: "stop",
+      },
+    ]);
+    // Thinking, text and tool call of one response name the same call; the failed request,
+    // which wrote nothing, has no record and so no call.
+    expect(namedCalls([head]).map((c) => c?.id)).toEqual([
+      ...["d2000004", "d2000004", "d2000004"],
+      "d2000006",
+      ...["d2000009", "d2000009"],
+      "d2000012",
+    ]);
+    // pi's input leaves the cache out for OpenAI too: 4,800 cached tokens are not taken off 900.
+    const openai = head?.llm_calls?.[2] as LlmCall;
+    expect(callCost({ ...openai, model: "gpt-5.5" }, "pi")).toBeCloseTo(
+      callCost(
+        {
+          ...openai,
+          model: "gpt-5.5",
+          usage: { ...openai.usage, input_tokens: 900 + 4800 },
+        },
+        "codex",
+      ) as number,
+      9,
+    );
+
+    // In chunks, cut between two responses, the records name the same calls.
+    const lines = log.split("\n");
+    const first = await storeSession(
+      {
+        owner,
+        format: "pi",
+        session_id: "01a1ea8c-0000-7000-8000-000000000005",
+        transcript: `${lines.slice(0, 7).join("\n")}\n`,
+        encoding: "jsonl",
+      },
+      { store, formats, filter },
+    );
+    await storeSession(
+      {
+        owner,
+        format: "pi",
+        session_id: "01a1ea8c-0000-7000-8000-000000000005",
+        transcript: lines.slice(7).join("\n"),
+        encoding: "jsonl",
+        offset: first.bytes_total,
+      },
+      { store, formats, filter },
+    );
+    const chunks = await tracesOf("pi", "01a1ea8c-0000-7000-8000-000000000005");
+    expect(chunks).toHaveLength(2);
+    expect(namedCalls(chunks)).toEqual(namedCalls([head]));
   });
 });

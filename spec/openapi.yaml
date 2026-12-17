@@ -591,6 +591,16 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/Upload" }
+          application/x-ndjson:
+            schema:
+              type: string
+              description: |
+                The same upload without escaping its transcript: a first line holding the
+                upload's other fields as a JSON object (`Upload` without `transcript`), then the
+                transcript itself, byte for byte as it is on disk. The server never holds such a
+                body as JSON, so it takes much less memory than the same upload as JSON. The cap
+                is `limits.max_upload_bytes` plus 1 MiB. Servers that take it list `ndjson` in
+                `uploads` (`GET /v1/auth/config`); one before them answers `400 bad_json`.
       responses:
         "201":
           description: A trace was written.
@@ -610,7 +620,8 @@ paths:
         "413":
           description: |
             `too_large`: the request body, decoded, is larger than any upload under
-            `limits.max_upload_bytes` can need (twice that, plus 1 MiB), so it was not read.
+            `limits.max_upload_bytes` can need (twice that, plus 1 MiB, as JSON; that plus 1 MiB
+            as NDJSON), so it was not read.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2832,6 +2843,13 @@ components:
                 scopes:
                   type: array
                   items: { type: string }
+        uploads:
+          type: array
+          items: { type: string, enum: [json, ndjson] }
+          description: >-
+            The bodies `POST /v1/sessions` takes: `json`, and `ndjson` (the upload's fields on a
+            first line, then the transcript as it is). Absent from servers before NDJSON uploads,
+            which take only JSON.
         session_token_seconds: { type: integer }
         delete_fresh_seconds:
           type: integer

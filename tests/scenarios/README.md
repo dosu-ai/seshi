@@ -60,6 +60,7 @@ setup:                              # optional; every field has a default
     code/app: {}                    # a repo with no config
   server: |                         # extra server config (TOML), top-level keys first
     default_visibility = "owner"
+  chunk_bytes: 16384                # the most bytes one upload carries (the uploader's 8 MiB)
   allow: [orphan_trace]             # checkStore warnings allowed once quiet
   seed: 1                           # the uploader's random (where a stale rebuild lands in its day)
 steps:
