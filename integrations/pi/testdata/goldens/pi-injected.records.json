@@ -26,7 +26,8 @@
   {
     "content": "Checking where KEY is set.",
     "role": "assistant",
-    "timestamp": "2026-11-17T10:00:02.000Z"
+    "timestamp": "2026-11-17T10:00:02.000Z",
+    "llm_call": "c1000005"
   },
   {
     "content": null,
@@ -38,7 +39,8 @@
         "id": "call_injected_1",
         "name": "grep"
       }
-    ]
+    ],
+    "llm_call": "c1000005"
   },
   {
     "content": "src/auth.ts:1:export const KEY = 1;",
@@ -53,6 +55,7 @@
   {
     "content": "KEY is a constant in src/auth.ts, set to 1.",
     "role": "assistant",
-    "timestamp": "2026-11-17T10:00:04.000Z"
+    "timestamp": "2026-11-17T10:00:04.000Z",
+    "llm_call": "c1000007"
   }
 ]

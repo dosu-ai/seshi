@@ -50,6 +50,9 @@ export interface Setup {
   seed: number;
   /** Extra server config, as TOML (`default_visibility = "owner"`). */
   server?: string;
+  /** The most bytes one upload of the uploader carries (its `maxChunkBytes`; 8 MiB unless set),
+   * so a scenario can make a session longer than one piece without writing megabytes. */
+  chunk_bytes?: number;
 }
 
 export interface SessionFacts {
@@ -654,6 +657,8 @@ function setup(raw: unknown, where: string): Setup {
   out.seed = f.int("seed") ?? 1;
   const server = f.string("server");
   if (server) out.server = server;
+  const chunkBytes = f.int("chunk_bytes", 1);
+  if (chunkBytes !== undefined) out.chunk_bytes = chunkBytes;
   f.done();
   return out;
 }

@@ -1,168 +1,118 @@
 # Cursor Cloud sync
 
-seshi can read Cursor Cloud agents' sessions out of Cursor's Cloud Agents API. A seshi worker
-polls the API with a Cursor API key, replays each run's event stream once the run has ended, and
-appends it to the agent's session. Nothing is committed to repositories and nothing runs on
-Cursor's VMs.
+Seshi can sync Cursor Cloud agent sessions from Cursor's Cloud Agents API. A Seshi worker polls the API using a Cursor API key, replays each completed run's event stream, and appends it to the agent's session. Nothing is committed to repositories and nothing executes on Cursor's VMs.
 
-This is the only way seshi captures Cursor Cloud agents. Hooks cannot: a cloud agent's VM writes
-no transcript file for a hook to upload ([capture.md](capture.md#cursor-cloud-agents)).
+> [!NOTE]
+> API sync is the only way to capture Cursor Cloud agents. Hooks cannot capture them because cloud agent VMs do not write a local transcript file ([capture.md](capture.md#cursor-cloud-agents)).
 
-## Set it up
+## Setup
 
-1. Create a Cursor API key (Cursor's dashboard, Integrations). The API lists only the agents of
-   the key's own account (`GET /v1/agents` lists the authenticated user's agents, per
-   [Cursor's API reference](https://cursor.com/docs/cloud-agent/api/endpoints)): a member's key
-   reads that member's agents, and a
-   [service account's](https://cursor.com/docs/account/enterprise/service-accounts) key only the
-   agents that service account started, not the team's. Team Admin keys do not work with the
-   Cloud Agents API.
-2. Add a source to `seshi.toml`. The key is a secret reference, so the file can be committed:
+1. **Create a Cursor API key.** Generate a key in the Cursor dashboard under **Integrations**.
+   - Per [Cursor's API reference](https://cursor.com/docs/cloud-agent/api/endpoints), `GET /v1/agents` returns only the authenticated account's agents.
+   - A member key reads that member's agents.
+   - A [service account](https://cursor.com/docs/account/enterprise/service-accounts) key reads only agents started by that service account (such as automations), not the rest of the team's agents.
+   - Team Admin keys do not work with the Cloud Agents API.
+
+2. **Add a `cursor-cloud` source to `seshi.toml`.** The key uses a secret reference so you can commit the configuration file safely:
 
    ```toml
    [[sources]]
    id = "cursor-cloud"
    type = "cursor-cloud"
    api_key = { env = "CURSOR_API_KEY" }
-   # interval = "5m"       # how often it polls
-   # lookback = "25h"      # how far back Cursor still has a run's events
-   # max_streams = 20      # run streams after which a poll starts no more runs
-   # usage = true          # also read each run's token usage
+   # interval = "5m"       # polling frequency
+   # lookback = "25h"      # how far back Cursor retains a run's event stream
+   # max_streams = 20      # maximum run streams opened per poll
+   # usage = true          # also fetch each run's token usage
    # visibility = "owner"  # default: default_visibility (org)
    ```
 
-   `api_url` replaces `https://api.cursor.com` (a test server); it must be `https`, or `http` to
-   localhost only, since the key travels in a request header.
+   To point at a test server, set `api_url` to override `https://api.cursor.com`. Because the API key travels in a request header, `api_url` must use `https` (plain `http` is permitted for `localhost` only).
 
-   Since a key sees only its own account's agents, two sources never read the same agent. To
-   capture a team's agents, add one source per member's key; a service-account source captures
-   only the agents the service account started, such as ones an automation launched. This follows
-   Cursor's documentation and has not been checked against the live API. If two sources did see
-   one agent, each would store it under its own `svc:<id>` owner.
-3. Restart `seshi serve` (with the worker role). `seshi sync status cursor-cloud` says the source
-   is polled; `seshi sync run cursor-cloud` polls it once.
+   To capture a team's agents, configure one source per member key. Because each key exposes only its own account's agents, separate sources will not duplicate agents. *(This behavior follows Cursor's documentation and has not yet been verified against the live API. If two sources ever read the same agent, each stores it under its own `svc:<id>` owner.)*
 
-Sessions belong to the source's service account, `svc:<id>`. With a member's key, they
-also carry that member's email, name and Cursor user id as claims; a service account's key
-names no one.
+3. **Restart `seshi serve` with the worker role.** Verify polling with `seshi sync status cursor-cloud`, or run a single poll immediately with `seshi sync run cursor-cloud`.
+
+Synced sessions belong to the source's service account (`svc:<id>`). Sessions captured with a member key include that member's email, name, and Cursor user ID as metadata claims; sessions captured with a service account key include no user claims.
 
 ## The 24-hour window
 
-Cursor keeps a run's events for 24 hours (`X-Cursor-Stream-Retention-Seconds: 86400`); after
-that the stream answers `410` and the run's tool calls cannot be read any more. The poller has to
-reach every run inside that window. At the default 5-minute interval it has about 23 hours to
-spare: a worker that is down for longer loses the runs that ended in that time, each recorded
-under `seshi sync failed <id>` as `stream_expired`. A trial against the real API caught every
-run, a median of 3 minutes after it ended.
+Cursor retains each run's event stream for 24 hours (`X-Cursor-Stream-Retention-Seconds: 86400`). After expiration, the stream endpoint returns `410` and the run's tool calls can no longer be retrieved.
 
-Whether the window counts from a run's start or its finish has not been checked, so a run that
-lasts most of a day may be gone before it can be read.
+At the default 5-minute polling interval, the worker has roughly 23 hours of margin. If the worker is down for longer than the retention window, runs that ended during the outage are lost and recorded in `seshi sync failed <id>` as `stream_expired`. In live API testing, the poller captured every run a median of 3 minutes after completion.
 
-## How it reads
+> [!NOTE]
+> It is unverified whether Cursor measures the 24-hour retention window from a run's start or completion. A run lasting nearly a full day may expire before the poller can read it.
 
-Each poll:
+## Polling and checkpoints
 
-1. lists every agent the key can see (`GET /v1/agents`);
-2. skips an agent whose `updatedAt` has not moved since it last read all its runs, on the
-   first poll one untouched for longer than `lookback`, and one working in a repository the
-   org's exclude list names ([below](#the-orgs-exclude-list));
-3. lists the other agents' runs (`GET /v1/agents/{id}/runs`), oldest first;
-4. replays each run that has ended and is not stored yet (`GET …/runs/{runId}/stream`), and asks
-   again, up to three times, for a replay that stops before the run's `result` event;
-5. appends the run, as one line, to the agent's session, and saves the checkpoint.
+Each polling cycle performs five steps:
 
-A run still going holds back the runs after it, so a session's log only grows, in run order.
-A follow-up to an idle agent, even days later, is a new run appended to the same session. A Task
-subagent's steps arrive inside its parent's run.
+1. Lists all agents visible to the API key (`GET /v1/agents`).
+2. Skips agents whose `updatedAt` has not changed since all runs were last read, agents untouched longer than `lookback` on the initial poll, and agents working in excluded repositories ([The org's exclude list](#the-orgs-exclude-list)).
+3. Lists runs for remaining agents (`GET /v1/agents/{id}/runs`), oldest first.
+4. Replays each completed, unstored run (`GET …/runs/{runId}/stream`), retrying up to three times if a stream disconnects before its `result` event.
+5. Appends each run as one JSONL line to the agent's session and saves the checkpoint.
 
-The checkpoint (`sources/<id>/checkpoint.json`) keeps, per agent, the `updatedAt` it last saw,
-the session's log length and the last run handled. It is saved after each agent. An agent nothing
-was stored of leaves it after 90 days untouched.
+An in-progress run blocks subsequent runs for that agent so the session log strictly appends in chronological order. Follow-up prompts sent to an idle agent, even days later, append as new runs on the same session. Task subagent steps arrive inside their parent's run.
 
-A run the session filter keeps nothing of (too short) is carried: it is read again and
-sent ahead of the agent's next run, while Cursor still has it (`lookback`), so a session that
-grows past the filter starts at its first run. A poll that cannot read a carried run whole leaves
-the next run for a later poll rather than store it without the carried one; a carried run Cursor
-no longer has is recorded as `stream_expired`. A run the pipeline refuses (`sync failed`) is not sent again.
+### Checkpoints, filtering, and conflicts
 
-If the stored session is not the length the checkpoint says (the checkpoint was lost or
-restored, or another source writes the same agent), the poller holds that agent and records
-`session_conflict` rather than append out of place. Once nothing else writes it,
-`seshi reprocess --source <id> --since <time>` releases held agents: each goes on after where
-its stored session ends. Do not rewind the source to the start (without `--since`): the
-checkpoint would forget every session's length, and every agent with a run in the last day would
-be held.
+- **Checkpoints:** `sources/<id>/checkpoint.json` records each agent's last seen `updatedAt`, session log length, and last processed run, updated after every agent. Agents with no stored data are pruned after 90 days of inactivity.
+- **Filtered runs:** Runs discarded by the session filter (too short) are carried forward. The poller re-reads and submits them ahead of the agent's next run while they remain within `lookback`, so sessions that grow past the filter start from their first run. If a poll cannot read a carried run completely, it defers the next run rather than storing it out of order; if Cursor no longer retains the carried run, it is logged as `stream_expired`. Runs rejected by the ingestion pipeline (`sync failed`) are not retried.
+- **Session conflicts:** If the stored session length does not match the checkpoint (for example, due to a lost or restored checkpoint, or another source writing to the same agent), the poller pauses that agent and records `session_conflict` rather than appending out of sequence. Once no other source writes to it, run `seshi reprocess --source <id> --since <time>` to release paused agents and resume from the end of their stored sessions.
 
-An error reading one agent (a 404, a stream that broke off) is logged and that agent is read
-again next poll; the other agents go on. Cursor's 429 and 5xx answers are tried again twice,
-waiting as long as `Retry-After` asks (up to a minute). A stream that sends nothing, not even a
-heartbeat, for 60 seconds counts as stalled. A refused key (401, 403) fails the poll. A listing
-of more than 20,000 agents, or runs of one agent, fails rather than leave the rest out.
+> [!CAUTION]
+> Never run `seshi reprocess` without `--since` on a `cursor-cloud` source. Rewinding to the beginning clears every tracked session length, causing every agent with a run in the last day to enter `session_conflict`.
 
-## Cursor's limits on run streams
+### Retries and error handling
 
-Cursor allows 20 run-stream opens a minute and 600 an hour per member (or service account),
-across all their keys. The poller paces its opens to both, so a backlog is read at about 20 runs
-a minute. When the next open would wait more than a minute, the poll stops opening streams and
-the rest wait for the next poll.
+- **Per-agent errors:** Failures on a single agent (such as `404` or an interrupted stream) are logged and retried on the next poll without blocking other agents.
+- **Rate limits and server errors:** `429` and `5xx` responses are retried twice, honoring `Retry-After` up to 1 minute.
+- **Stalled streams:** A stream that sends no data (not even a heartbeat) for 60 seconds is treated as stalled.
+- **Authentication errors:** `401` and `403` responses fail the entire poll immediately.
+- **Pagination cap:** Listings exceeding 20,000 agents (or 20,000 runs for a single agent) fail the poll rather than silently truncating results.
 
-`max_streams` is where a poll stops starting runs: a larger value makes a poll longer, not
-faster.
+## Stream rate limits
+
+Cursor allows 20 run-stream opens per minute and 600 per hour per member or service account across all of their API keys. The poller paces stream opens against both limits, draining backlogs at roughly 20 runs per minute. If the next open would require waiting longer than 1 minute, the poll stops opening streams and leaves the remaining runs for the next cycle.
+
+`max_streams` caps the total streams opened in a single poll. Increasing `max_streams` makes individual polls run longer rather than faster.
 
 ## The org's exclude list
 
-The server's `[capture] exclude` ([config.md](config.md#the-orgs-exclude-list-capture-exclude))
-applies to Cursor Cloud agents before anything of them is read. Each poll matches every agent's
-repositories (`repos[].url`, normalized as a laptop normalizes its git remotes, so
-`https://github.com/Acme/App.git` and `git@github.com:acme/app` are one repository) against the
-list's repository entries:
+The server's `[capture] exclude` rules ([config.md](config.md#the-orgs-exclude-list-capture-exclude)) run before any agent data is fetched. On every poll, Seshi normalizes each agent's `repos[].url` the same way laptops normalize git remotes (so `https://github.com/Acme/App.git` and `git@github.com:acme/app` match identically) and checks them against repository entries:
 
-- an agent working in a listed repository is left out: none of its runs is listed or replayed,
-  so nothing of it is fetched, stored or indexed;
-- an agent with several repositories is left out when any one of them is listed;
-- an agent with no repository is never matched, and folder entries (laptops' paths) never match
-  a cloud agent.
+- An agent working in a listed repository is excluded completely: none of its runs are listed, replayed, stored, or indexed.
+- An agent associated with multiple repositories is excluded if any one of them matches.
+- Agents with no repository never match, and local directory path entries (used on laptops) never match cloud agents.
 
-Each time an excluded agent changes it counts once as `excluded` in the source's health
-(`seshi sync status`), and the poll's log line says how many were left out. A reload applies a
-changed list from the next poll. An entry added stops an agent's new runs; what was stored
-before stays. Runs made while an agent was excluded are passed over for good: the poller notes
-the agent's `updatedAt` (Cursor's own clock) each time it leaves the agent out, and when the
-entry goes it reads only runs created after that, appended where the stored session ends.
+Each time an excluded agent changes, it increments `excluded` once in `seshi sync status` and appears in the poll's log summary. Config reloads apply starting on the next poll. Adding a repository stops future runs while keeping previously stored sessions.
+
+Runs created while an agent is excluded are skipped permanently: the poller records Cursor's `updatedAt` timestamp each time it excludes the agent, and if the exclusion is later removed, only runs created after that timestamp are appended to the stored session.
 
 ## The org's tool-call redaction list
 
-The server's `[capture] redact_tool_calls`
-([config.md](config.md#the-orgs-tool-call-redaction-list-capture-redact_tool_calls)) is matched
-against the same repositories, in the same way, after the exclude list (which wins for an agent
-on both). An agent with any listed repository is read and stored as usual, but its runs' records
-are stored with every tool call's input and output replaced by `[redacted:tool-call]`: the
-pipeline does it before anything is stored or indexed. The prompts, the agent's words and
-thinking, each call's name and id, their order and whether each failed are kept; a call's
-arguments keep their keys and numbers (a shell call's timeout), not their strings. The session's
-`redaction.counts` counts what was replaced under `tool-call`. A reload applies a changed list
-from the next run stored; runs stored before keep what they had.
+The server's `[capture] redact_tool_calls` rules ([config.md](config.md#the-orgs-tool-call-redaction-list-capture-redact_tool_calls)) match the same normalized repositories after the exclude list (if a repository appears in both lists, exclusion takes precedence).
 
-## What a session holds
+Matching agents are synced and stored normally, except the pipeline replaces every tool call's input and output with `[redacted:tool-call]` before storage or indexing:
 
-A session's `repo` is the agent's repository, normalized as a laptop's uploader names its remote
-(`github.com/acme/app`), its `project` the repository's name (`app`) and its `branch` the run's.
-Cursor's API names no commit for a run, so a Cursor Cloud trace has none.
+- **Preserved:** Prompts, agent text and thinking, tool call names and IDs, call ordering, failure status, and non-string argument keys and numbers (such as a shell call's timeout).
+- **Redacted:** All tool input string values and tool outputs.
+- **Metrics:** `redaction.counts` records the number of replacements under `tool-call`.
 
-The format is `cursor-cloud-api` ([formats.md](formats.md)): one JSONL line per run, holding the
-run as Get A Run describes it, its token usage, and its stream events as Cursor sent them, minus
-heartbeats and the text, thinking and token deltas other events repeat. From it a session gets
-the user's message, the agent's thinking and replies, and every tool call with its arguments and
-result, each dated by its event.
+Config reloads apply starting with the next stored run; previously stored runs remain unchanged.
 
-A run whose stream has no user message (none seen so far) gets a placeholder user turn,
-`[this run's prompt is not in Cursor's stream]`, marked synthetic.
+## Session contents
 
-What Cursor's API does not carry is not in it:
+Seshi populates `repo` from the agent's normalized repository (`github.com/acme/app`), `project` from the repository name (`app`), and `branch` from the run's branch. Because Cursor's API does not report a commit SHA for runs, Cursor Cloud traces contain no commit field.
 
-- the contents of a file the agent read: a `read_file` result has its path, size and line count;
-- shell output past its last ~5,000 characters: Cursor keeps the tail, after a line
-  `[... earlier output omitted: N lines, M characters dropped from the start ...]`.
+Sessions use the `cursor-cloud-api` format ([formats.md](formats.md)): one JSONL line per run containing the Get A Run payload, token usage, and Cursor stream events (excluding heartbeats and redundant text, thinking, and token deltas). From this payload, Seshi builds the user's message, the agent's thinking and replies, and every tool call with its arguments, result, and event timestamp.
 
-An edit's result holds the whole file after the edit (`afterFullFileContent`), so redaction
-rules see edited files as well as commands and output.
+If a run's stream contains no user message (none observed so far), Seshi inserts a synthetic placeholder user turn: `[this run's prompt is not in Cursor's stream]`.
+
+**Omissions from Cursor's API:**
+- **Read file contents:** A `read_file` result includes only the file path, byte size, and line count.
+- **Long shell output:** Cursor retains only the final ~5,000 characters, prefixed with `[... earlier output omitted: N lines, M characters dropped from the start ...]`.
+
+Edit results include the complete file contents after the edit (`afterFullFileContent`), so Seshi's redaction rules inspect edited files in addition to shell commands and output.
