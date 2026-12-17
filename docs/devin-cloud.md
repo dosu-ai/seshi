@@ -1,6 +1,6 @@
 # Devin Cloud sync
 
-seshi can read Devin Cloud sessions through Devin's ACP endpoint. A seshi worker polls with a
+Seshi can read Devin Cloud sessions through Devin's ACP endpoint. A Seshi worker polls with a
 member's personal access token, replays each of that member's sessions with new activity, and
 stores it as the same ATIF document a local Devin session becomes (the `devin` format). Nothing
 runs on Devin's machines.

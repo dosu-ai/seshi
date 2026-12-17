@@ -1,106 +1,147 @@
 ---
-/**
- * What happens to a session between the agent and the bucket: a real sequence, so it is
- * numbered. A night-ink band in both themes, like the hero.
- */
+/** Four-stage pipeline overview: Capture -> Redact -> Store -> Query. */
 import { withBase } from "./links.ts";
 
 const steps = [
   {
-    title: "Captured",
-    text: "Hooks in the agent hand every turn to seshi as it happens. A background uploader sends what is new, and a sweep catches whatever the hooks missed.",
+    num: "01",
+    title: "Capture",
+    text: "Agent hooks stream completed turns to a local spool. A background uploader sends incremental chunks, and a periodic sweep catches missed turns.",
+    link: "/capture/",
+    linkLabel: "Capture hooks",
   },
   {
-    title: "Redacted",
-    text: "Secrets come out before anything is stored: on the laptop before upload, and again in the pipeline.",
+    num: "02",
+    title: "Redact",
+    text: "Built-in rules and custom TOML rule packs strip secrets and sensitive files locally before upload and again in the ingestion pipeline, with optional model review during ingestion.",
+    link: "/redaction/",
+    linkLabel: "Redaction",
   },
   {
-    title: "Stored",
-    text: "The session lands in your bucket (S3, R2, any store with conditional writes, or a folder) in an open, documented layout any tool can read.",
+    num: "03",
+    title: "Store",
+    text: "Canonical traces are written to S3, R2, GCS, Azure Blob Storage, or a local directory using a documented, immutable object layout.",
+    link: "/formats/",
+    linkLabel: "Trace formats",
   },
   {
-    title: "Searched",
-    text: "People search it with seshi search and seshi sql, agents read it over MCP, and other tools use the HTTP API.",
+    num: "04",
+    title: "Query",
+    text: "Search transcripts with seshi search, run analytics with seshi sql, expose read-only tools over MCP, or integrate via the HTTP API.",
+    link: "/search/",
+    linkLabel: "Search & SQL",
   },
 ];
 ---
 
-<section aria-labelledby="session-path" class="seshi-path">
-  <div class="seshi-path-inner">
-    <h2 id="session-path">From an agent's turn to your bucket</h2>
-    <ol>
-      {steps.map((step) => (
-        <li>
-          <h3>{step.title}</h3>
-          <p>{step.text}</p>
-        </li>
-      ))}
-    </ol>
-    <p class="seshi-path-note">
-      <a href={withBase("/architecture.svg")}>The architecture diagram</a> shows the whole
-      system on one page, and <a href={withBase("/capture/")}>Capture</a> covers turning it off
-      for a session, a folder or a repository.
-    </p>
+<section aria-labelledby="pipeline-heading" class="seshi-pipeline not-content">
+  <div class="seshi-pipeline-head">
+    <div>
+      <h2 id="pipeline-heading">How Seshi works</h2>
+      <p>Every session passes through the same four-stage pipeline, whether hosted on a server or running serverless.</p>
+    </div>
+    <a class="seshi-arch-link" href={withBase("/architecture.svg")}>
+      View architecture diagram &rarr;
+    </a>
   </div>
+  <ol class="seshi-pipeline-grid">
+    {steps.map((step) => (
+      <li class="seshi-pipeline-step">
+        <span class="seshi-step-num">{step.num}</span>
+        <h3>{step.title}</h3>
+        <p>{step.text}</p>
+        <a href={withBase(step.link)}>{step.linkLabel} &rarr;</a>
+      </li>
+    ))}
+  </ol>
 </section>
 
 <style>
-  .seshi-path {
-    width: 100vw;
-    margin: clamp(3rem, 6vw, 4.5rem) calc(50% - 50vw) 0;
-    color: #c5ccd8;
-    background: var(--seshi-night);
-    border-block: 1px solid var(--seshi-night-rule);
+  .seshi-pipeline {
+    margin-top: clamp(2.5rem, 5vw, 3.75rem);
+    padding: 1.75rem;
+    background: var(--seshi-surface-subtle);
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: var(--seshi-radius);
   }
-  .seshi-path-inner {
-    max-width: 72rem;
-    padding: clamp(2.5rem, 6vw, 4.5rem) var(--seshi-gutter);
-    margin-inline: auto;
+  .seshi-pipeline-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1rem;
+    align-items: baseline;
+    justify-content: space-between;
   }
-  .seshi-path h2 {
-    padding: 0;
+  .seshi-pipeline-head h2 {
     margin: 0;
-    color: var(--seshi-paper);
-    border: 0;
+    font-size: var(--sl-text-h2);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--sl-color-white);
   }
-  .seshi-path ol {
+  .seshi-pipeline-head p {
+    margin: 0.35rem 0 0;
+    font-size: 0.9rem;
+    color: var(--sl-color-gray-2);
+  }
+  .seshi-arch-link {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--sl-color-text-accent);
+    text-decoration: none;
+  }
+  .seshi-arch-link:hover {
+    text-decoration: underline;
+  }
+  .seshi-pipeline-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
-    gap: 2rem;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1.25rem;
     padding: 0;
-    margin: 2rem 0 0;
+    margin: 1.5rem 0 0;
     list-style: none;
-    counter-reset: step;
   }
-  .seshi-path li {
-    padding-top: 1rem;
-    margin: 0;
-    counter-increment: step;
-    border-top: 2px solid color-mix(in srgb, var(--seshi-mint) 45%, transparent);
+  @media (max-width: 60rem) {
+    .seshi-pipeline-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
-  .seshi-path h3 {
-    margin: 0;
-    font-size: 1.25rem;
-    font-weight: 800;
-    line-height: 1.2;
-    color: var(--seshi-paper);
+  @media (max-width: 36rem) {
+    .seshi-pipeline-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
-  .seshi-path h3::before {
-    color: var(--seshi-mint);
-    content: counter(step) ". ";
+  .seshi-pipeline-step {
+    display: flex;
+    flex-direction: column;
+    padding-top: 0.875rem;
+    border-top: 1px solid var(--seshi-border-strong);
   }
-  .seshi-path li p {
-    margin: 0.625rem 0 0;
-    font-size: var(--sl-text-sm);
-    line-height: 1.65;
+  .seshi-step-num {
+    font-family: var(--sl-font-mono);
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--sl-color-text-accent);
   }
-  .seshi-path-note {
-    max-width: 44rem;
-    margin: 2.5rem 0 0;
-    color: #8b96ab;
+  .seshi-pipeline-step h3 {
+    margin: 0.35rem 0 0;
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--sl-color-white);
   }
-  .seshi-path-note a {
-    color: var(--seshi-paper);
-    text-decoration-color: var(--seshi-mint);
+  .seshi-pipeline-step p {
+    flex: 1;
+    margin: 0.4rem 0 0.8rem;
+    font-size: 0.875rem;
+    line-height: 1.58;
+    color: var(--sl-color-gray-2);
+  }
+  .seshi-pipeline-step a {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--sl-color-text-accent);
+    text-decoration: none;
+  }
+  .seshi-pipeline-step a:hover {
+    text-decoration: underline;
   }
 </style>

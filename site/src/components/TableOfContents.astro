@@ -1,0 +1,186 @@
+---
+/**
+ * Wraps Starlight's TableOfContents so clicking an "On this page" link (or landing on a URL
+ * hash) immediately updates both desktop and mobile TOC indicators, including on short pages or
+ * near-bottom headings that cannot scroll into Starlight's top IntersectionObserver band.
+ */
+import DefaultTableOfContents from "@astrojs/starlight/components/TableOfContents.astro";
+---
+
+<DefaultTableOfContents />
+
+<script>
+  const normalizeHash = (hash: string): string => {
+    if (!hash) return "";
+    const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  };
+
+  const init = async () => {
+    const tocRoots = Array.from(
+      document.querySelectorAll<HTMLElement>("starlight-toc, mobile-starlight-toc"),
+    );
+    if (tocRoots.length === 0) return;
+
+    const upgrades: Promise<CustomElementConstructor>[] = [];
+    if (tocRoots.some((el) => el.tagName === "STARLIGHT-TOC")) {
+      upgrades.push(customElements.whenDefined("starlight-toc"));
+    }
+    if (tocRoots.some((el) => el.tagName === "MOBILE-STARLIGHT-TOC")) {
+      upgrades.push(customElements.whenDefined("mobile-starlight-toc"));
+    }
+    await Promise.all(upgrades);
+
+    let lockedKey: string | null = null;
+    let lockSettling = false;
+    let lockedScrollY = window.scrollY;
+    let settleTimer: number | undefined;
+
+    const keepLinkVisible = (link: HTMLAnchorElement) => {
+      const container = link.closest<HTMLElement>(".right-sidebar, .dropdown");
+      if (!container || container.scrollHeight <= container.clientHeight) return;
+      const containerRect = container.getBoundingClientRect();
+      const linkRect = link.getBoundingClientRect();
+      const margin = 24;
+      if (linkRect.top < containerRect.top + margin) {
+        container.scrollTop -= containerRect.top + margin - linkRect.top;
+      } else if (linkRect.bottom > containerRect.bottom - margin) {
+        container.scrollTop += linkRect.bottom - (containerRect.bottom - margin);
+      }
+    };
+
+    const applyCurrentKey = (key: string) => {
+      for (const toc of tocRoots) {
+        const links = Array.from(toc.querySelectorAll<HTMLAnchorElement>("a[href^='#']"));
+        const target = key
+          ? links.find((link) => normalizeHash(link.hash) === key)
+          : links[0];
+        if (!target) continue;
+        // Use Starlight's `current` setter so MobileTableOfContents also updates `.display-current`.
+        if ("current" in toc) {
+          try {
+            (toc as unknown as { current: HTMLAnchorElement }).current = target;
+          } catch {
+            // Fall through to attribute sync below.
+          }
+        }
+        for (const link of links) {
+          if (link === target) {
+            link.setAttribute("aria-current", "true");
+          } else {
+            link.removeAttribute("aria-current");
+          }
+        }
+        const display = toc.querySelector<HTMLElement>(".display-current");
+        if (display) display.textContent = target.textContent;
+        keepLinkVisible(target);
+      }
+    };
+
+    const releaseLock = () => {
+      lockedKey = null;
+      lockSettling = false;
+      clearTimeout(settleTimer);
+    };
+
+    const lockToHash = (hash: string) => {
+      const key = normalizeHash(hash);
+      if (!key) {
+        releaseLock();
+        applyCurrentKey("");
+        return;
+      }
+      const matchesAny = tocRoots.some((toc) =>
+        Array.from(toc.querySelectorAll<HTMLAnchorElement>("a[href^='#']")).some(
+          (a) => normalizeHash(a.hash) === key,
+        ),
+      );
+      if (!matchesAny) {
+        releaseLock();
+        return;
+      }
+
+      lockedKey = key;
+      lockSettling = true;
+      applyCurrentKey(key);
+
+      clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        if (!lockedKey) return;
+        lockSettling = false;
+        lockedScrollY = window.scrollY;
+        applyCurrentKey(lockedKey);
+      }, 200);
+    };
+
+    for (const toc of tocRoots) {
+      toc.addEventListener("click", (event) => {
+        if (
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        const link = (event.target as Element | null)?.closest<HTMLAnchorElement>("a[href^='#']");
+        if (link && link.hash) {
+          lockToHash(link.hash);
+        }
+      });
+
+      const observer = new MutationObserver(() => {
+        const active = toc.querySelector<HTMLAnchorElement>('a[aria-current="true"]');
+        if (lockedKey) {
+          if (!active || normalizeHash(active.hash) !== lockedKey) {
+            applyCurrentKey(lockedKey);
+          }
+          return;
+        }
+        if (active) {
+          keepLinkVisible(active);
+        }
+      });
+      observer.observe(toc, { subtree: true, attributes: true, attributeFilter: ["aria-current"] });
+    }
+
+    window.addEventListener("hashchange", () => {
+      lockToHash(window.location.hash);
+    });
+
+    const scrollKeys = new Set(["ArrowDown", "ArrowUp", "PageDown", "PageUp", " ", "Home", "End"]);
+    window.addEventListener("wheel", releaseLock, { passive: true });
+    window.addEventListener("touchmove", releaseLock, { passive: true });
+    window.addEventListener("keydown", (event) => {
+      if (!lockedKey || !scrollKeys.has(event.key)) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) {
+        return;
+      }
+      releaseLock();
+    });
+
+    window.addEventListener(
+      "scroll",
+      () => {
+        if (!lockedKey || lockSettling) return;
+        if (Math.abs(window.scrollY - lockedScrollY) > 16) {
+          releaseLock();
+        }
+      },
+      { passive: true },
+    );
+
+    if (window.location.hash) {
+      window.setTimeout(() => lockToHash(window.location.hash), 80);
+    }
+  };
+
+  init();
+</script>

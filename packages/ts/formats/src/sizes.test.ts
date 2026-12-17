@@ -1,11 +1,26 @@
 import { DEFAULT_NORMALIZATION_BOUNDS, normalizeTranscript } from "@letta-ai/trajectory";
-import { codePoints, originalChars, TOOL_RESULT_LIMIT } from "@seshi/model";
+import { codePoints, MIN_MAX_TOOL_CHARS, originalChars, toolBounds } from "@seshi/model";
 import { describe, expect, it } from "vitest";
 
-describe("TOOL_RESULT_LIMIT", () => {
-  it("is the limit @letta-ai/trajectory cuts tool results to", () => {
-    expect(TOOL_RESULT_LIMIT).toBe(DEFAULT_NORMALIZATION_BOUNDS.toolResults.maxCharacters);
+/** The cap the library's own cut is checked at here. */
+const LIMIT = 2_500;
+
+describe("toolBounds", () => {
+  it("cuts results the way originalChars reads them", () => {
     expect(DEFAULT_NORMALIZATION_BOUNDS.toolResults.strategy).toBe("head-tail");
+    expect(toolBounds(LIMIT).toolResults).toEqual({ maxCharacters: LIMIT, strategy: "head-tail" });
+  });
+
+  it("never cuts below the marker's room or the arguments' floor, and no cap means none", () => {
+    expect(toolBounds(1)).toEqual({
+      toolArguments: { maxCharacters: 20_000 },
+      toolResults: { maxCharacters: MIN_MAX_TOOL_CHARS, strategy: "head-tail" },
+    });
+    expect(toolBounds(50_000).toolArguments.maxCharacters).toBe(50_000);
+    expect(toolBounds(null)).toEqual({
+      toolArguments: { maxCharacters: null },
+      toolResults: { maxCharacters: null, strategy: "head-tail" },
+    });
   });
 });
 
@@ -49,7 +64,11 @@ describe("originalChars against the library's own cut", () => {
         timestamp: "2026-01-01T00:00:03Z",
         message: { role: "assistant", model: "m", content: [{ type: "text", text: "ok" }] },
       });
-    const records = normalizeTranscript({ source: "claude-code", transcript: log }).records;
+    const records = normalizeTranscript({
+      source: "claude-code",
+      transcript: log,
+      bounds: toolBounds(LIMIT),
+    }).records;
     return (records.find((r) => r.role === "tool") as { content: string }).content;
   };
 
@@ -57,9 +76,8 @@ describe("originalChars against the library's own cut", () => {
     "gives back a %i-character result's length",
     (n) => {
       const text = "x".repeat(n);
-      expect(originalChars(cut(text))).toBe(n);
-      if (n > TOOL_RESULT_LIMIT)
-        expect(codePoints(cut(text))).toBeGreaterThanOrEqual(TOOL_RESULT_LIMIT - 1);
+      expect(originalChars(cut(text), LIMIT)).toBe(n);
+      if (n > LIMIT) expect(codePoints(cut(text))).toBeGreaterThanOrEqual(LIMIT - 1);
     },
   );
 });
