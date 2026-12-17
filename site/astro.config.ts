@@ -96,7 +96,6 @@ export default defineConfig({
         Hero: "./src/components/Hero.astro",
         PageTitle: "./src/components/PageTitle.astro",
         SiteTitle: "./src/components/SiteTitle.astro",
-        SocialIcons: "./src/components/SocialIcons.astro",
         TableOfContents: "./src/components/TableOfContents.astro",
       },
       // Dark terminal code blocks in both themes for consistent contrast.
