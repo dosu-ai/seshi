@@ -2,6 +2,7 @@
 
 import { VERSION } from "@seshi/model";
 import { EXIT } from "./cli/exit";
+import { flushed } from "./cli/flush";
 import { readStdin } from "./cli/stdin";
 import { COMMANDS, type CommandContext, type CommandSpec, HELP_GROUPS } from "./commands/index";
 
@@ -119,11 +120,6 @@ export async function main(argv: string[], options: MainOptions = {}): Promise<n
         );
       }),
   });
-}
-
-// On Windows a write to a pipe can still be pending when process.exit runs, and is then lost.
-function flushed(stream: NodeJS.WriteStream): Promise<void> {
-  return new Promise((resolve) => stream.write("", () => resolve()));
 }
 
 /** Run this process's command line and exit with its code: what an entry point calls. No
