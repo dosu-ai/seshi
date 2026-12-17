@@ -175,7 +175,7 @@ describe("normalizer versions (X4.9)", () => {
     // Each @letta-ai/trajectory release checked to leave the records of the adapters seshi uses
     // as TRAJECTORY_VERSION's: a new one fails here until someone checks it, and either adds it
     // or raises TRAJECTORY_VERSION to it (which makes the sessions stale, to be rebuilt).
-    const sameRecords: Record<string, string[]> = { "0.4.4": ["0.4.4", "0.5.0"] };
+    const sameRecords: Record<string, string[]> = { "0.5.0": ["0.5.0"] };
     expect(sameRecords[TRAJECTORY_VERSION]).toContain(NORMALIZER_VERSION);
   });
 });
