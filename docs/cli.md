@@ -60,6 +60,8 @@ Exit codes are stable and safe for scripting:
 | `local reset [--seed …]`, `local rm` | Clear and optionally reseed sandbox data, or delete the sandbox directory. |
 | `local <cmd>…` | Run `sessions`, `search`, `sql`, `doctor`, `explore`, `whoami`, `store`, `config`, `redact test`, `normalize`, or `mcp` against the sandbox (over HTTP while running, or in-process when stopped). |
 
+From a source checkout, [sync Amp threads](amp.md) with `seshi local exec -- bun scripts/import-amp.ts`. The script uses `AMP_THREADS_TOKEN` for discovery and the Amp CLI to export new or growing threads. Use `--ids <file>` for selected threads or `--stdin` for a single export.
+
 ### Capture, diagnostics, and exploration
 
 | Command | Description |
