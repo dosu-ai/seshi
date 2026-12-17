@@ -27,6 +27,10 @@ The job signs in with a token kept in the CI's secrets. Give it no more than wri
 - **One person's pipeline**: a device token for them, `seshi tokens create device --owner
   alice@acme.com --expires 365d`. It uploads as Alice and reads only her sessions.
 
+While the job runs, the token sits in a file, so a later step that runs code you don't trust as
+the same user could copy it. A service token that only writes limits a copy to uploading as
+`svc:ci`; rotate it after such a job.
+
 In serverless mode, which the action does not take, the [steps for other CI
 systems](#other-ci-systems) run `seshi init --serverless --url <bucket> --owner <name>` instead of
 signing in, with credentials that may write the bucket ([serverless.md](serverless.md)).
@@ -90,7 +94,7 @@ Then two steps around the agent:
 printf '%s' "$UPLOAD_TOKEN" | seshi login --server https://seshi.acme.com --token -
 
 # after it, in what runs after a failed job too (GitLab's after_script, for one)
-seshi upload --since 6h --in <the checkout> || true   # a failed upload still lets logout run
+seshi upload --since <the job's start> --in <the checkout> || true   # a failed upload still lets logout run
 seshi logout --server https://seshi.acme.com
 ```
 
@@ -98,9 +102,11 @@ Install seshi first ([install.md](install.md)). `seshi upload --since` finds the
 the background uploader's sweep does ([capture.md](capture.md#uploading-by-hand)) and sends them
 through the same rules; `--in` keeps it to the sessions that worked only in the job's checkout, so a
 runner's other sessions (another runner's, a person's own) stay out, and a session takes its
-repository from the checkout. Let neither step fail the job. On a runner that outlives jobs, pass
-the time the job started rather than an age (`--since 2026-12-16T21:00:00Z`, written down as the job
-starts), or earlier jobs' sessions go up with it; on a fresh machine `6h` covers any job.
+repository from the checkout. Let neither step fail the job. Pass `--since` the time the job
+started, not an age: it goes by when a session started, so an age shorter than the job misses its
+first sessions, and on a runner that outlives jobs a longer one sends earlier jobs' sessions too.
+GitLab gives the time as `$CI_JOB_STARTED_AT`; elsewhere, write `date -u +%Y-%m-%dT%H:%M:%SZ` to a
+file as the job starts.
 `seshi logout` leaves no token on a runner that outlives the job. On a host where several runners run as
 one user, give each job's seshi commands config and state folders of their own (`XDG_CONFIG_HOME`
 and `XDG_STATE_HOME` set to the job's), so one job's `logout` does not sign another out and their

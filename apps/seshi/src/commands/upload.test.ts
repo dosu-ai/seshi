@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -64,6 +64,25 @@ describe("upload --in", () => {
       // A folder that is gone is judged through its nearest parent that is there.
       expect(isIn({ cwd: join(work, "gone") }, [work], platform)).toBe(true);
       expect(isIn({ cwd: join(work, "notes", "gone") }, [work], platform)).toBe(false);
+    });
+  });
+
+  // Not on Windows, where a folder's mode doesn't stop it being read.
+  it.skipIf(process.platform === "win32")("takes no session below a folder it can't read", () => {
+    inTempFolder((root) => {
+      const work = join(root, "work");
+      const outside = join(root, "elsewhere");
+      mkdirSync(join(work, "locked"), { recursive: true });
+      mkdirSync(outside);
+      symlinkSync(outside, join(work, "locked", "link"));
+      chmodSync(join(work, "locked"), 0o000);
+      try {
+        // Through the link it is elsewhere; unread, it would pass as inside.
+        const cwd = join(work, "locked", "link", "sub");
+        expect(isIn({ cwd }, [work], process.platform)).toBe(false);
+      } finally {
+        chmodSync(join(work, "locked"), 0o755);
+      }
     });
   });
 

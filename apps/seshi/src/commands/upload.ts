@@ -318,15 +318,16 @@ export function foldersOf(folder: string, home: string): string[] {
 }
 
 /** A folder's real path: its nearest parent that is there, resolved, then the rest of it, so a
- * folder that is gone still resolves through a link above it. Undefined below a broken link (or a
- * loop): where it led can't be told for sure. */
+ * folder that is gone still resolves through a link above it. Undefined below a broken link, a
+ * loop or a folder that can't be read: where it led can't be told for sure. */
 function realOf(folder: string): string | undefined {
   const rest: string[] = [];
   for (let at = folder; ; at = dirname(at)) {
     try {
       return join(realpathSync(at), ...rest);
-    } catch {
-      if (isLink(at) || dirname(at) === at) return undefined;
+    } catch (error) {
+      const gone = (error as NodeJS.ErrnoException).code === "ENOENT";
+      if (!gone || isLink(at) || dirname(at) === at) return undefined;
       rest.unshift(basename(at));
     }
   }

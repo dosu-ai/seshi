@@ -8,6 +8,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -150,7 +151,8 @@ echo "$*" >> "$FAKE_LOG"
 env | grep -E '^(SESHI_|INPUT_|XDG_CONFIG_HOME=|XDG_STATE_HOME=)' | sort >> "$FAKE_LOG.env"
 case "$1" in
   --version) echo "seshi 1.2.3" ;;
-  login) cat > "$FAKE_LOG.stdin" ;;
+  login) cat > "$FAKE_LOG.stdin"; [ -z "$FAKE_LOGIN_EXIT" ] || { echo saved > "$XDG_CONFIG_HOME/token"; exit "$FAKE_LOGIN_EXIT"; } ;;
+  logout) exit "\${FAKE_LOGOUT_EXIT:-0}" ;;
   upload) exit "\${FAKE_UPLOAD_EXIT:-0}" ;;
 esac
 `;
@@ -440,6 +442,25 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(post.out).toContain("lost the folder to upload from");
       expect(read(log)).not.toContain("upload");
       expect(read(log)).toContain("logout --server https://seshi.acme.com");
+    });
+
+    it("deletes its config folder, token and all, when signing in fails partway", () => {
+      const main = step("main", { ...base, FAKE_LOGIN_EXIT: "1" });
+      expect(main.status).toBe(0);
+      expect(main.out).toContain("did not sign in");
+      const tmp = readdirSync(base.RUNNER_TEMP as string);
+      expect(tmp.filter((name) => name.startsWith("seshi-config-"))).toEqual([]);
+      expect(read(base.GITHUB_STATE as string)).not.toContain("config=");
+    });
+
+    it("deletes its config folder even when signing out fails", () => {
+      expect(step("main", base).status).toBe(0);
+      const state = stateEnv();
+      expect(existsSync(state.STATE_config as string)).toBe(true);
+      const post = step("post", { ...base, ...state, FAKE_LOGOUT_EXIT: "1" });
+      expect(post.status).toBe(0);
+      expect(read(log)).toContain("logout --server https://seshi.acme.com");
+      expect(existsSync(state.STATE_config as string)).toBe(false);
     });
 
     it("warns, and still signs out, when an upload fails", () => {

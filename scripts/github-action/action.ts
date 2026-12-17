@@ -12,10 +12,11 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  rmSync,
   symlinkSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { basename, delimiter, join, resolve } from "node:path";
 
 type Env = Record<string, string | undefined>;
 
@@ -172,6 +173,13 @@ function jobConfig(env: Env): string {
   return dir;
 }
 
+/** Deletes this use's own config folder and the token in it. */
+function dropConfig(config: string): void {
+  if (basename(config).startsWith("seshi-config-")) {
+    rmSync(config, { recursive: true, force: true });
+  }
+}
+
 /** The job's environment for seshi, without the action's inputs (the token is one) or SESHI_TOKEN
  * (seshi prefers it to the sign-in for a server on this machine), and the keychain off (a
  * runner's may prompt or hang). */
@@ -285,6 +293,8 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     }
     const login = ["login", "--server", server, "--token", "-"];
     if (run(seshi, login, child, { timeoutMs: TIME_LIMITS_MS.login, stdin: token }) !== 0) {
+      // A sign-in that failed partway may have saved the token, and no end step signs out.
+      dropConfig(config);
       warn("seshi did not sign in: this job's sessions are not uploaded");
       return;
     }
@@ -324,8 +334,10 @@ export function post(env: Env = process.env, clock: () => number = Date.now): vo
         if (status !== 0) warn(`seshi ${args.join(" ")} exited ${status}`);
       }
     }
-    // RUNNER_TEMP is emptied after the job, but leave no token behind should it not be.
+    // RUNNER_TEMP is emptied after the job, but leave no token behind should it not be, nor
+    // should signing out fail.
     run(seshi, ["logout", "--server", server], child, { timeoutMs: TIME_LIMITS_MS.logout });
+    dropConfig(config);
   } catch (error) {
     warn(`seshi's action: ${(error as Error).message}`);
   }
