@@ -232,13 +232,16 @@ function sessionHeader(
   const found = headerOf(head);
   if (!found) return null;
   const { header, titled } = found;
-  const parent =
-    typeof header.parentSession === "string" ? parentSessionId(header.parentSession) : undefined;
+  const named = typeof header.parentSession === "string" ? header.parentSession : undefined;
+  const parent = named ? parentSessionId(named) : undefined;
   const info: TranscriptInfo = {
     session_id: found.id,
     ...(typeof header.cwd === "string" && header.cwd !== "" ? { cwd: header.cwd } : {}),
     ...(typeof header.timestamp === "string" ? { started_at: header.timestamp } : {}),
     ...(parent ? { parent_session_id: parent } : {}),
+    ...(parent && named && isAbsolute(named) && named.endsWith(".jsonl")
+      ? { parent_path: named }
+      : {}),
   };
   return { info, titled };
 }

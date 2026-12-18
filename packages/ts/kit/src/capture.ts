@@ -139,6 +139,9 @@ export interface TranscriptInfo {
   folders?: string[];
   started_at?: string;
   parent_session_id?: string;
+  /** The parent's transcript, when this one names its file: how its parent is found where
+   * `locate` cannot find it by id (an Oh My Pi subagent's, named for its agent). */
+  parent_path?: string;
 }
 
 /** A session an agent keeps where `sweep` finds no file of it (OpenCode's database). */

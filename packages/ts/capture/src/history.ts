@@ -5,7 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
-import type { CaptureAgent, CaptureHost } from "@seshi/kit";
+import type { CaptureAgent, CaptureHost, TranscriptInfo } from "@seshi/kit";
 import { readFolders } from "./folders";
 import { placeOf } from "./place";
 import type { DecideInput } from "./rules";
@@ -69,7 +69,8 @@ export function sessionHistory(
     unreadable: true,
     parentLogs,
   });
-  let self = path ? withLogFacts(agent, host, session, path) : session;
+  const logged = path ? logInfo(agent, host, session, path) : undefined;
+  let self = logged ? withFound(session, logged) : session;
   const own = path ? scanned(agent, self, path, cache) : { entry: self };
   if (own === undefined) return unreadable(self);
   self = own.entry;
@@ -77,6 +78,8 @@ export function sessionHistory(
 
   const visited = new Set([self.session_id]);
   let parent = self.parent_session_id;
+  // The file the log below names for `parent`, when it names one.
+  let named = parentFile(logged, parent);
   while (parent !== undefined && !visited.has(parent)) {
     visited.add(parent);
     const key = sessionKey(agent.name, parent);
@@ -85,14 +88,16 @@ export function sessionHistory(
     const log =
       (known?.path && existsSync(known.path) ? known.path : undefined) ??
       agent.locate?.(parent, host) ??
+      (named && existsSync(named) ? named : undefined) ??
       known?.path;
     // No record and no log: it is judged by what is known of it.
     if (!known && !log) break;
     // A parent's own parent, from its log when nothing recorded it, before following it; and the
     // folder it started in, beside the one the state has (`withFound`).
     let entry: SessionState = known ?? { agent: agent.name, session_id: parent, first_seen: "" };
+    let info: TranscriptInfo | null = null;
     if (log) {
-      const info = identifySafely(agent, log, readHead(log), host);
+      info = identifySafely(agent, log, readHead(log), host);
       if (info?.session_id === parent) entry = withFound(entry, info);
       else if (entry.parent_session_id === undefined && existsSync(log)) {
         // Its log is there but does not say whose it is (nothing written yet, a first line
@@ -109,6 +114,7 @@ export function sessionHistory(
     if (known && entry !== known) parents.set(key, entry);
     view.sessions[key] = entry;
     parent = entry.parent_session_id;
+    named = info?.session_id === entry.session_id ? parentFile(info, parent) : undefined;
   }
   return { session: self, state: view, parents, unreadable: false, parentLogs };
 }
@@ -162,17 +168,25 @@ export function keepHistory(into: SessionState, found: SessionState): void {
   }
 }
 
-/** `session` with the folder and parent its transcript names (`withFound`): where nothing
- * recorded them (a hook that ran before it could read them, an entry from before they were kept),
- * and the folder it started in when seshi first saw it in another. */
-function withLogFacts(
+/** What `session`'s transcript says of it, to fill with `withFound` the folder and parent nothing
+ * recorded (a hook that ran before it could read them, an entry from before they were kept), and
+ * the folder it started in when seshi first saw it in another. */
+function logInfo(
   agent: CaptureAgent,
   host: CaptureHost,
   session: SessionState,
   path: string,
-): SessionState {
+): TranscriptInfo | undefined {
   const info = identifySafely(agent, path, readHead(path), host);
-  return info?.session_id === session.session_id ? withFound(session, info) : session;
+  return info?.session_id === session.session_id ? info : undefined;
+}
+
+/** The file `info` names for its parent, when that parent is `parent`. */
+function parentFile(
+  info: TranscriptInfo | null | undefined,
+  parent: string | undefined,
+): string | undefined {
+  return parent !== undefined && info?.parent_session_id === parent ? info.parent_path : undefined;
 }
 
 /** `entry` with the folders `path` names, read from its start every time: a scan that went on

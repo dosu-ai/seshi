@@ -21,7 +21,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HttpSeshi } from "@seshi/client";
 import {
@@ -2290,6 +2290,64 @@ describe("seshi upload (F8.1)", () => {
     const session = JSON.stringify({ ...JSON.parse(header), id, ...more });
     return `${[...(titled ? [title] : []), session, ...rest].join("\n")}\n`;
   };
+
+  /** An Oh My Pi session, started now, with a subagent and the subagent's own: each subagent's
+   * file named for its agent, in a folder beside its parent's. */
+  const nestedOmp = () => {
+    const [root, child, grandchild] = ["f0", "f1", "f2"].map(
+      (n) => `01a27b72-0000-7000-8000-0000000000${n}`,
+    ) as [string, string, string];
+    const folder = join(machine.dir, ".omp", "agent", "sessions", "-code-app");
+    const rootLog = join(folder, `2026-12-15T20-43-50-950Z_${root}.jsonl`);
+    const childLog = join(rootLog.slice(0, -".jsonl".length), "explore.jsonl");
+    const grandchildLog = join(childLog.slice(0, -".jsonl".length), "deeper.jsonl");
+    mkdirSync(dirname(grandchildLog), { recursive: true });
+    const timestamp = new Date().toISOString();
+    writeFileSync(rootLog, ompLog(root, { timestamp }));
+    writeFileSync(childLog, ompLog(child, { timestamp, parentSession: rootLog }));
+    writeFileSync(grandchildLog, ompLog(grandchild, { timestamp, parentSession: childLog }));
+    return { ids: [root, child, grandchild], rootLog };
+  };
+  const storedOmp = (id: string) => getSession(server.instance.store, OWNER, "omp", id);
+
+  it("keeps an Oh My Pi session's subagents, and theirs, off with the session", async () => {
+    mkdirSync(join(machine.dir, ".omp", "agent"), { recursive: true });
+    expect((await machine.seshi(["capture", "install", "omp"])).code).toBe(0);
+    const { ids, rootLog } = nestedOmp();
+    const off = await machine.seshi(["hook", "omp", "Command"], {
+      stdin: JSON.stringify({
+        session_id: ids[0],
+        transcript_path: rootLog,
+        cwd: project,
+        prompt: "/session-capture off",
+      }),
+    });
+    expect(off.code, off.err).toBe(0);
+    // The uploader's sweep finds the subagents, which no hook handed over.
+    expect((await daemon()).summary).toMatchObject({ uploaded: 0, failed: 0 });
+    for (const id of ids) expect(await storedOmp(id)).toBeNull();
+  });
+
+  it("keeps an Oh My Pi session's subagents, and theirs, stopped with the session a pause stopped", async () => {
+    const { ids, rootLog } = nestedOmp();
+    await machine.seshi(["capture", "pause"]);
+    await machine.seshi(["upload", rootLog, "--json"]);
+    await machine.seshi(["capture", "resume"]);
+    const run = await machine.seshi(["upload", "--since", "3650d", "--json"]);
+    expect(run.code, run.err).toBe(0);
+    const results = JSON.parse(run.out).sessions as { key: string; result: string }[];
+    const omps = results.filter((r) => r.key.startsWith("omp:"));
+    expect(omps.sort((a, b) => a.key.localeCompare(b.key))).toEqual(
+      ids.map((id) =>
+        expect.objectContaining({
+          key: `omp:${id}`,
+          result: "skipped",
+          reason: expect.stringContaining("pause"),
+        }),
+      ),
+    );
+    for (const id of ids) expect(await storedOmp(id)).toBeNull();
+  });
 
   it("files the sessions Oh My Pi writes in pi's folder, through pi's extension, as pi's, a fork linked", async () => {
     // Oh My Pi pointed at pi's folder (PI_CODING_AGENT_DIR) writes its files there, title line

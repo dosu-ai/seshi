@@ -65,11 +65,17 @@ const agent = {
   identify: (_path: string, head: string) => {
     const first = head.split("\n")[0];
     if (!first) return null;
-    const row = JSON.parse(first) as { id: string; cwd?: string; parent?: string };
+    const row = JSON.parse(first) as {
+      id: string;
+      cwd?: string;
+      parent?: string;
+      parentFile?: string;
+    };
     return {
       session_id: row.id,
       ...(row.cwd ? { cwd: row.cwd } : {}),
       ...(row.parent ? { parent_session_id: row.parent } : {}),
+      ...(row.parentFile ? { parent_path: row.parentFile } : {}),
     };
   },
   locate: (id: string) => {
@@ -110,6 +116,23 @@ describe("sessionHistory", () => {
     const history = sessionHistory(agent, host, state, kid, undefined);
     expect(history.state.sessions["fake:mom"]?.folders).toContain("/clients");
     expect(history.parents.get("fake:mom")?.folders_read?.path).toBe(logOf("mom"));
+  });
+
+  it("reads each parent at the file its child's log names, where it cannot be found by id", () => {
+    // Named for their agent, not their id, as an Oh My Pi subagent's file is.
+    const child = join(dir, "root", "explore.jsonl");
+    const grandchild = join(dir, "root", "explore", "deeper.jsonl");
+    mkdirSync(join(dir, "root", "explore"), { recursive: true });
+    write(logOf("root"), [{ id: "root", cwd: "/app" }]);
+    write(child, [{ id: "child", cwd: "/app", parent: "root", parentFile: logOf("root") }]);
+    write(grandchild, [{ id: "grandchild", cwd: "/app", parent: "child", parentFile: child }]);
+    const state = emptyState();
+    state.sessions["fake:root"] = entry("root", { cwd: "/app", toggle: "off" });
+    const history = sessionHistory(agent, host, state, entry("grandchild"), grandchild);
+    expect(history.unreadable).toBe(false);
+    expect(history.session.parent_session_id).toBe("child");
+    expect(history.state.sessions["fake:child"]).toMatchObject({ parent_session_id: "root" });
+    expect(history.state.sessions["fake:root"]?.toggle).toBe("off");
   });
 
   it("judges a session by the folder a known parent's log says it started in", () => {

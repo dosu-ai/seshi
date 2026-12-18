@@ -498,6 +498,8 @@ describe("Oh My Pi", () => {
     ).toMatchObject({
       session_id: "sub-2",
       parent_session_id: "sub-1",
+      // Where the history finds its parent, which no file name says.
+      parent_path: sub,
     });
     const stop = { ...payload("Stop"), parent_session: sub };
     expect(hookHandler(OMP_CAPTURE, "Stop")?.parse(stop, host)?.captures[0]).toMatchObject({
