@@ -34,6 +34,8 @@ export interface HookRun {
   host: CaptureHost;
   paths: CapturePaths;
   now?: Date;
+  /** Another copy of seshi's hooks just made the same call: answer, but capture nothing again. */
+  copy?: boolean;
 }
 
 export interface HookOutcome {
@@ -66,8 +68,9 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
   if (!handler) {
     return { spooled: [], skipped: [], ignored: `${run.agent.name} has no '${run.event}' hook` };
   }
-  const result = handler.parse(run.payload, run.host);
-  if (result.ignored) return { spooled: [], skipped: [], ignored: result.ignored };
+  const parsed = handler.parse(run.payload, run.host);
+  if (parsed.ignored) return { spooled: [], skipped: [], ignored: parsed.ignored };
+  const result = run.copy ? { ...parsed, captures: [], toolResult: undefined } : parsed;
   const outcome: HookOutcome = { spooled: [], skipped: [] };
   if (result.exportEnv) {
     const lines = Object.entries(result.exportEnv.vars)
