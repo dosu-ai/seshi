@@ -15,7 +15,9 @@ import { LlmDecision, type Thresholds } from "./decision";
 import { GeminiDecisions } from "./gemini-decisions";
 import { OpenAiCompatibleProvider } from "./openai";
 import { OpenAiDecisions } from "./openai-decisions";
+import { OpenRouterDecisions } from "./openrouter-decisions";
 import {
+  compactDecisionInstructions,
   DECISION_MODEL_WRAPPER_VERSION,
   DEFAULT_CATEGORIES,
   DEFAULT_DECISION_PROMPT,
@@ -118,17 +120,24 @@ export function providerFactory(fetcher?: typeof fetch): ProviderFactory {
   };
 }
 
-/** The decision model a policy's decision step calls, given the policy's instructions. */
+/** The decision model a policy's decision step calls, given the policy's instructions and the
+ * redactor's categories (openrouter-decisions asks about each). */
 export type DecisionModelFactory = (
   step: ResolvedStep,
   instructions: string,
   policy: string,
+  categories?: readonly ReviewCategory[],
 ) => DecisionProvider;
 
 export function decisionModelFactory(fetcher?: typeof fetch): DecisionModelFactory {
-  return (step, instructions) => {
+  return (step, instructions, _policy, categories = DEFAULT_CATEGORIES) => {
     const kind = step.provider;
-    if (kind !== "typesafe" && kind !== "openai-decisions" && kind !== "gemini-decisions") {
+    if (
+      kind !== "typesafe" &&
+      kind !== "openai-decisions" &&
+      kind !== "gemini-decisions" &&
+      kind !== "openrouter-decisions"
+    ) {
       throw new ReviewSetupError(`provider ${kind} is not a decision model`);
     }
     if (!step.base_url) throw new ReviewSetupError(`${kind} needs a base_url`);
@@ -143,6 +152,9 @@ export function decisionModelFactory(fetcher?: typeof fetch): DecisionModelFacto
     };
     if (kind === "typesafe") {
       return new TypeSafeDecision({ ...options, longContext: step.long_context ?? false });
+    }
+    if (kind === "openrouter-decisions") {
+      return new OpenRouterDecisions({ ...options, questions: "hybrid", categories });
     }
     return kind === "openai-decisions"
       ? new OpenAiDecisions(options)
@@ -244,11 +256,13 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
       policy.id,
       "decision",
       steps.decision,
-      scored
-        ? decisionModelInstructions(policy.drop_when, categories)
-        : policy.drop_when.length > 0
-          ? listedDecisionPrompt(policy.drop_when, categories)
-          : DEFAULT_DECISION_PROMPT,
+      steps.decision.provider === "openrouter-decisions"
+        ? compactDecisionInstructions(policy.drop_when, categories)
+        : scored
+          ? decisionModelInstructions(policy.drop_when, categories)
+          : policy.drop_when.length > 0
+            ? listedDecisionPrompt(policy.drop_when, categories)
+            : DEFAULT_DECISION_PROMPT,
       readFile,
     ),
     redactor: await promptOf(
@@ -270,7 +284,9 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
   const build = (role: "decision" | "redactor") =>
     setup(role, () => providers(steps[role], role, policy.id));
   const decider: DecisionProvider = scored
-    ? setup("decision", () => decisionModels(steps.decision, prompts.decision, policy.id))
+    ? setup("decision", () =>
+        decisionModels(steps.decision, prompts.decision, policy.id, categories),
+      )
     : new LlmDecision(build("decision"), prompts.decision, steps.decision.max_tokens);
   const redactor = build("redactor");
   // A budget the provider cannot count is no budget: only anthropic steps carry one.

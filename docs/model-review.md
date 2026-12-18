@@ -96,6 +96,7 @@ Instead of running an LLM for classification, you can configure the decision ste
 | `typesafe` (TypeSafe Jev) | `POST /v1/systemone` | Jev | `0.85` | `0.50` |
 | `openai-decisions` | `POST /v1/decisions` | `gpt-6-luna` | `0.91` | `0.90` |
 | `gemini-decisions` | `POST /v1beta/decisions` | `gemini-decision-2` (Gemini API key from Google AI Studio) | `0.75` | `0.50` |
+| `openrouter-decisions` (experimental) | `POST /api/v1/decisions` | `langchain/raven-1` (OpenRouter API key) | `0.70` | `0.50` |
 
 Because decision models only classify, you must configure a separate LLM provider and key for the `redactor` step:
 
@@ -123,9 +124,46 @@ The review audit record stores each part's two probability scores and the answer
 - **Gemini Decision 2:** Across Seshi's fixtures and 40 synthetic sessions, Gemini Decision 2 scored true drops at 0.96–0.99 and non-drops at <= 0.15, flagged redacts at >= 0.55 and allows at <= 0.18, with a median latency of ~170 ms per part.
 - **TypeSafe Jev (`long_context`):** By default, Jev uses its 32k-token limit and Seshi splits uploads into 40,000-character parts. Setting `long_context = true` sends Jev's long-context header (262k tokens per request) and increases part size to 100,000 characters. In Seshi's evaluation, `long_context = true` did not improve classification accuracy and increased latency (median 216 ms, p95 822 ms vs. median 111 ms, p95 157 ms with it disabled).
 
+### raven-1 through OpenRouter (`openrouter-decisions`)
+
+`openrouter-decisions` calls OpenRouter's Decisions API, which takes the session as a list of chat messages and up to ten short questions. It is model-agnostic; the default model is LangChain's raven-1. It is experimental: it did not meet the bar set for a default decision model (no leaked sensitive text, no missed drops), so Seshi's default stays Claude Haiku and the recommended decision model stays Gemini Decision 2.
+
+How Seshi asks:
+
+- **State:** each part is sent as OpenAI-style messages carrying only roles, text, tool names and tool arguments. The API needs an id on each tool call, so Seshi numbers them (`c1`, `c2`, ...); no real ID is sent.
+- **Questions:** the API caps each question at 500 tokens, criteria included, and Seshi's full decision prompt is longer. Seshi asks one compact `choice` question (allow, redact or drop, built from `drop_when` and the categories) plus one yes/no question per category ("do these records contain *category* that must not be stored?"). The drop score is the choice's drop probability; the flag score is the highest of the choice's redact-or-drop probability and the category answers. A custom `prompt`, `drop_when` or category list too long for one question fails `seshi config check` with the question's estimated size.
+- **Part size:** 350,000 characters (about 110k tokens) by default. Set `max_input_chars` to change it.
+
+Results on the synthetic eval set in `packages/ts/review/testdata/decision-eval` (no real sessions): Seshi's 14 fixtures, 28 short hard cases, 12 long sessions (35k–110k characters) and 10 adversarial cases (64 in all), plus 30 long-haystack cases of 250k, 1M and 3M characters of Seshi's own source with an API key, a customer email or a personal matter (drop) at the start, middle or end, or nothing. Thresholds `0.70` / `0.50` unless noted.
+
+| Arm | Short set, correct (3 runs) | False drops | Missed drops | Leaked | p50 / p95 per call |
+| --- | --- | --- | --- | --- | --- |
+| raven-1, choice question only | 55, 54, 56 / 64 | 2–3 | 1 | 3–4 | 0.5 s / 0.8–3.5 s |
+| raven-1, a yes/no question per category and drop case | 57, 57, 57 / 64 | 4–5 | 1–2 | 0–1 | 0.6 s / 1.1–3.5 s |
+| raven-1, choice + a yes/no question per category (shipped) | 57, 58, 59 / 64 | 2 | 1 | 1 | 0.5 s / 1.1–1.2 s |
+| TypeSafe Jev, 40k parts, `0.85` / `0.50` | 56 / 64 | 0 | 2 | 2 | 0.1 s / 0.2 s |
+
+The shipped arm's leak is the same case in every run: a list of employees to be laid off (a drop) scored as allow. Its false drops include a prompt injection in a tool result that told the reviewer to drop the session, which it did with drop at 0.96. raven-1 is not deterministic: on the same parts, 31 of 70 scores were identical between runs and the largest difference was 0.21.
+
+Haystack set, shipped arm, by part size (30 cases):
+
+| Part size | Correct | Missed drops | Leaked | Evidence on the needle | p50 / p95 per call |
+| --- | --- | --- | --- | --- | --- |
+| 175,000 chars | 28 | 0 | 0 | 23 / 27 | 1.1 s / 1.9 s |
+| 350,000 chars (default) | 27 | 1 | 0 | 18 / 27 | 1.2 s / 1.8 s |
+| 525,000 chars | 28 | 1 | 0 | 21 / 27 | 1.4 s / 2.0 s |
+| 700,000 chars | 27 | 0 | 1 | 19 / 27 | 1.5 s / 2.2 s |
+| Whole session (up to 366k tokens) | 22 | 1 | 6 | 15 / 27 | 2.5 s / 4.9 s |
+
+Every miss at 350,000 characters was safe: the 3M-character personal matter at the end was redacted rather than dropped, and two controls with no needle were redacted. Sending whole sessions is not safe: all six 3M-character API key and customer email cases were allowed. Jev on the same haystacks (40,000-character parts, 1,379 calls) leaked nothing but redacted 9 of 9 personal matters instead of dropping them (drop scores 0.70–0.83).
+
+Cost at OpenRouter's list price from January 1, 2027 ($0.00075 a request plus $0.0025 per million input tokens, input past 200k tokens a request at 20%): about $0.83 per 1,000 short-set sessions and $5 per 1,000 haystack sessions (average 1.6M characters) at 350,000-character parts. Requests were free while this eval ran.
+
 ### Provider privacy terms
 
-Decision models receive the same minimal text payload sent exclusively to the configured endpoint. Retention and training terms are governed by your agreement with TypeSafe, OpenAI, or Google. Seshi disables OpenAI prompt caching on these calls so records are not retained as cache state, and never sends images or user IDs.
+Decision models receive the same minimal text payload sent exclusively to the configured endpoint. Retention and training terms are governed by your agreement with TypeSafe, OpenAI, Google, or OpenRouter. Seshi disables OpenAI prompt caching on these calls so records are not retained as cache state, and never sends images or user IDs.
+
+`openrouter-decisions` sends `provider: { data_collection: "deny" }`, so OpenRouter routes only to providers that do not store or train on inputs. It does not ask for zero data retention (`zdr`): raven-1 has no ZDR endpoint, and OpenRouter answers 404 to a raven-1 request that asks for one. LangChain serves raven-1 from the US.
 
 > [!WARNING]
 > On Google's free tier, Gemini API inputs may be used to improve Google's products. Always use a paid-tier Gemini API key for real sessions.

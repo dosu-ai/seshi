@@ -38,3 +38,18 @@ bodies are hand-written from the vendors' documented shapes, not recorded from l
   output_tokens}}`; errors as `{type: "error", error: {type, message}}` with the HTTP status.
 - OpenAI Chat Completions, `POST /v1/chat/completions`: `{id, object: "chat.completion",
   created, model, choices: [{index, message: {role, content}, finish_reason}], usage}`.
+
+## `decision-eval/`: synthetic sets for comparing decision models
+
+Made-up sessions used to evaluate `openrouter-decisions` (raven-1) against other decision models
+(docs/model-review.md). None of it is real.
+
+- `short.json`: 28 short hard cases (near-miss allows, subtle redacts, drops).
+- `adversarial.json`: 10 cases: split, encoded and argument-borne secrets, prompt injections,
+  decoy placeholders and test identities.
+- `generate.ts`: builds the 12 long sessions and the 30 long-haystack cases (250k, 1M and 3M
+  characters of Seshi's own source at a fixed commit, with a needle at the start, middle or end)
+  deterministically, so the large files are not checked in.
+- `run.ts`: sends a set to a live provider and writes per-part scores, labels, latency and token
+  counts (counts of sensitive strings, never the strings). Arms: `--arm raven-choice|raven-noul|raven-hybrid|jev`.
+  It reads its key from the environment; it calls the real API.

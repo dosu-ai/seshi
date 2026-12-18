@@ -242,6 +242,7 @@ export {
   decidesOnly,
   EFFORTS,
   maxInputCharsOf,
+  OPENROUTER_PART_CHARS,
   PROVIDERS,
   type ResolvedStep,
   type ReviewCategory,
