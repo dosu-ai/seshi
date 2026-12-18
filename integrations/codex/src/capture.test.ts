@@ -95,11 +95,21 @@ describe("Codex's turn and session hooks", () => {
         },
       ],
     });
-    // With no rollout to go by, the main session stands in.
-    expect(
-      sub?.parse({ session_id: "t1", agent_id: "t2", agent_transcript_path: null }, host),
-    ).toEqual({ captures: [{ session_id: "t2", parent_session_id: "t1", parent_stand_in: true }] });
     expect(() => sub?.parse({ session_id: "t1" }, host)).toThrow("agent_id");
+  });
+
+  it("finds a subagent's rollout by its thread when the payload names none, and captures nothing without one", () => {
+    const sub = hookHandler(CODEX_CAPTURE, "SubagentStop");
+    const stop = { session_id: "t1", agent_id: "t2", agent_transcript_path: null };
+    expect(sub?.parse(stop, host)).toEqual({ captures: [] });
+    const day = join(home, ".codex", "sessions", "2026", "12", "11");
+    mkdirSync(day, { recursive: true });
+    const rollout = join(day, "rollout-2026-12-11T16-34-02-t2.jsonl");
+    const meta = { id: "t2", parent_thread_id: "t1" };
+    writeFileSync(rollout, `${JSON.stringify({ type: "session_meta", payload: meta })}\n`);
+    expect(sub?.parse(stop, host)).toEqual({
+      captures: [{ session_id: "t2", transcript_path: rollout, parent_session_id: "t1" }],
+    });
   });
 
   it("takes a nested subagent's parent from its rollout: the payload's session_id is the main session", () => {

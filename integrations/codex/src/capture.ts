@@ -107,17 +107,20 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
   { event: "Stop", parse: (payload) => ({ captures: [threadCapture(payload, "Stop")] }) },
   {
     event: "SubagentStop",
-    parse(payload) {
+    parse(payload, host) {
       const object = payloadObject(payload, AGENT);
       const thread = stringField(object, "agent_id");
       if (!thread) throw new Error(`${AGENT}: SubagentStop has no agent_id`);
-      const path = stringField(object, "agent_transcript_path");
+      // With no rollout named, the thread's own if it has one; with none, there is nothing to
+      // read (one written later is the sweep's).
+      const path = stringField(object, "agent_transcript_path") ?? locateRollout(thread, host);
+      if (!path) return { captures: [] };
       const cwd = stringField(object, "cwd");
       // `session_id` is the main session even for a subagent another one started; that one's
       // rollout is `transcript_path`, the main session's for a subagent it started. The
       // subagent's own rollout says best, then that; with neither, the main session is a
       // stand-in.
-      const own = path ? identifyRollout(path, readStart(path)) : null;
+      const own = identifyRollout(path, readStart(path));
       const root = stringField(object, "session_id");
       const above = rolloutThread(stringField(object, "transcript_path"));
       const parent =
@@ -130,12 +133,7 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
               : {};
       return {
         captures: [
-          {
-            session_id: thread,
-            ...(path ? { transcript_path: path } : {}),
-            ...(cwd ? { cwd } : {}),
-            ...parent,
-          },
+          { session_id: thread, transcript_path: path, ...(cwd ? { cwd } : {}), ...parent },
         ],
       };
     },
