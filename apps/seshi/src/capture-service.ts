@@ -26,6 +26,7 @@ export interface ServiceReport {
   notes?: string[];
 }
 
+/** seshi's folders, and every variable an agent's sweep reads to find its sessions. */
 export const CARRIED_ENV = [
   "XDG_STATE_HOME",
   "XDG_CONFIG_HOME",
@@ -33,7 +34,10 @@ export const CARRIED_ENV = [
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "COPILOT_HOME",
+  "PI_CODING_AGENT_DIR",
   "PI_CODING_AGENT_SESSION_DIR",
+  "DEVIN_SESSIONS_DIR",
+  "OPENCODE_DB",
   "PI_CONFIG_DIR",
   "OMP_PROFILE",
   "PI_PROFILE",
@@ -214,7 +218,9 @@ async function install(context: ServiceContext): Promise<ServiceReport> {
       writeFileAtomic(entry, systemdUnit(context.command, carried), 0o644);
       const problems = await runAll(context, [
         ["systemctl", "--user", "daemon-reload"],
-        ["systemctl", "--user", "enable", "--now", SYSTEMD_UNIT],
+        ["systemctl", "--user", "enable", SYSTEMD_UNIT],
+        // A running service keeps its old command and environment until it restarts.
+        ["systemctl", "--user", "restart", SYSTEMD_UNIT],
       ]);
       return { entry, changed: true, problems };
     }
