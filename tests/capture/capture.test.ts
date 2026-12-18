@@ -2280,6 +2280,60 @@ describe("seshi upload (F8.1)", () => {
     expect(await storedDroid(sub)).toMatchObject({ status: "stored", parent_session_id: main });
   });
 
+  /** Oh My Pi's recorded session, with `id` and the header's `more`; without its title line, a
+   * pi session's. */
+  const ompLog = (id: string, more: Record<string, unknown> = {}, titled = true) => {
+    const [title = "", header = "", ...rest] = transcript("omp-read.omp.jsonl")
+      .replaceAll("/repo/app", project)
+      .trim()
+      .split("\n");
+    const session = JSON.stringify({ ...JSON.parse(header), id, ...more });
+    return `${[...(titled ? [title] : []), session, ...rest].join("\n")}\n`;
+  };
+
+  it("files the sessions Oh My Pi writes in pi's folder, through pi's extension, as pi's, a fork linked", async () => {
+    // Oh My Pi pointed at pi's folder (PI_CODING_AGENT_DIR) writes its files there, title line
+    // and all, and runs pi's extension.
+    const folder = join(machine.dir, ".pi", "agent", "sessions", "--code-app--");
+    mkdirSync(folder, { recursive: true });
+    const parent = "01a27b72-0000-7000-8000-0000000000a1";
+    const fork = "01a27b72-0000-7000-8000-0000000000a2";
+    const parentLog = join(folder, `2026-12-15T20-43-50-950Z_${parent}.jsonl`);
+    const forkLog = join(folder, `2026-12-15T20-44-10-000Z_${fork}.jsonl`);
+    writeFileSync(parentLog, ompLog(parent));
+    writeFileSync(forkLog, ompLog(fork, { parentSession: parentLog }));
+    for (const [id, path, more] of [
+      [parent, parentLog, {}],
+      [fork, forkLog, { parent_session: parentLog }],
+    ] as const) {
+      const run = await machine.seshi(["hook", "pi", "Stop"], {
+        stdin: JSON.stringify({ session_id: id, transcript_path: path, cwd: project, ...more }),
+      });
+      expect(run.code, run.err).toBe(0);
+    }
+    expect((await daemon()).summary).toMatchObject({ uploaded: 2 });
+    const storedPi = (id: string) => getSession(server.instance.store, OWNER, "pi", id);
+    expect(await storedPi(parent)).toMatchObject({ status: "stored", project: "app" });
+    expect(await storedPi(fork)).toMatchObject({ status: "stored", parent_session_id: parent });
+  });
+
+  it("sweeps a session folder pi and Oh My Pi share once, each agent taking its own files", async () => {
+    const shared = join(machine.dir, "pi-sessions");
+    mkdirSync(shared);
+    const omp = "01a27b72-0000-7000-8000-0000000000b1";
+    const pi = "01a27b72-0000-7000-8000-0000000000b2";
+    writeFileSync(join(shared, `2026-12-15T20-43-50-950Z_${omp}.jsonl`), ompLog(omp));
+    writeFileSync(join(shared, `2026-12-15T20-44-10-000Z_${pi}.jsonl`), ompLog(pi, {}, false));
+    const run = await machine.seshi(["upload", "--since", "3650d", "--json"], {
+      env: { PI_CODING_AGENT_SESSION_DIR: shared },
+    });
+    expect(run.code, run.err).toBe(0);
+    const keys = (JSON.parse(run.out).sessions as { key: string }[])
+      .map((s) => s.key)
+      .filter((key) => key.startsWith("pi:") || key.startsWith("omp:"));
+    expect(keys.sort()).toEqual([`omp:${omp}`, `pi:${pi}`]);
+  });
+
   it("captures a Devin session and its subagent from Devin's database, and a turn no hook announced", async () => {
     const data = join(machine.dir, ".local", "share", "devin", "cli");
     const db = join(data, "sessions.db");

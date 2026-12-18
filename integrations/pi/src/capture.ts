@@ -18,7 +18,7 @@
  * it in turn. */
 
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 import {
   CAPTURE_COMMAND,
   type CaptureAgent,
@@ -243,23 +243,35 @@ function sessionHeader(
   return { info, titled };
 }
 
-/** Whether a session file is Oh My Pi's: it has the title line Oh My Pi writes first, or sits in
- * a `.omp` folder (versions before June 2026 wrote no title line). pi's capture leaves these to
- * omp's, so a file is one agent's in whatever order agents are tried, and in a folder both sweep. */
-function isOmpFile(path: string, titled: boolean): boolean {
-  return titled || /[\\/]\.omp[\\/]/.test(path);
+/** Whether a session file sits in Oh My Pi's own `.omp` folder. */
+function inOmpFolder(path: string): boolean {
+  return /[\\/]\.omp[\\/]/.test(path);
 }
 
-/** Which session a pi session file is, from its header line. */
+/** Which session a pi session file is, from its header line. Oh My Pi's count too, outside its
+ * own folder: one pointed at pi's folder (`PI_CODING_AGENT_DIR`) runs pi's extension, whose
+ * hooks hand them over as pi's. */
 export function identifyPiSession(path: string, head: string): TranscriptInfo | null {
   const found = sessionHeader(path, head);
-  return found && !isOmpFile(path, found.titled) ? found.info : null;
+  return found && !inOmpFolder(path) ? found.info : null;
 }
 
-/** Which session an Oh My Pi session file is. */
+/** Which session an Oh My Pi session file is: one with the title line Oh My Pi writes first, or
+ * one in its own folder (versions before June 2026 wrote no title line). */
 export function identifyOmpSession(path: string, head: string): TranscriptInfo | null {
   const found = sessionHeader(path, head);
-  return found && isOmpFile(path, found.titled) ? found.info : null;
+  return found && (found.titled || inOmpFolder(path)) ? found.info : null;
+}
+
+/** In a folder Oh My Pi's sweep covers too (`PI_CODING_AGENT_SESSION_DIR`, say), pi's sweep
+ * leaves it the files it takes, so neither files a session the other does. */
+function sweptByOmp(path: string, head: string, host: CaptureHost): boolean {
+  const inside = relative(ompSessionsDir(host), path);
+  return (
+    !isAbsolute(inside) &&
+    !/^\.\.(?:[\\/]|$)/.test(inside) &&
+    identifyOmpSession(path, head) !== null
+  );
 }
 
 export function locatePiSession(sessionId: string, host: CaptureHost): string | undefined {
@@ -366,6 +378,7 @@ export const PI_CAPTURE: CaptureAgent = {
       // A folder per working directory, or (a session folder set) the files themselves.
       depths: [1, 2],
       match: (relative) => /^(?:[^/]+\/)?[^/]+_[\w-]+\.jsonl$/.test(relative),
+      leaves: sweptByOmp,
     },
   ],
   identify: identifyPiSession,

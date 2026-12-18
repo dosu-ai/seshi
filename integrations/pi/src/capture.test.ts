@@ -172,7 +172,7 @@ describe("pi's session files", () => {
     expect(sessionIdOfFile(parentFile)).toBe(PARENT);
   });
 
-  it("leave Oh My Pi's to omp: one past the title line it writes first, or one in .omp", () => {
+  it("leave Oh My Pi's in .omp to omp, and take its titled ones elsewhere, as Oh My Pi hands them over", () => {
     const title = JSON.stringify({ type: "title", title: "Fix the login", titleSource: "auto" });
     const header = JSON.stringify({
       type: "session",
@@ -193,20 +193,19 @@ describe("pi's session files", () => {
     expect(identifyOmpSession("x.jsonl", `{"type":"message"}\n${title}\n${header}\n`)).toBeNull();
     expect(identifyOmpSession("x.jsonl", `${title}\n{"type":"message"}\n`)).toBeNull();
 
-    // Each file is one agent's, whichever is asked first.
-    const older = join(home, ".omp", "agent", "sessions", "-repo-app", `a_${FORK}.jsonl`);
-    const files: [string, string, string][] = [
-      [forkFile, readFileSync(forkFile, "utf8"), "pi"],
-      [`/x/a_${FORK}.jsonl`, head, "omp"],
-      [older, `${header}\n`, "omp"],
+    // Oh My Pi pointed at pi's folder runs pi's extension, whose hooks hand its files over as pi's;
+    // in its own folder, they are only omp's.
+    const own = join(home, ".omp", "agent", "sessions", "-repo-app");
+    const pis = join(home, ".pi", "agent", "sessions", "--repo-app--");
+    const files: [string, string, string[]][] = [
+      [forkFile, readFileSync(forkFile, "utf8"), ["pi"]],
+      [join(pis, `a_${FORK}.jsonl`), head, ["omp", "pi"]],
+      [join(own, `a_${FORK}.jsonl`), head, ["omp"]],
+      [join(own, `a_${FORK}.jsonl`), `${header}\n`, ["omp"]],
     ];
-    for (const [path, text, agent] of files) {
-      for (const agents of [
-        [PI_CAPTURE, OMP_CAPTURE],
-        [OMP_CAPTURE, PI_CAPTURE],
-      ]) {
-        expect(agents.find((a) => a.identify(path, text))?.name).toBe(agent);
-      }
+    for (const [path, text, agents] of files) {
+      const takers = [PI_CAPTURE, OMP_CAPTURE].filter((a) => a.identify(path, text));
+      expect(takers.map((a) => a.name).sort()).toEqual(agents);
     }
   });
 
@@ -412,15 +411,22 @@ describe("Oh My Pi", () => {
     writeFileSync(file, `${title}\n${header}\n`);
     cpSync(parentFile, join(shared, basename(parentFile)));
     expect(locateOmpSession(FORK, set)).toBe(file);
-    const swept = (agent: CaptureAgent) =>
+    // As the sweep takes a file: matched, not left to another agent, and identified.
+    const swept = (agent: CaptureAgent, by: CaptureHost) =>
       readdirSync(shared)
-        .filter((name) => agent.sweep[0]?.match(name))
+        .sort()
         .flatMap((name) => {
-          const info = agent.identify(join(shared, name), readFileSync(join(shared, name), "utf8"));
+          const [path] = agent.sweep;
+          const found = join(shared, name);
+          const text = readFileSync(found, "utf8");
+          if (!path?.match(name) || path.leaves?.(found, text, by)) return [];
+          const info = agent.identify(found, text);
           return info ? [info.session_id] : [];
         });
-    expect(swept(OMP_CAPTURE)).toEqual([FORK]);
-    expect(swept(PI_CAPTURE)).toEqual([PARENT]);
+    expect(swept(OMP_CAPTURE, set)).toEqual([FORK]);
+    expect(swept(PI_CAPTURE, set)).toEqual([PARENT]);
+    // A folder Oh My Pi's sweep does not cover is pi's alone, its titled files too.
+    expect(swept(PI_CAPTURE, host)).toEqual([PARENT, FORK]);
   });
 
   it("knows its session files by the title line, or older ones by their folder", () => {

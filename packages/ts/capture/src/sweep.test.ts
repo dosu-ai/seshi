@@ -34,6 +34,34 @@ describe("readHead", () => {
   });
 });
 
+describe("the sweep of a folder another agent sweeps too", () => {
+  it("leaves the files its path says are the other agent's, though it identifies them", async () => {
+    const host = { env: {}, home: dir, platform: "linux" as const };
+    const sessions = join(dir, "sessions");
+    mkdirSync(sessions);
+    writeFileSync(join(sessions, "mine.jsonl"), "mine\n");
+    writeFileSync(join(sessions, "theirs.jsonl"), "theirs\n");
+    const agent: CaptureAgent = {
+      name: "fake",
+      format: "fake",
+      encoding: "jsonl",
+      chunkable: true,
+      hooks: [],
+      sweep: [
+        {
+          root: sessions,
+          depths: [1],
+          match: () => true,
+          leaves: (_path, head, by) => by === host && head.startsWith("theirs"),
+        },
+      ],
+      identify: (path) => ({ session_id: path.slice(sessions.length + 1, -".jsonl".length) }),
+    };
+    const found = await sweepAgent(agent, host, 0);
+    expect(found.map((f) => f.info.session_id)).toEqual(["mine"]);
+  });
+});
+
 describe("a store's sessions in the sweep", () => {
   it("asks the store whether a copy dated as its last change is current", async () => {
     const host = { env: { XDG_STATE_HOME: dir }, home: dir, platform: "linux" as const };

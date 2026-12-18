@@ -126,6 +126,9 @@ export interface SweepPath {
   resolve?(host: CaptureHost): string;
   depths: readonly number[];
   match(relative: string): boolean;
+  /** Whether a file found here is another agent's sweep's to take, in a folder both sweep: one
+   * whose `identify` takes it too, as a hook of this agent may hand it over. */
+  leaves?(path: string, head: string, host: CaptureHost): boolean;
 }
 
 export interface TranscriptInfo {

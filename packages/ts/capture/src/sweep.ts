@@ -198,8 +198,9 @@ function sweepFiles(agent: CaptureAgent, host: CaptureHost, sinceMs: number): Fo
         continue;
       }
       if (stat.mtimeMs < sinceMs || stat.size === 0) continue;
-      const info = identifySafely(agent, file, readHead(file));
-      if (!info) continue;
+      const head = readHead(file);
+      const info = identifySafely(agent, file, head);
+      if (!info || path.leaves?.(file, head, host)) continue;
       const started = startedMs(info, stat.birthtimeMs, stat.mtimeMs);
       if (started < sinceMs) continue;
       found.push({
