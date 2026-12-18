@@ -32,6 +32,7 @@ import {
   runLink,
   sinceFor,
   systemFirst,
+  UPLOAD_IN_USAGE,
   uploadArgs,
 } from "./action";
 
@@ -115,6 +116,21 @@ describe("the action's helpers", () => {
       "/usr/bin:/bin:/usr/sbin:/sbin:/opt/tools:/usr/bin",
     );
     expect(systemFirst(undefined)).toBe("/usr/bin:/bin:/usr/sbin:/sbin");
+  });
+
+  it("knows a seshi whose upload takes --in by what its upload --help shows", () => {
+    const home = mkdtempSync(join(tmpdir(), "seshi-upload-help-"));
+    try {
+      const main = resolve(import.meta.dirname, "../../apps/seshi/src/main.ts");
+      const help = spawnSync(process.execPath, ["run", main, "upload", "--help"], {
+        env: { HOME: home, PATH: process.env.PATH ?? "", XDG_CONFIG_HOME: join(home, "config") },
+        encoding: "utf8",
+      });
+      expect(help.status, help.stderr).toBe(0);
+      expect(help.stdout).toContain(UPLOAD_IN_USAGE);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("stops a command that runs past its time limit", () => {
@@ -430,6 +446,33 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       const post = step("post", { ...one, ...stateEnv(), XDG_CONFIG_HOME: moved });
       expect(post.status).toBe(0);
       expect(read(`${log}.config`)).toBe(`no config\ngit linked to ${join(moved, "git")}\n`);
+    });
+
+    it("drops git's link at the end when the runner's config folder moved to one without git", () => {
+      mkdirSync(join(dir, "home/.config/git"), { recursive: true });
+      const one = { ...base, INPUT_AGENTS: "" };
+      expect(step("main", one).status).toBe(0);
+      const moved = join(dir, "moved");
+      mkdirSync(moved);
+      const post = step("post", { ...one, ...stateEnv(), XDG_CONFIG_HOME: moved });
+      expect(post.status).toBe(0);
+      expect(read(`${log}.config`)).toBe("no config\n");
+    });
+
+    it("changes and uploads from no config folder but its own", () => {
+      mkdirSync(join(dir, "home/.config/seshi"), { recursive: true });
+      writeFileSync(join(dir, "home/.config/seshi/config.toml"), "[labels]\n");
+      mkdirSync(join(dir, "home/.config/git"));
+      expect(step("main", base).status).toBe(0);
+      const elsewhere = join(dir, "elsewhere");
+      mkdirSync(join(elsewhere, "seshi"), { recursive: true });
+      writeFileSync(log, "");
+      const post = step("post", { ...base, ...stateEnv(), STATE_config: elsewhere });
+      expect(post.status).toBe(0);
+      expect(post.out).toContain("was given a config folder not its own");
+      expect(read(log)).toBe("logout --server https://seshi.acme.com\n");
+      expect(readdirSync(elsewhere)).toEqual(["seshi"]);
+      expect(readdirSync(join(elsewhere, "seshi"))).toEqual([]);
     });
 
     it("uploads nothing, and still signs out, when git's link can't be replaced", () => {

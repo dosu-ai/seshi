@@ -210,11 +210,14 @@ function jobConfig(env: Env): string {
   return dir;
 }
 
+/** Whether a saved config folder is one this action made (`ownFolder`), so it may be changed. */
+function ownConfig(config: string): boolean {
+  return basename(config).startsWith("seshi-config-");
+}
+
 /** Deletes this use's own config folder and the token in it. */
 function dropConfig(config: string): void {
-  if (basename(config).startsWith("seshi-config-")) {
-    rmSync(config, { recursive: true, force: true });
-  }
+  if (ownConfig(config)) rmSync(config, { recursive: true, force: true });
 }
 
 /** The job's environment for seshi, without the action's inputs (the token is one) or SESHI_TOKEN
@@ -239,6 +242,9 @@ function seshiEnv(
   return out;
 }
 
+/** What `seshi upload --help` shows once upload takes `--in`. */
+export const UPLOAD_IN_USAGE = "[--in <folder>]";
+
 /** Whether this seshi's upload takes `--in`, which the end step passes (with a time for
  * `--since`, which came with it): with an older one every upload would fail. */
 function uploadsIn(seshi: string, env: Env): boolean {
@@ -249,7 +255,7 @@ function uploadsIn(seshi: string, env: Env): boolean {
     timeout: TIME_LIMITS_MS.check,
     killSignal: "SIGKILL",
   });
-  return result.status === 0 && (result.stdout ?? "").includes("[--in <folder>]");
+  return result.status === 0 && (result.stdout ?? "").includes(UPLOAD_IN_USAGE);
 }
 
 /** Runs a command to its end, or for `timeoutMs` at most; a warning says which, and it returns
@@ -371,7 +377,8 @@ export function post(env: Env = process.env, clock: () => number = Date.now): vo
     const folder = env.STATE_folder;
     // Without its folder, an upload would take every session since the action started.
     let skip = folder ? undefined : "lost the folder to upload from";
-    if (folder) {
+    if (!skip && !ownConfig(config)) skip = `was given a config folder not its own (${config})`;
+    if (!skip) {
       // Again: a step may have changed the runner's config since (`seshi capture off --path`
       // writes it), or made git's.
       try {
