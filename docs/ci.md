@@ -59,8 +59,12 @@ sign-in, which nothing in the job can stop; the action warns when it finds seshi
 - It installs the seshi release its tag names (`version` picks another; with neither, as when
   the action is pinned to a commit, the latest), never using a seshi already on the runner, and
   signs in, in a config folder of its own for each use, so it leaves any other seshi sign-in on
-  the runner alone. `server` takes an https URL (plain http only to this machine), and
+  the runner alone. The installer and seshi find the system's own tools (`/usr/bin`, `/bin`)
+  ahead of the job's `PATH`. `server` takes an https URL (plain http only to this machine), and
   `base-url`, a mirror of seshi's releases, an https or `file:` one.
+- Pinned to a commit or a branch, set `version` too: the latest release can be older than the
+  action, and a seshi too old for it (one whose `seshi upload` takes no `--in`) uploads nothing,
+  with a warning.
 - When the job ends, a failed one too, it uploads the sessions agents started since the action
   did that worked only in the job's workspace, then signs out. Sessions from before it (a previous
   job's, on a runner that keeps its home) and sessions that also worked elsewhere (another

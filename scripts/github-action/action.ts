@@ -11,8 +11,10 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -22,9 +24,16 @@ type Env = Record<string, string | undefined>;
 /** The action's own checkout: `install.sh` is in it. */
 const ROOT = resolve(import.meta.dirname, "../..");
 
-/** The PATH install.sh runs with: an earlier step can put a folder of its own first on the job's
- * (through GITHUB_PATH), with a `curl` or `tar` that would swap in another binary. */
+/** The system's own folders, ahead of the job's PATH for install.sh and seshi: an earlier step
+ * can put a folder of its own first on the job's (through GITHUB_PATH), with a `curl` or `tar`
+ * that would swap in another binary, or a `git` (seshi runs it) that would read the token. */
 const SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/** The job's PATH behind the system's folders: still there for a runner whose tools are
+ * elsewhere. */
+export function systemFirst(path: string | undefined): string {
+  return path ? `${SYSTEM_PATH}:${path}` : SYSTEM_PATH;
+}
 
 /** An input as GitHub passes it: `INPUT_<NAME>`, upper-cased, spaces as `_`; trimmed unless
  * `trim` is false. */
@@ -121,6 +130,7 @@ export function checkedMirror(text: string): string {
  * download or server must not hold the job until GitHub's own timeout. */
 export const TIME_LIMITS_MS = {
   install: 10 * 60_000,
+  check: 60_000,
   login: 2 * 60_000,
   upload: 20 * 60_000,
   logout: 60_000,
@@ -171,13 +181,17 @@ function copyConfig(env: Env, dir: string): void {
   else rmSync(to, { force: true });
 }
 
-/** Links the runner's git config into this use's config folder, when it has one not linked yet:
- * seshi reads git's config there too. */
+/** Links the runner's git config into this use's config folder, replacing a link to anywhere
+ * else, or removes the link when the runner has none: seshi reads git's config there too. */
 function linkGit(env: Env, dir: string): void {
   const git = join(runnerConfig(env), "git");
-  if (existsSync(git) && !lstatSync(join(dir, "git"), { throwIfNoEntry: false })) {
-    symlinkSync(git, join(dir, "git"));
-  }
+  const link = join(dir, "git");
+  const there = lstatSync(link, { throwIfNoEntry: false });
+  const has = existsSync(git);
+  if (has && there?.isSymbolicLink() && readlinkSync(link) === git) return;
+  // Fails on a real folder there, which then isn't replaced: the end step uploads nothing.
+  if (there) unlinkSync(link);
+  if (has) symlinkSync(git, link);
 }
 
 /** A CLI config folder of this use's own, so its sign-in neither replaces nor is signed out by
@@ -215,6 +229,7 @@ function seshiEnv(
   const out: Env = {};
   for (const [key, value] of Object.entries(env)) if (!key.startsWith("INPUT_")) out[key] = value;
   delete out.SESHI_TOKEN;
+  out.PATH = systemFirst(env.PATH);
   out.XDG_CONFIG_HOME = folders.config;
   out.XDG_STATE_HOME = folders.state;
   // The action's server, whatever SESHI_SERVER the job set.
@@ -222,6 +237,19 @@ function seshiEnv(
   out.SESHI_KEYCHAIN = "false";
   if (link) out.SESHI_LABELS__RUN = link;
   return out;
+}
+
+/** Whether this seshi's upload takes `--in`, which the end step passes (with a time for
+ * `--since`, which came with it): with an older one every upload would fail. */
+function uploadsIn(seshi: string, env: Env): boolean {
+  const result = spawnSync(seshi, ["upload", "--help"], {
+    env: env as NodeJS.ProcessEnv,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: TIME_LIMITS_MS.check,
+    killSignal: "SIGKILL",
+  });
+  return result.status === 0 && (result.stdout ?? "").includes("[--in <folder>]");
 }
 
 /** Runs a command to its end, or for `timeoutMs` at most; a warning says which, and it returns
@@ -296,12 +324,17 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     const args = [join(ROOT, "scripts/install/install.sh"), "--dir", bin, "--no-modify-path"];
     if (version) args.push("--version", version);
     if (mirror) args.push("--base-url", mirror);
-    const installEnv = { ...child, PATH: SYSTEM_PATH };
-    if (run("/bin/sh", args, installEnv, { timeoutMs: TIME_LIMITS_MS.install }) !== 0) {
+    if (run("/bin/sh", args, child, { timeoutMs: TIME_LIMITS_MS.install }) !== 0) {
       warn("seshi did not install: this job's sessions are not uploaded");
       return;
     }
     const seshi = join(bin, "seshi");
+    if (!uploadsIn(seshi, child)) {
+      warn(
+        "the seshi installed is too old for this action (its upload takes no --in): set the action's version input to a newer release. This job's sessions are not uploaded",
+      );
+      return;
+    }
     if (env.GITHUB_PATH) appendFileSync(env.GITHUB_PATH, `${bin}\n`);
     const login = ["login", "--server", server, "--token", "-"];
     if (run(seshi, login, child, { timeoutMs: TIME_LIMITS_MS.login, stdin: token }) !== 0) {

@@ -31,6 +31,7 @@ import {
   run,
   runLink,
   sinceFor,
+  systemFirst,
   uploadArgs,
 } from "./action";
 
@@ -109,6 +110,13 @@ describe("the action's helpers", () => {
     expect(checkedMirror("HTTPS://mirror.acme.com/Seshi")).toBe("https://mirror.acme.com/Seshi");
   });
 
+  it("puts the system's own folders ahead of the job's PATH", () => {
+    expect(systemFirst("/opt/tools:/usr/bin")).toBe(
+      "/usr/bin:/bin:/usr/sbin:/sbin:/opt/tools:/usr/bin",
+    );
+    expect(systemFirst(undefined)).toBe("/usr/bin:/bin:/usr/sbin:/sbin");
+  });
+
   it("stops a command that runs past its time limit", () => {
     const started = Date.now();
     expect(run("sh", ["-c", "sleep 10"], { PATH: "/usr/bin:/bin" }, { timeoutMs: 200 })).toBe(1);
@@ -152,18 +160,25 @@ it.runIf(ci)(
 const HERE = import.meta.dirname;
 const enc = (s: string) => new TextEncoder().encode(s);
 
-/** Records each call's arguments, a login's stdin, the SESHI_, INPUT_ and config folder
- * variables it saw, and the CLI config and git link an upload saw. */
+/** Records each call's arguments, PATH, a login's stdin, the SESHI_, INPUT_ and config folder
+ * variables it saw, and the CLI config and git link an upload saw. An upload runs git by name,
+ * as seshi does. With FAKE_OLD, its upload's usage is that of a seshi from before --in. */
 const STAND_IN = `#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
+echo "$PATH" >> "$FAKE_LOG.path"
 env | grep -E '^(SESHI_|INPUT_|XDG_CONFIG_HOME=|XDG_STATE_HOME=)' | sort >> "$FAKE_LOG.env"
+if [ "$*" = "upload --help" ]; then
+  if [ -n "$FAKE_OLD" ]; then echo "usage: seshi upload (--since <duration> | --all)"; else echo "usage: seshi upload (--since <age|time> | --all) [--in <folder>]"; fi
+  exit 0
+fi
 case "$1" in
   --version) echo "seshi 1.2.3" ;;
   login) cat > "$FAKE_LOG.stdin"; [ -z "$FAKE_LOGIN_EXIT" ] || { echo saved > "$XDG_CONFIG_HOME/token"; exit "$FAKE_LOGIN_EXIT"; } ;;
   logout) exit "\${FAKE_LOGOUT_EXIT:-0}" ;;
   upload)
     { cat "$XDG_CONFIG_HOME/seshi/config.toml" 2>/dev/null || echo "no config"; } >> "$FAKE_LOG.config"
-    [ ! -L "$XDG_CONFIG_HOME/git" ] || echo "git linked" >> "$FAKE_LOG.config"
+    [ ! -L "$XDG_CONFIG_HOME/git" ] || echo "git linked to $(readlink "$XDG_CONFIG_HOME/git")" >> "$FAKE_LOG.config"
+    git --version > /dev/null 2>&1
     exit "\${FAKE_UPLOAD_EXIT:-0}" ;;
 esac
 `;
@@ -246,7 +261,9 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       // Folders of this use's own, under RUNNER_TEMP.
       expect(bin.startsWith(join(dir, "tmp", "seshi-bin-"))).toBe(true);
       expect(config.startsWith(join(dir, "tmp", "seshi-config-"))).toBe(true);
-      expect(read(log)).toBe("--version\nlogin --server https://seshi.acme.com --token -\n");
+      expect(read(log)).toBe(
+        "--version\nupload --help\nlogin --server https://seshi.acme.com --token -\n",
+      );
       expect(read(`${log}.stdin`)).toBe("seshi_abc_s3cret");
       // seshi saw the job's config folder, the keychain off and the run's label, and none of the
       // action's inputs.
@@ -323,23 +340,39 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(read(base.GITHUB_PATH as string)).toBe(`${seshi.replace(/\/seshi$/, "")}\n`);
     });
 
-    it("installs with the system's own tools, not ones an earlier step put on the PATH", () => {
+    it("installs and runs seshi with the system's own tools ahead of ones an earlier step put on the PATH", () => {
       const planted = join(dir, "planted");
       mkdirSync(planted);
-      for (const name of ["sh", "curl", "wget", "tar", "sha256sum", "shasum", "mktemp", "seshi"]) {
-        writeFileSync(
-          join(planted, name),
-          `#!/bin/sh\necho ${name} >> "${planted}.log"\nexit 1\n`,
-          {
-            mode: 0o755,
-          },
-        );
+      const system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+      const tools = ["sh", "curl", "wget", "tar", "sha256sum", "shasum", "mktemp", "git"];
+      // Each tool the system has, and a seshi, which the action never looks for on the PATH.
+      const names = [...tools.filter((t) => system.some((d) => existsSync(join(d, t)))), "seshi"];
+      for (const name of names) {
+        const body = `#!/bin/sh\necho ${name} >> "${planted}.log"\nexit 1\n`;
+        writeFileSync(join(planted, name), body, { mode: 0o755 });
       }
-      const main = step("main", { ...base, PATH: `${planted}:/usr/bin:/bin` });
+      const job = { ...base, PATH: `${planted}:/usr/bin:/bin` };
+      const main = step("main", job);
       expect(main.status).toBe(0);
       expect(main.out).not.toContain("::warning");
-      expect(read(`${planted}.log`)).toBe("");
       expect(read(`${log}.stdin`)).toBe("seshi_abc_s3cret");
+      expect(step("post", { ...job, ...stateEnv() }).status).toBe(0);
+      expect(read(`${planted}.log`)).toBe("");
+      // Installing (its --version), checking, signing in, uploading and signing out; the job's
+      // PATH still follows, for a runner whose tools are elsewhere.
+      const paths = read(`${log}.path`).trimEnd().split("\n");
+      expect(paths.length).toBe(6);
+      expect(new Set(paths)).toEqual(new Set([`${system.join(":")}:${job.PATH}`]));
+    });
+
+    it("signs in to nothing with a seshi from before upload --in, and says to set version", () => {
+      const main = step("main", { ...base, FAKE_OLD: "1" });
+      expect(main.status).toBe(0);
+      expect(main.out).toContain("::warning title=seshi::the seshi installed is too old");
+      expect(main.out).toContain("version input to a newer release");
+      expect(read(log)).toBe("--version\nupload --help\n");
+      expect(Object.keys(stateEnv())).toEqual(["STATE_started"]);
+      expect(read(base.GITHUB_PATH as string)).toBe("");
     });
 
     it("links git's config into the job's config folder", () => {
@@ -382,7 +415,34 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(existsSync(join(state.STATE_config as string, "git"))).toBe(false);
       mkdirSync(join(dir, "home/.config/git"), { recursive: true });
       expect(step("post", { ...one, ...state }).status).toBe(0);
-      expect(read(`${log}.config`)).toBe("no config\ngit linked\n");
+      expect(read(`${log}.config`)).toBe(
+        `no config\ngit linked to ${join(dir, "home/.config/git")}\n`,
+      );
+    });
+
+    it("links git's config again at the end when the runner's config folder moved", () => {
+      mkdirSync(join(dir, "home/.config/git"), { recursive: true });
+      const one = { ...base, INPUT_AGENTS: "" };
+      expect(step("main", one).status).toBe(0);
+      // A step set XDG_CONFIG_HOME for the rest of the job.
+      const moved = join(dir, "moved");
+      mkdirSync(join(moved, "git"), { recursive: true });
+      const post = step("post", { ...one, ...stateEnv(), XDG_CONFIG_HOME: moved });
+      expect(post.status).toBe(0);
+      expect(read(`${log}.config`)).toBe(`no config\ngit linked to ${join(moved, "git")}\n`);
+    });
+
+    it("uploads nothing, and still signs out, when git's link can't be replaced", () => {
+      expect(step("main", base).status).toBe(0);
+      const state = stateEnv();
+      // Not a link it can replace.
+      mkdirSync(join(state.STATE_config as string, "git"));
+      mkdirSync(join(dir, "home/.config/git"), { recursive: true });
+      writeFileSync(log, "");
+      const post = step("post", { ...base, ...state });
+      expect(post.status).toBe(0);
+      expect(post.out).toContain("could not link git's config for seshi");
+      expect(read(log)).toBe("logout --server https://seshi.acme.com\n");
     });
 
     it("uploads by the runner's seshi config as it is when the job ends", () => {
@@ -397,7 +457,8 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       const off = '[[capture.paths]]\npath = "/w/app/secrets"\ncapture = false\n';
       writeFileSync(join(own, "config.toml"), off);
       expect(step("post", { ...one, ...state }).status).toBe(0);
-      expect(read(`${log}.config`)).toBe(`${off}git linked\n`);
+      const git = join(dir, "home/.config/git");
+      expect(read(`${log}.config`)).toBe(`${off}git linked to ${git}\n`);
       // A config the runner no longer has isn't carried over either.
       writeFileSync(base.GITHUB_STATE as string, "");
       writeFileSync(`${log}.config`, "");
@@ -405,7 +466,7 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       rmSync(join(own, "config.toml"));
       const post = step("post", { ...one, ...stateEnv() });
       expect(post.out).not.toContain("::warning");
-      expect(read(`${log}.config`)).toBe("no config\ngit linked\n");
+      expect(read(`${log}.config`)).toBe(`no config\ngit linked to ${git}\n`);
     });
 
     it("uploads nothing, and still signs out, when it can't copy the runner's config again", () => {

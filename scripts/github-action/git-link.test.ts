@@ -14,7 +14,9 @@ vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
   spawnSync: (command: string, args: string[]) => {
     spawned.push([command, ...args]);
-    return { status: 0, stdout: "", stderr: "", output: [], pid: 0, signal: null };
+    // A seshi whose upload takes --in.
+    const stdout = args.join(" ") === "upload --help" ? "[--in <folder>]" : "";
+    return { status: 0, stdout, stderr: "", output: [], pid: 0, signal: null };
   },
 }));
 
