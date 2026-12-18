@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import type { Scope, TokenInfo, TokenKind, TokenRequest } from "@seshi/client";
-import { parseDuration } from "@seshi/config";
+import { parseDuration, parseTime } from "@seshi/config";
 import { type Account, openAccount } from "../account/account";
 import { type Backend, openBackend } from "../backend";
 import { EXIT } from "../cli/exit";
@@ -62,12 +62,14 @@ function kindOf(value: string | undefined): TokenKind | undefined {
 
 export function expiresAt(value: string, now: Date): string {
   const ms = parseDuration(value);
-  const at = ms !== undefined ? new Date(now.getTime() + ms) : new Date(value);
-  if (Number.isNaN(at.getTime())) {
-    throw new UsageError("--expires is a duration (30d, 12h) or a date (2027-01-31)");
+  const at = ms !== undefined ? now.getTime() + ms : parseTime(value);
+  if (at === undefined) {
+    throw new UsageError(
+      "--expires is a duration (30d, 12h), a date (2027-01-31) or a time with its offset (2027-01-31T10:00:00Z)",
+    );
   }
-  if (at.getTime() <= now.getTime()) throw new UsageError("--expires must be in the future");
-  return at.toISOString();
+  if (at <= now.getTime()) throw new UsageError("--expires must be in the future");
+  return new Date(at).toISOString();
 }
 
 export function tokenState(
