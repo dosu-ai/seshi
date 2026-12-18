@@ -684,6 +684,7 @@ describe("devin-cloud source", () => {
     ctx.exclude = ["github.com/acme/secret"];
     expect(await ctx.poll()).toEqual({ more: true });
     expect(devin.replays).toEqual(["devin-c", "devin-p"]);
+    expect(ctx.logs).toContain("session devin-c: waits for devin-g to be read");
     expect(await ctx.poll()).toEqual({});
     expect(devin.replays).toEqual(["devin-c", "devin-p", "devin-g"]);
     expect(ctx.submitted).toEqual([]);

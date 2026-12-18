@@ -339,14 +339,15 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         const held = new Map<string, Replay>();
         /** Children put behind their parent this poll: once is enough. */
         const behind = new Set<string>();
-        /** "first": that session is listed and still to be handled this poll. "spent": the
-         * parent is still to be read, and this poll has no reads left. */
+        /** `first`: that session is listed and still to be handled this poll. `wait`: that one
+         * failed this poll. `spent`: that one is still to be read, and this poll has no reads
+         * left. */
         type Verdict =
           | { excluded: string }
           | { repos: string[] }
           | { first: string }
-          | "wait"
-          | "spent";
+          | { wait: string }
+          | { spent: string };
         /** Parents this source does not store, as looked up this poll. */
         const lookedUp = new Map<string, Verdict>();
         /** What `parent` passes on to `child`: its repositories and its own parent's, up the
@@ -369,14 +370,14 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           const known = cursor.sessions[parent];
           if (known?.excluded !== undefined) return { excluded: known.excluded };
           if (queued.has(parent) && !handled.has(parent)) {
-            return behind.has(child) ? "wait" : { first: parent };
+            return behind.has(child) ? { wait: parent } : { first: parent };
           }
           let repos = known?.repos;
           let above = known?.parent;
           let read = false;
           if (repos === undefined) {
             // Read this poll and failed: the child waits for it.
-            if (handled.has(parent)) return "wait";
+            if (handled.has(parent)) return { wait: parent };
             const earlier = lookedUp.get(parent);
             if (earlier !== undefined) return earlier;
             // Not read by this source yet. Only a session the member started is read, for the
@@ -394,11 +395,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             }
             // A read like any other, out of max_sessions.
             if (budget <= 0) {
-              lookedUp.set(parent, "spent");
-              return "spent";
+              lookedUp.set(parent, { spent: parent });
+              return { spent: parent };
             }
             // Once a poll: should the read fail, the parent's other children wait for the next.
-            lookedUp.set(parent, "wait");
+            lookedUp.set(parent, { wait: parent });
             budget--;
             tally.read++;
             const replayed = await client.replay(parent);
@@ -420,11 +421,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           if (above !== undefined) {
             const inherited = await parentVerdict(above, child, new Set([...trail, parent]));
             verdict =
-              typeof inherited === "object" && "repos" in inherited
+              "repos" in inherited
                 ? { repos: [...new Set([...repos, ...inherited.repos])] }
                 : inherited;
           }
-          if (read && typeof verdict === "object" && !("first" in verdict)) {
+          if (read && ("excluded" in verdict || "repos" in verdict)) {
             const by =
               "excluded" in verdict ? verdict.excluded : ctx.excludedBy?.(matchable(verdict.repos));
             if (by !== undefined) return leaveOut(by);
@@ -480,7 +481,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
            * it goes behind its parent, waits for it, or is left out with it. */
           const follow = async (parent: string): Promise<string[] | undefined> => {
             const verdict = await parentVerdict(parent, key);
-            if (typeof verdict === "object" && "first" in verdict) {
+            if ("first" in verdict) {
               // That ancestor next, then this session again.
               if (replay !== undefined) held.set(key, replay);
               behind.add(key);
@@ -490,12 +491,14 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               later = true;
               return undefined;
             }
-            if (verdict === "wait" || verdict === "spent") {
-              if (verdict === "spent") {
+            if ("wait" in verdict || "spent" in verdict) {
+              if ("spent" in verdict) {
                 more = true;
                 settled = false;
               }
-              ctx.log.info(`session ${key}: waits for its parent ${parent} to be read`);
+              // Its parent, or an ancestor further up.
+              const on = "wait" in verdict ? verdict.wait : verdict.spent;
+              ctx.log.info(`session ${key}: waits for ${on} to be read`);
               pending.add(key);
               return undefined;
             }
