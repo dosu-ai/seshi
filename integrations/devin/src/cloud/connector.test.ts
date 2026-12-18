@@ -1540,36 +1540,51 @@ describe("devin-cloud source", () => {
     expect(cursor.pending).toEqual(["devin-a"]);
   });
 
-  test("refuses both rewinds if corruption could drop recent repository or exclusion history", async () => {
+  test("a checkpoint this version cannot read starts over from the start, keeping what it can read", async () => {
     const devin = new FakeDevin();
     devin.add("devin-x", { repos: ["github.com/acme/secret"] });
-    devin.add("devin-a", { repos: ["acme/main", "acme/private"] });
+    const a = devin.add("devin-a", { repos: ["acme/main", "acme/private"] });
     const ctx = new FakeContext(devin);
     ctx.exclude = ["acme/secret"];
     ctx.redact = ["acme/private"];
     await ctx.poll();
-    const connector = devinCloudConnector();
-    if (!connector.reset) throw new Error("missing reset");
-    for (const bad of [
-      "not an entry",
-      { at: iso(T0), observed: [1] },
-      { at: iso(T0), excluded: true },
-    ]) {
-      const raw = structuredClone(ctx.cursor) as Json;
-      (raw.sessions as Json)["devin-z"] = bad;
-      expect(() => rewindDevinCloud(raw, new Date(T0 - 60_000))).toThrow(
-        "Restore a readable checkpoint",
-      );
-      expect(() => connector.reset?.(raw)).toThrow("Restore a readable checkpoint");
-      expect(readDevinCloudCursor(ctx.cursor).sessions["devin-x"]?.excluded).toBe("acme/secret");
-      expect(readDevinCloudCursor(ctx.cursor).sessions["devin-a"]?.repos).toContain("acme/private");
-    }
+    const raw = structuredClone(ctx.cursor) as Json;
+    Object.assign(raw.sessions as Json, {
+      "devin-y": "not an entry",
+      "devin-z": { at: iso(T0), observed: [1, "acme/old"] },
+      "devin-w": { excluded: true },
+    });
+    ctx.cursor = raw;
+    const way = "seshi reprocess without --since starts the source over";
+    await expect(ctx.poll()).rejects.toThrow(way);
+    expect(() => rewindDevinCloud(raw, new Date(T0 - 60_000))).toThrow(way);
+    ctx.cursor = devinCloudConnector().reset?.(raw) ?? null;
+    const at = iso(ctx.now);
+    expect(readDevinCloudCursor(ctx.cursor)).toEqual({
+      v: 1,
+      sessions: {
+        "devin-x": { at, excluded: "acme/secret" },
+        "devin-a": { at, observed: ["acme/main", "acme/private"] },
+        "devin-z": { at: iso(T0), observed: ["acme/old"] },
+        "devin-w": { at: iso(0), excluded: "true" },
+      },
+      pending: [],
+    });
+    a.repos.pop();
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-a", "devin-a"]);
+    expect(ctx.redactions).toEqual(["acme/private", "acme/private"]);
   });
 
-  test("a checkpoint whose excluded sessions cannot be read is not rewound to a time", () => {
+  test("a checkpoint another version wrote is rewound only to the start", () => {
     expect(() => rewindDevinCloud({ v: 2, entries: [] }, new Date(T0))).toThrow(
-      /not one this version wrote \(version 2\)\. Restore a readable checkpoint/,
+      /not one this version wrote \(version 2\); seshi reprocess without --since/,
     );
+    expect(devinCloudConnector().reset?.({ v: 2, entries: [] })).toEqual({
+      v: 1,
+      sessions: {},
+      pending: [],
+    });
   });
 
   test("a read that gets through starts the count of failed reads again", async () => {

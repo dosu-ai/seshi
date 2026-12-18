@@ -128,7 +128,7 @@ export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
   if (raw === null) return { v: 1, sessions: {}, pending: [] };
   const problem = (why: string) =>
     new Error(
-      `the devin-cloud checkpoint is not one this version wrote (${why}). Restore a readable checkpoint before reprocessing`,
+      `the devin-cloud checkpoint is not one this version wrote (${why}); seshi reprocess without --since starts the source over, keeping the exclusions and repositories it can read`,
     );
   if (raw.v !== 1) throw problem(`version ${JSON.stringify(raw.v)}`);
   if (!isObject(raw.sessions)) throw problem("sessions");
@@ -175,8 +175,6 @@ export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
 /** `seshi reprocess --source <id> --since …`: every session with activity since then is read
  * and sent again. Excluded sessions stay passed over. */
 export function rewindDevinCloud(cursor: Cursor | null, since: Date): Cursor {
-  // A damaged checkpoint can contain the only copy of a session's
-  // redaction inputs. Neither kind of rewind may silently discard them.
   const current = readDevinCloudCursor(cursor);
   const from = since.getTime();
   if (!current.window || Date.parse(current.window) > from) current.window = since.toISOString();
@@ -193,6 +191,27 @@ export function rewindDevinCloud(cursor: Cursor | null, since: Date): Cursor {
     delete entry.tries;
   }
   return current as unknown as Cursor;
+}
+
+/** `seshi reprocess --source <id>` without `--since`: the source starts over, keeping each
+ * session's exclusion and the repositories it named, all it can read of them, even from a
+ * checkpoint this version did not write. */
+export function resetDevinCloud(cursor: Cursor | null): Cursor {
+  const sessions: Record<string, SessionEntry> = {};
+  for (const [id, value] of Object.entries(isObject(cursor?.sessions) ? cursor.sessions : {})) {
+    if (!isObject(value)) continue;
+    // An entry of unknown age goes to the archive on the next run.
+    const at = typeof value.at === "string" ? value.at : new Date(0).toISOString();
+    if (value.excluded !== undefined) {
+      sessions[id] = { at, excluded: String(value.excluded) };
+      continue;
+    }
+    const observed = [value.repos, value.observed]
+      .flatMap((list) => (Array.isArray(list) ? list : []))
+      .filter((r): r is string => typeof r === "string");
+    if (observed.length) sessions[id] = { at, observed: [...new Set(observed)] };
+  }
+  return { v: 1, sessions, pending: [] };
 }
 
 /** A bare `owner/name` is matched as on each common host too: for exclusion and redaction, a
@@ -1021,16 +1040,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
     },
 
     rewind: (cursor, since) => rewindDevinCloud(cursor, since),
-    reset(cursor) {
-      const { sessions } = readDevinCloudCursor(cursor);
-      for (const [id, entry] of Object.entries(sessions)) {
-        const observed = [...new Set([...(entry.repos ?? []), ...(entry.observed ?? [])])];
-        if (entry.excluded !== undefined) sessions[id] = { at: entry.at, excluded: entry.excluded };
-        else if (observed.length) sessions[id] = { at: entry.at, observed };
-        else delete sessions[id];
-      }
-      return { v: 1, sessions, pending: [] };
-    },
+    reset: (cursor) => resetDevinCloud(cursor),
   };
 }
 

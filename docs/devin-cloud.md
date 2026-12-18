@@ -72,12 +72,10 @@ created on or set up for, its Repositories setting, and any its events name. A b
 `owner/name` also matches an entry that names it on GitHub, GitLab or Bitbucket. A repository
 Devin does not name, such as one an environment clones on its own, cannot be matched.
 
-After 90 days of inactivity the connector moves repository names out of the
-polling checkpoint into a separate record per session in the source's store. A later replay includes earlier tool output, so
-removing a repository from Devin’s settings does not remove it from these
-checks. Reprocessing from the start clears polling progress while preserving exclusions and
-repository history. If the checkpoint is unreadable, restore it before reprocessing.
-The displayed repository still comes from the current session.
+A repository a session once named still counts after Devin's settings drop it: a later replay
+still holds what was done in it. `seshi reprocess --source <id>` without `--since` starts the
+source over and keeps these, and the sessions left out. It is the one way to start over from a
+checkpoint this version cannot read, and keeps all it can read of them.
 
 A child session follows its parent, and the parent its own, up the chain: it is matched by their
 repositories too, and left out when any of them is. Its parent is read first; one this source has
