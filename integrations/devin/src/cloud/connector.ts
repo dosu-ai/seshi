@@ -385,7 +385,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           let repos = known?.repos;
           let above = known?.parent;
           let read = false;
-          if (repos === undefined) {
+          if (repos !== undefined) {
+            // The list as it is now: what it excludes needs no ancestor read.
+            const by = ctx.excludedBy?.(matchable(repos));
+            if (by !== undefined) return { excluded: by };
+          } else {
             // Read this poll and failed: the child waits for it.
             if (handled.has(parent)) return { wait: parent };
             const earlier = lookedUp.get(parent);

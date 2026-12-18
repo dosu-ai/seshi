@@ -678,6 +678,22 @@ describe("devin-cloud source", () => {
     expect(ctx.submitted).toEqual([]);
   });
 
+  test("a stored parent the list now excludes leaves its child out, its own parent unread", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-g", { at: OLD, creator: "user-2" });
+    devin.add("devin-p", { at: OLD, updates: [...childUpdates("g"), ...namingSecret()] });
+    devin.add("devin-c1", { at: T0, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c1"]);
+    expect(devin.lookups).toEqual(["devin-p", "devin-g"]);
+    ctx.exclude = ["github.com/acme/secret"];
+    devin.add("devin-c2", { at: T0 + 1000, updates: childUpdates("p") });
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c1"]);
+    expect(devin.lookups).toEqual(["devin-p", "devin-g"]);
+  });
+
   test("a chain of unlisted parents longer than a poll's reads goes on from there next poll", async () => {
     const devin = new FakeDevin();
     devin.add("devin-g", { at: OLD, updates: namingSecret() });
