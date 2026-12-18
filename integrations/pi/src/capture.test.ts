@@ -479,6 +479,34 @@ describe("Oh My Pi", () => {
     );
   });
 
+  it("reads a parent named by a subagent's file, whose task name may hold `_`, for its id", () => {
+    // A session folder set, where a subagent's file is one folder below its session's.
+    const shared = join(home, "shared");
+    const session = join(shared, `2026-12-15T20-43-50-950Z_${PARENT}`);
+    mkdirSync(session, { recursive: true });
+    const sub = join(session, "audit_auth.jsonl");
+    writeFileSync(
+      sub,
+      `${title}\n${JSON.stringify({ type: "session", id: "sub-1", parentSession: PARENT })}\n`,
+    );
+    expect(sessionIdOfFile(sub)).toBeUndefined();
+    const nested = JSON.stringify({ type: "session", id: "sub-2", parentSession: sub });
+    expect(
+      identifyOmpSession(join(session, "audit_auth", "scan_deps.jsonl"), `${title}\n${nested}\n`),
+    ).toMatchObject({ session_id: "sub-2", parent_session_id: "sub-1" });
+    const stop = { ...payload("Stop"), parent_session: sub };
+    expect(hookHandler(OMP_CAPTURE, "Stop")?.parse(stop, host)?.captures[0]).toMatchObject({
+      parent_session_id: "sub-1",
+    });
+    const gone = { ...payload("Stop"), parent_session: join(session, "gone_auth.jsonl") };
+    expect(hookHandler(OMP_CAPTURE, "Stop")?.parse(gone, host)?.captures[0]).not.toHaveProperty(
+      "parent_session_id",
+    );
+    // Nor is it found as session `auth`.
+    const set = { ...host, env: { PI_CODING_AGENT_SESSION_DIR: shared } };
+    expect(locateOmpSession("auth", set)).toBeUndefined();
+  });
+
   it.skipIf(process.platform === "win32")(
     "does not open a parent named by a FIFO, which would wait for a writer",
     () => {

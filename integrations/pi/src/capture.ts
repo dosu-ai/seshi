@@ -118,9 +118,10 @@ function ompDataDir(host: CaptureHost): string {
   return ompAgentDir(host);
 }
 
-/** The session id in a session file's name, `<timestamp>_<id>.jsonl`. */
+/** The session id in a session file's name, `<timestamp>_<id>.jsonl`. Only that shape: an Oh My
+ * Pi subagent's file is named for a task the model named, which may hold `_` too. */
 export function sessionIdOfFile(path: string): string | undefined {
-  return /_([\w-]+)\.jsonl$/.exec(basename(path))?.[1];
+  return /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z_([\w-]+)\.jsonl$/.exec(basename(path))?.[1];
 }
 
 function capture(agent: string, payload: unknown, final: boolean): HookCapture {
@@ -272,19 +273,19 @@ export function locateOmpSession(sessionId: string, host: CaptureHost): string |
 /** A session's file, `<timestamp>_<id>.jsonl`, in `root` or a folder in it. */
 function locateIn(root: string, sessionId: string): string | undefined {
   if (!/^[\w-]+$/.test(sessionId)) return undefined;
-  const suffix = `_${sessionId}.jsonl`;
+  const named = (name: string) => sessionIdOfFile(name) === sessionId;
   let entries: import("node:fs").Dirent[] = [];
   try {
     entries = readdirSync(root, { withFileTypes: true });
   } catch {
     return undefined;
   }
-  const flat = entries.find((d) => d.isFile() && d.name.endsWith(suffix));
+  const flat = entries.find((d) => d.isFile() && named(d.name));
   if (flat) return join(root, flat.name);
   const folders = entries.filter((d) => d.isDirectory()).map((d) => d.name);
   for (const folder of folders) {
     try {
-      const name = readdirSync(join(root, folder)).find((n) => n.endsWith(suffix));
+      const name = readdirSync(join(root, folder)).find(named);
       if (name) return join(root, folder, name);
     } catch {}
   }
