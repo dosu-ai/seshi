@@ -2084,6 +2084,24 @@ describe("seshi upload (F8.1)", () => {
     });
   });
 
+  it("spools nothing while capture is off, and holds a session captured before once its repo goes", async () => {
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    expect((await machine.seshi(["capture", "off"])).code).toBe(0);
+    appendFileSync(file, TAIL);
+    await hook();
+    expect(spooled()).toBe(0);
+    rmSync(join(project, ".git"), { recursive: true, force: true });
+    expect((await machine.seshi(["capture", "on"])).code).toBe(0);
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 0 });
+    const held = await machine.seshi(["capture", "status", "--session", SESSION]);
+    expect(held.out).toContain("is no longer in the repo seshi first saw it in");
+  });
+
   it("releases a subagent held on a folder of its own when its parent is named, resending neither", async () => {
     await hook();
     expect((await daemon()).summary).toMatchObject({ uploaded: 1 });

@@ -148,9 +148,10 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
         forgetHandedTranscript(run.host, run.agent, capture.session_id);
       outcome.skipped.push({ session_id: capture.session_id, decision });
       if (respoolPausedSession(run, capture, known, decision, now, places)) continue;
-      // Recorded while in a repo, whatever kept it out, so it's held once the repo goes; and
-      // wherever an org or repo rule kept it out.
-      if (places || (capture.cwd && (decision.level === "org" || decision.level === "repo"))) {
+      // Recorded while in a repo, so it's held once the repo goes, unless capture is off for this
+      // user: nothing drains those until it's back on. And wherever an org or repo rule kept it out.
+      const inRepo = places !== undefined && decision.level !== "global";
+      if (inRepo || (capture.cwd && (decision.level === "org" || decision.level === "repo"))) {
         appendSpool(
           run.paths,
           {

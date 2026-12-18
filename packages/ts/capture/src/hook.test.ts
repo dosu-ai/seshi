@@ -508,20 +508,43 @@ describe("runHook (F9.1)", () => {
     });
   });
 
-  it("records the repo a hook sees while capture is globally off", async () => {
+  it("spools nothing in a repo while capture is globally off", async () => {
+    // A `seen` entry starts no uploader: with capture off, nothing would take them in.
     mkdirSync(join(dir, ".git"));
     cliConfig("[capture]\nenabled = false\n");
     const out = await runHook({
       agent,
       event: "Stop",
-      payload: { id: "a", cwd: dir },
+      payload: { id: "a", cwd: dir, path: "/t/a.jsonl" },
       host,
       paths,
     });
     expect(out.skipped[0]?.decision.level).toBe("global");
-    expect(readSpool(paths).items.map((item) => item.entry)).toEqual([
-      expect.objectContaining({ kind: "seen", places: { [dir]: placeKey(placeOf(dir)) } }),
-    ]);
+    expect(readSpool(paths).items).toEqual([]);
+  });
+
+  it("holds a session captured in a repo once the repo goes, though capture was off between", async () => {
+    const app = join(dir, "app");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    writeFileSync(join(app, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const stop = () =>
+      runHook({ agent, event: "Stop", payload: { id: "a", cwd: app }, host, paths });
+    await stop();
+    const [captured] = readSpool(paths).items.map((i) => i.entry);
+    expect(captured).toMatchObject({ kind: "capture", places: { [app]: placeKey(placeOf(app)) } });
+    // As the uploader records it.
+    const places = captured?.kind === "capture" ? captured.places : undefined;
+    await updateState(paths, (s) => {
+      s.sessions["fake:a"] = { agent: "fake", session_id: "a", first_seen: "x", cwd: app, places };
+    });
+    cliConfig("[capture]\nenabled = false\n");
+    expect((await stop()).skipped[0]?.decision.level).toBe("global");
+    expect(spoolCount(paths)).toBe(1);
+    rmSync(join(app, ".git"), { recursive: true, force: true });
+    cliConfig("[capture]\nenabled = true\n");
+    const held = (await stop()).skipped[0]?.decision;
+    expect(held).toMatchObject({ capture: false, level: "unknown" });
+    expect(held?.reason).toContain(`${app} is no longer in the repo seshi first saw it in`);
   });
   it("skips a subagent of a session turned off, unless the subagent is turned on itself", async () => {
     await updateState(paths, (s) => {
