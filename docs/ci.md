@@ -85,7 +85,8 @@ sign-in, which nothing in the job can stop; the action warns when it finds seshi
   starts without what it kept in the runner's own folder, and what it writes is gone when the
   job ends.
 - It never fails the job: a seshi problem is a warning, and so is a pull request from a fork,
-  which gets no secrets. It runs on Linux and macOS runners.
+  which gets no secrets. It runs on Linux and macOS runners. It is a `node24` action, so a
+  self-hosted runner older than v2.327.1 fails the step as it sets up: update the runner first.
 
 ## Other CI systems
 
