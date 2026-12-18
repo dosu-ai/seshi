@@ -94,10 +94,10 @@ const server = async ({ client }) => {
       const properties = event.properties ?? {};
       if (event.type === "session.created") {
         const info = properties.info;
-        // A subagent's session is captured with its parent's: no toast for it. Not awaited: the
-        // session's first turn need not wait for seshi.
+        // A subagent's session is captured with its parent's: no toast for it. Not awaited here:
+        // an idle event waits for seshi's answer instead.
         if (!info?.id || info.parentID) return;
-        // An idle event (including a child's) can arrive before this hook returns.
+        // An idle event (including a child's) can arrive before seshi answers: off until it does.
         notCaptured.add(info.id);
         const start = seshi(
           ["hook", AGENT, "SessionStart"],
