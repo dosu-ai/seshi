@@ -1,11 +1,11 @@
 /** The action's end step in this process, with `spawnSync` standing in for seshi and a clock of
- * the test's own: what it leaves when a step throws. */
+ * the test's own: the time its uploads share, and what it leaves when a step throws. */
 
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { main, post } from "./action";
+import { main, post, TIME_LIMITS_MS } from "./action";
 
 type Call = { args: string[]; timeout: number | undefined };
 const calls = vi.hoisted(() => [] as Call[]);
@@ -74,6 +74,24 @@ function endStep(on: (args: string[]) => void): string[] {
 
 const configsLeft = () =>
   readdirSync(join(dir, "tmp")).filter((name) => name.startsWith("seshi-config-"));
+
+it("gives all the uploads one time limit, however many agents there are", () => {
+  // Each upload takes 12 minutes.
+  const lines = endStep((args) => {
+    if (args[0] === "upload") now += 12 * 60_000;
+  });
+  expect(calls.map((c) => [c.args[0], c.args.at(-1), c.timeout])).toEqual([
+    ["login", "-", TIME_LIMITS_MS.login],
+    ["upload", "--agent=codex", 20 * 60_000],
+    // What is left of the 20 minutes.
+    ["upload", "--agent=claude-code", 8 * 60_000],
+    ["logout", "https://seshi.acme.com", TIME_LIMITS_MS.logout],
+  ]);
+  expect(lines.filter((l) => l.startsWith("::warning"))).toEqual([
+    "::warning title=seshi::seshi's uploads ran past their 20 minutes, so cursor was not uploaded",
+  ]);
+  expect(configsLeft()).toEqual([]);
+});
 
 it("signs out and deletes its config folder when something throws while it uploads", () => {
   const lines = endStep((args) => {

@@ -127,8 +127,9 @@ export function checkedMirror(text: string): string {
   return text.replace(/^[a-z][a-z0-9+.-]*:/i, (scheme) => scheme.toLowerCase());
 }
 
-/** How long each seshi command may take before the action stops it and goes on: a stalled
- * download or server must not hold the job until GitHub's own timeout. */
+/** How long seshi's commands may take before the action stops them and goes on: a stalled
+ * download or server must not hold the job until GitHub's own timeout. `upload` is for all of
+ * the end step's uploads together, however many agents it names. */
 export const TIME_LIMITS_MS = {
   install: 10 * 60_000,
   check: 60_000,
@@ -382,6 +383,31 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
   }
 }
 
+/** Runs `seshi upload` for each agent (or once, for every agent) while the step's time for
+ * uploads lasts: one time limit for them all, so more agents don't make the step longer. */
+function uploadAll(
+  seshi: string,
+  env: Env,
+  upload: { since: string; folder: string; agents: string[] },
+  clock: () => number,
+): void {
+  const deadline = clock() + TIME_LIMITS_MS.upload;
+  const agents = upload.agents.length ? upload.agents : [undefined];
+  for (const [i, agent] of agents.entries()) {
+    const left = deadline - clock();
+    if (left <= 0) {
+      const rest = agents.slice(i).join(", ");
+      warn(
+        `seshi's uploads ran past their ${TIME_LIMITS_MS.upload / 60_000} minutes, so ${rest} ${agents.length - i === 1 ? "was" : "were"} not uploaded`,
+      );
+      return;
+    }
+    const args = uploadArgs(upload.since, upload.folder, agent);
+    const status = run(seshi, args, env, { timeoutMs: left });
+    if (status !== 0) warn(`seshi ${args.join(" ")} exited ${status}`);
+  }
+}
+
 export function post(env: Env = process.env, clock: () => number = Date.now): void {
   try {
     const { STATE_seshi: seshi, STATE_server: server } = env;
@@ -421,11 +447,7 @@ export function post(env: Env = process.env, clock: () => number = Date.now): vo
         warn("seshi did not sign in: this job's sessions are not uploaded");
         return;
       }
-      for (const agent of agents.length ? agents : [undefined]) {
-        const args = uploadArgs(since, folder, agent);
-        const status = run(seshi, args, child, { timeoutMs: TIME_LIMITS_MS.upload });
-        if (status !== 0) warn(`seshi ${args.join(" ")} exited ${status}`);
-      }
+      uploadAll(seshi, child, { since, folder, agents }, clock);
     } finally {
       // RUNNER_TEMP is emptied after the job, but leave no token behind should it not be, nor
       // should signing out fail or anything above throw.
