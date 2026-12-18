@@ -435,9 +435,19 @@ describe("grok's installer", () => {
       }
     });
 
-    it("refuses to edit a status line set another way", async () => {
-      write('[ui]\nstatus_line = { type = "command", command = "x" }\n');
-      await expect(grokInstaller.install(context)).rejects.toThrow("edit it by hand");
+    it("installs its hooks and skill past a status line it can't edit, and says why", async () => {
+      const before = '[ui]\nstatus_line = { type = "command", command = "x" }\n';
+      write(before);
+      const plan = await grokInstaller.plan?.(context);
+      expect(plan?.files.map((f) => f.path)).toEqual([hookFilePath(context), skill()]);
+      expect(plan?.notes.join("\n")).toContain("edit it by hand");
+      const report = await grokInstaller.install(context);
+      expect(report.changed).toEqual([hookFilePath(context), skill()]);
+      expect(report.notes.join("\n")).toContain("edit it by hand");
+      expect(config()).toBe(before);
+      expect(await grokInstaller.status(context)).toMatchObject({ installed: true });
+      write("[ui.status_line\nbroken");
+      expect((await grokInstaller.install(context)).notes.join("\n")).toContain("not valid TOML");
     });
   });
 });

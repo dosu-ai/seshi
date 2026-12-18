@@ -457,26 +457,38 @@ const isBuiltin = (settings: Record<string, unknown>) =>
 const BUILTIN_NOTE =
   "grok's status line is its built-in row, which seshi leaves as it is: set [ui.status_line] type = \"command\" in grok's config.toml, then run seshi capture install grok to show Session Capture";
 
-/** The config with seshi's status line in it, and someone else's to keep beside it. */
-function statusLineConfig(context: InstallContext) {
+/** The config with seshi's status line in it (`next`, when that changes it), and someone else's
+ * line to keep beside it. A config seshi can't edit leaves only a note, so the hooks and the skill
+ * still install. */
+function statusLineConfig(context: InstallContext): {
+  path: string;
+  target: StatusLineTarget;
+  next?: string;
+  chain?: Record<string, unknown>;
+  notes: string[];
+} {
   const path = configPath(context);
-  const { text, settings, off } = statusSettings(path);
   const target = statusTarget(context);
-  if (isBuiltin(settings)) return { path, text, next: text, target, notes: [BUILTIN_NOTE] };
-  const attached = attachStatusLine(
-    settings,
-    context.command,
-    target,
-    installedCommandLines(context, skillsDir(context)),
-  );
-  // A row that was off keeps its padding on seshi's.
-  const line = {
-    ...off,
-    ...(settings.statusLine as Table),
-    ...(off?.padding !== undefined ? { padding: off.padding } : {}),
-  };
-  const next = withStatusLine(text, path, line);
-  return { path, text, next, target, ...attached };
+  try {
+    const { text, settings, off } = statusSettings(path);
+    if (isBuiltin(settings)) return { path, target, notes: [BUILTIN_NOTE] };
+    const attached = attachStatusLine(
+      settings,
+      context.command,
+      target,
+      installedCommandLines(context, skillsDir(context)),
+    );
+    // A row that was off keeps its padding on seshi's.
+    const line = {
+      ...off,
+      ...(settings.statusLine as Table),
+      ...(off?.padding !== undefined ? { padding: off.padding } : {}),
+    };
+    const next = withStatusLine(text, path, line);
+    return { path, target, ...(next !== text ? { next } : {}), ...attached };
+  } catch (err) {
+    return { path, target, notes: [`${(err as Error).message}; seshi's status line is not added`] };
+  }
 }
 
 /** The changes uninstall makes, worked out without making them, and what it leaves. */
@@ -539,15 +551,14 @@ export const grokInstaller: Installer = {
     const hooks = hookFilePath(context);
     const status = statusLineConfig(context);
     const hooked = writeJsonConfig(hooks, hookFile(readJsonConfig(hooks), context));
+    const skill = installSkill(skillsDir(context), context.command);
     const chained =
       status.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
-    const lined = status.next !== status.text;
-    if (lined) writeFileAtomic(status.path, status.next);
-    const skill = installSkill(skillsDir(context), context.command);
+    if (status.next !== undefined) writeFileAtomic(status.path, status.next);
     return {
       changed: [
         ...(hooked ? [hooks] : []),
-        ...(lined ? [status.path] : []),
+        ...(status.next !== undefined ? [status.path] : []),
         ...(chained ? [status.target.chain] : []),
         ...skill.changed,
       ],
@@ -565,7 +576,7 @@ export const grokInstaller: Installer = {
           hookFile(readJsonConfig(hookFilePath(context)), context),
           "seshi's hooks",
         ),
-        ...(status.next !== status.text
+        ...(status.next !== undefined
           ? [plannedText(status.path, status.next, "seshi's status line")]
           : []),
         ...(status.chain
