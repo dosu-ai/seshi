@@ -34,6 +34,7 @@ import {
   type ScanCache,
   scannedBytes,
   sessionHistory,
+  sharedLogHistory,
   unchangedLog,
 } from "./history";
 import { resolveLabels } from "./labels";
@@ -742,7 +743,8 @@ export class Uploader {
     for (const key of keys) {
       if (summary.signIn) break;
       let session = state.sessions[key];
-      if (!session || this.off(state, session)) continue;
+      // Its decision below reads the logs.
+      if (!session || this.offInState(state, session)) continue;
       const agent = this.agents.get(session.agent);
       if (!agent || !this.due(session)) continue;
       const path = await this.transcriptOf(key, session, agent);
@@ -1183,9 +1185,9 @@ export class Uploader {
     await updateState(this.paths, (st) => {
       for (const session of Object.values(st.sessions)) {
         const agent = this.agents.get(session.agent);
-        if (!agent || !session.stored || session.rebuild || this.off(st, session)) continue;
+        if (!agent || !session.stored || session.rebuild) continue;
         const entry = listed.get(`${agent.format}\n${uploadId(session)}`);
-        if (!entry || session.rebuilt_for === entry.current) continue;
+        if (!entry || session.rebuilt_for === entry.current || this.off(st, session)) continue;
         const wait = Math.floor(this.random() * this.resendSpreadMs);
         session.rebuild = {
           at: now.toISOString(),
@@ -1257,11 +1259,24 @@ export class Uploader {
     );
   }
 
-  private off(state: CaptureState, session: SessionState): boolean {
+  /** Turned off as the state file has it (`off` reads the logs too). */
+  private offInState(state: CaptureState, session: SessionState): boolean {
     return (
       session.retract === "pending" ||
       session.excluded !== undefined ||
       sessionToggle(state, session.agent, session) === "off"
+    );
+  }
+
+  /** Turned off, or held, as its decision is (`sharedLogHistory`): so a toggle under the other
+   * name that lands after a pass judged a pi or Oh My Pi session still stops what it sends. */
+  private off(state: CaptureState, session: SessionState): boolean {
+    if (this.offInState(state, session)) return true;
+    const agent = this.agents.get(session.agent);
+    const history = agent && sharedLogHistory(agent, this.host, state, session, session.path);
+    return (
+      history !== undefined &&
+      (history.unreadable || sessionToggle(history.state, session.agent, history.session) === "off")
     );
   }
 
@@ -1372,7 +1387,7 @@ export class Uploader {
         count(session);
         continue;
       }
-      if (this.off(state, session) || !session.path) continue;
+      if (this.offInState(state, session) || !session.path) continue;
       const composed = this.agents.get(session.agent)?.compose?.path(session.session_id, this.host);
       const size = this.sizeOf(composed ?? session.path);
       if (size === undefined || !this.pending(session, size, composed ?? session.path)) continue;

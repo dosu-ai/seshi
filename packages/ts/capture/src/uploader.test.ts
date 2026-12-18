@@ -3016,6 +3016,49 @@ describe("retraction (F9.7)", () => {
     expect(session().retract).toBeUndefined();
   });
 
+  it("sends nothing of an Oh My Pi subagent whose parent, filed only as pi's, is turned off just before its first upload", async () => {
+    writeFileSync(transcript("root"), line("one", "root") + line("two", "root"));
+    const kid = `${JSON.stringify({ id: "kid", cwd: dir, parent: "root" })}\n`;
+    writeFileSync(transcript("kid"), kid + line("two", "kid"));
+    const pi: CaptureAgent = { ...agent, name: "pi", sweep: [], locate: (id) => transcript(id) };
+    // `capture off --session root --agent pi` lands after the pass judged the subagent: nothing
+    // in the state names its parent as omp's, so only the logs tell it is off.
+    let toggled = false;
+    const omp: CaptureAgent = {
+      ...pi,
+      name: "omp",
+      identify: (path, head) => {
+        if (!toggled) {
+          toggled = true;
+          const state = readState(paths);
+          (state.sessions["pi:root"] as SessionState).toggle = "off";
+          writeFileSync(paths.state, JSON.stringify(state));
+        }
+        return agent.identify(path, head);
+      },
+    };
+    await updateState(paths, (s) => {
+      s.sessions["pi:root"] = {
+        agent: "pi",
+        session_id: "root",
+        first_seen: "x",
+        path: transcript("root"),
+      };
+      s.sessions["omp:kid"] = {
+        agent: "omp",
+        session_id: "kid",
+        first_seen: "x",
+        cwd: dir,
+        path: transcript("kid"),
+        parent_session_id: "root",
+      };
+    });
+    await uploader({ agents: [omp, pi] }).pass();
+    expect(toggled).toBe(true);
+    expect(server.uploads).toHaveLength(0);
+    expect(readState(paths).sessions["omp:kid"]?.sent).toBeUndefined();
+  });
+
   it("asks nothing of the server for a session never sent", async () => {
     writeFileSync(transcript(), line("one") + line("two"));
     await updateState(paths, (s) => {
