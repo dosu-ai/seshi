@@ -49,8 +49,9 @@ appended to what is stored when it extends it, and replaces it when it does not.
 
 A session whose read fails is read again on the next poll. After 5 failed reads in a row it is
 let go, with the child sessions waiting on it, and recorded as `read_failed` in
-`seshi sync failed <id>`. A session let go is read again only once its own activity moves, not
-when its parent recovers, or after `seshi reprocess --source <id> --since <time>`.
+`seshi sync failed <id>`. A session let go is read again once its own activity moves, or after
+`seshi reprocess --source <id> --since <time>`. When a child's activity moves, the parent it was
+let go with is read once more; should that read fail too, both are let go again.
 
 Devin's replay holds only the first 1,000 characters of a command's output, and for some edits
 only links to the files. By default the source stores that start, ending with a note that the

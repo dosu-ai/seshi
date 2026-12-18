@@ -90,8 +90,8 @@ interface SessionEntry {
   tries?: number;
   /** Its reads that failed in a row. */
   failures?: number;
-  /** Why it was let go after `READ_ATTEMPTS` failed reads: not read again, nor as a parent
-   * with no repositories stored, until its activity moves. */
+  /** Why it was let go after `READ_ATTEMPTS` failed reads: not read again until its activity
+   * moves, nor as a parent with no repositories stored until a child's does. */
   unread?: string;
   /** The session whose read it waits for: its parent, or one further up. Kept when it is let
    * go with that one. */
@@ -389,13 +389,15 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         /** Lets `id` go after its last failed read, until its activity moves, and the sessions
          * waiting for that read with it, under one notice: none holds the window or the reads.
          * One pending for its own reasons, running say, stays. `child`, being handled, is
-         * named here and let go by its caller. `failed` says what failed. */
+         * named here and let go by its caller. `failed` says what failed; `again`, that it was
+         * one more read of a session let go before. */
         const letGo = async (
           id: string,
           entry: SessionEntry,
           why: string,
           child?: string,
           failed = `session ${id} could not be read`,
+          again = false,
         ) => {
           tally.unread++;
           pending.delete(id);
@@ -418,10 +420,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           }
           const named = child !== undefined ? [child, ...waiting] : waiting;
           for (const k of named) noticed.add(k);
+          const tried = again ? "on one more try" : `in ${READ_ATTEMPTS} polls`;
           const message =
             named.length === 0
-              ? `${failed} in ${READ_ATTEMPTS} polls (${why}); it is read again once it has new activity`
-              : `${failed} in ${READ_ATTEMPTS} polls (${why}); it, and the sessions waiting on it (${named.join(", ")}), are read again once they have new activity`;
+              ? `${failed} ${tried} (${why}); it is read again once it has new activity`
+              : `${failed} ${tried} (${why}); it, and the sessions waiting on it (${named.join(", ")}), are read again once they have new activity`;
           await recordUnread(id, message, entry.seen ?? entry.at);
         };
         /** A parent's read, or the lookup of its owner, failed: counted against it, not the
@@ -441,21 +444,25 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           const entry: SessionEntry = { ...cursor.sessions[parent], at: ctx.now().toISOString() };
           entry.failures = (entry.failures ?? 0) + 1;
           cursor.sessions[parent] = entry;
-          if (entry.failures < READ_ATTEMPTS) {
+          // One more read of a parent let go before: let go again at once.
+          const again = entry.unread !== undefined;
+          if (!again && entry.failures < READ_ATTEMPTS) {
             tally.errors++;
             ctx.log.error(`${failed} (${why}); tried again next poll`);
             return { wait: parent };
           }
-          await letGo(parent, entry, why, child, failed);
+          await letGo(parent, entry, why, child, failed, again);
           return { unread: parent };
         };
         /** Parents this source does not store, as looked up this poll. */
         const lookedUp = new Map<string, Verdict>();
         /** What `parent` passes on to `child`: its repositories and its own parent's, up the
-         * chain. `trail` holds the sessions below it, so a loop of parents ends. */
+         * chain. `trail` holds the sessions below it, so a loop of parents ends. `moved`: the
+         * child's own activity moved, so a parent let go before it is read once more. */
         const parentVerdict = async (
           parent: string,
           child: string,
+          moved: boolean,
           trail: ReadonlySet<string> = new Set([child]),
         ): Promise<Verdict> => {
           if (trail.has(parent)) return { repos: [] };
@@ -481,17 +488,22 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             const by = ctx.excludedBy?.(matchable(repos));
             if (by !== undefined) return { excluded: by };
           } else {
-            // Let go, and what its children need of it, its repositories, was never stored.
-            if (known?.unread !== undefined) return { unread: parent };
-            // Let go with the session it waited for, still so: not read in its place.
-            const waited = known?.waits !== undefined ? cursor.sessions[known.waits] : undefined;
-            if (waited?.unread !== undefined && waited.repos === undefined) {
-              return { unread: known?.waits as string };
-            }
-            // Read this poll and failed: the child waits for it.
-            if (handled.has(parent)) return { wait: parent };
             const earlier = lookedUp.get(parent);
             if (earlier !== undefined) return earlier;
+            // Let go, and what its children need of it, its repositories, was never stored; or
+            // let go with the session it waited for, still so.
+            const waited = known?.waits !== undefined ? cursor.sessions[known.waits] : undefined;
+            const gone =
+              known?.unread !== undefined
+                ? parent
+                : waited?.unread !== undefined && waited.repos === undefined
+                  ? (known?.waits as string)
+                  : undefined;
+            // Read once more only for a child whose own activity moved, and not after a read
+            // that failed this poll.
+            if (gone !== undefined && (!moved || handled.has(parent))) return { unread: gone };
+            // Read this poll and failed: the child waits for it.
+            if (handled.has(parent)) return { wait: parent };
             // Once a poll: should it fail, the parent's other children wait for the next.
             lookedUp.set(parent, { wait: parent });
             // Not read by this source yet. Only a session the member started is read, for the
@@ -507,12 +519,14 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               );
             } catch (err) {
               // Nothing of it was read, and whose it is stays unknown.
-              return await failedRead(
+              const failed = await failedRead(
                 parent,
                 child,
                 err,
                 `the owner of session ${parent} could not be looked up`,
               );
+              lookedUp.set(parent, failed);
+              return failed;
             }
             if (owner !== self.user_id) {
               lookedUp.set(parent, { repos: [] });
@@ -529,7 +543,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               tally.read++;
               replayed = await (await live()).replay(parent);
             } catch (err) {
-              return await failedRead(parent, child, err);
+              const failed = await failedRead(parent, child, err);
+              lookedUp.set(parent, failed);
+              return failed;
             }
             repos = namedRepos(replayed.updates, replayed.session);
             // Its own repositories settle it before its parent is read.
@@ -548,7 +564,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           }
           let verdict: Verdict = { repos };
           if (above !== undefined) {
-            const inherited = await parentVerdict(above, child, new Set([...trail, parent]));
+            const inherited = await parentVerdict(above, child, moved, new Set([...trail, parent]));
             verdict =
               "repos" in inherited
                 ? { repos: [...new Set([...repos, ...inherited.repos])] }
@@ -568,6 +584,8 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           const key = session.sessionId;
           if (released.has(key)) continue;
           const known = cursor.sessions[key];
+          /** New, or new activity since it was last handled. */
+          const moved = known?.seen !== activity(session);
           const entry: SessionEntry = known ? { ...known } : { at: ctx.now().toISOString() };
           entry.at = ctx.now().toISOString();
           // Listed again since it was let go: its activity moved.
@@ -620,7 +638,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           /** What the session inherits from its parent, or undefined when it is not stored now:
            * it goes behind its parent, waits for it, or is left out with it. */
           const follow = async (parent: string): Promise<string[] | undefined> => {
-            const verdict = await parentVerdict(parent, key);
+            const verdict = await parentVerdict(parent, key, moved);
             if ("first" in verdict) {
               // That ancestor next, then this session again.
               if (replay !== undefined) held.set(key, replay);

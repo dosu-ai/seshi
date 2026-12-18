@@ -979,15 +979,61 @@ describe("devin-cloud source", () => {
       const cursor = readDevinCloudCursor(ctx.cursor);
       expect(cursor.pending).toEqual([]);
       expect(cursor.window).toBe(iso(Math.max(at, T0 + 2000) - 5 * 60_000));
-      // Not read again, as a parent either, until its activity moves.
-      devin.touch("devin-c0", T0 + 90 * 60_000);
       await ctx.poll();
       expect(parentReads()).toBe(5);
+      // A child's own activity gives it one more read; failing, it is let go again at once.
+      devin.touch("devin-c0", T0 + 90 * 60_000);
+      await ctx.poll();
+      expect(parentReads()).toBe(6);
       expect(ctx.submitted).toEqual([]);
-      // Let go again, with a record of its own.
-      expect(ctx.failures.map((f) => f.session_key)).toEqual(["devin-p", "devin-c0"]);
+      expect(ctx.failures.map((f) => f.session_key)).toEqual(["devin-p", "devin-p"]);
+      expect(ctx.failures[1]?.message).toMatch(/could not be read on one more try .*\(devin-c0\)/);
+      expect(readDevinCloudCursor(ctx.cursor).pending).toEqual([]);
     },
   );
+
+  test("a child let go with its parent is stored on its own new activity once the parent reads", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: OLD });
+    devin.broken.add("devin-p");
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    for (let i = 0; i < 5; i++) await ctx.poll();
+    expect(ctx.failures.map((f) => f.session_key)).toEqual(["devin-p"]);
+    devin.broken.clear();
+    devin.touch("devin-c", T0 + 90 * 60_000);
+    ctx.now = T0 + 91 * 60_000;
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c"]);
+    expect(ctx.failures).toHaveLength(1);
+    expect(readDevinCloudCursor(ctx.cursor).sessions["devin-p"]?.repos).toEqual([]);
+  });
+
+  test("a parent let go is read once more for a child's activity, still under every exclusion", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: OLD, updates: namingSecret() });
+    devin.broken.add("devin-p");
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    devin.add("devin-q", { at: OLD, creator: "user-2" });
+    devin.add("devin-d", { at: T0 + 1000, updates: childUpdates("q") });
+    devin.lookupDown = true;
+    const ctx = new FakeContext(devin);
+    for (let i = 0; i < 5; i++) await ctx.poll();
+    expect(ctx.failures.map((f) => f.session_key).sort()).toEqual(["devin-p", "devin-q"]);
+    devin.broken.clear();
+    devin.lookupDown = false;
+    ctx.exclude = ["github.com/acme/secret"];
+    devin.touch("devin-c", T0 + 90 * 60_000);
+    devin.touch("devin-d", T0 + 91 * 60_000);
+    ctx.now = T0 + 92 * 60_000;
+    await ctx.poll();
+    // The child of an excluded parent is left out with it; another member's is never opened.
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-d"]);
+    expect(readDevinCloudCursor(ctx.cursor).sessions["devin-c"]?.excluded).toBe(
+      "github.com/acme/secret",
+    );
+    expect(devin.replays).not.toContain("devin-q");
+  });
 
   test("a parent with its repositories stored, let go after failed reads, holds back no child", async () => {
     const devin = new FakeDevin();
@@ -1085,15 +1131,16 @@ describe("devin-cloud source", () => {
     // Later in the poll that lets the parent go.
     devin.add("devin-c1", { at: T0 + 1000, updates: childUpdates("p") });
     await ctx.poll();
-    // A later poll.
-    devin.add("devin-c2", { at: T0 + 2000, updates: childUpdates("p") });
-    await ctx.poll();
     expect(ctx.failures.map((f) => [f.code, f.session_key])).toEqual([
       ["read_failed", "devin-p"],
       ["read_failed", "devin-c1"],
-      ["read_failed", "devin-c2"],
     ]);
     expect(ctx.failures[1]?.message).toContain("devin-p");
+    // A later poll: the parent is read once more, and its record names the child.
+    devin.add("devin-c2", { at: T0 + 2000, updates: childUpdates("p") });
+    await ctx.poll();
+    expect(ctx.failures.map((f) => f.session_key)).toEqual(["devin-p", "devin-c1", "devin-p"]);
+    expect(ctx.failures[2]?.message).toContain("(devin-c2)");
   });
 
   test("a rewind reads a parent that was let go, and its children, again", async () => {
