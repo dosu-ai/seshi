@@ -149,8 +149,9 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       outcome.skipped.push({ session_id: capture.session_id, decision });
       if (respoolPausedSession(run, capture, known, decision, now, places)) continue;
       // Recorded while in a repo, so it's held once the repo goes, unless capture is off for this
-      // user: nothing drains those until it's back on. And wherever an org or repo rule kept it out.
-      const inRepo = places !== undefined && decision.level !== "global";
+      // user, whatever rule decided: nothing drains those until it's back on. And wherever an org
+      // or repo rule kept it out.
+      const inRepo = places !== undefined && rules.enabled;
       if (inRepo || (capture.cwd && (decision.level === "org" || decision.level === "repo"))) {
         appendSpool(
           run.paths,

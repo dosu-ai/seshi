@@ -523,6 +523,27 @@ describe("runHook (F9.1)", () => {
     expect(readSpool(paths).items).toEqual([]);
   });
 
+  it("spools nothing in a repo while capture is globally off, whatever rule decides", async () => {
+    const app = join(dir, "app");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    writeFileSync(join(app, ".git", "HEAD"), "ref: refs/heads/main\n");
+    cliConfig(`[capture]\nenabled = false\n\n[[capture.paths]]\npath = "~/app"\ncapture = false\n`);
+    const stop = () =>
+      runHook({ agent, event: "Stop", payload: { id: "a", cwd: app }, host, paths });
+    expect((await stop()).skipped[0]?.decision.level).toBe("folder");
+    expect(readSpool(paths).items).toEqual([]);
+    // An entry of the exclude list is recorded all the same: it keeps the session out for good.
+    cliConfig(`[capture]\nenabled = false\nexclude = ["~/app"]\n`);
+    expect((await stop()).skipped[0]?.decision.level).toBe("org");
+    expect(readSpool(paths).items.map((i) => i.entry)).toEqual([
+      expect.objectContaining({
+        kind: "seen",
+        excluded: expect.objectContaining({ entry: "~/app" }),
+        places: { [app]: placeKey(placeOf(app)) },
+      }),
+    ]);
+  });
+
   it("holds a session captured in a repo once the repo goes, though capture was off between", async () => {
     const app = join(dir, "app");
     mkdirSync(join(app, ".git"), { recursive: true });
