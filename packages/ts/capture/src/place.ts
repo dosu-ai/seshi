@@ -165,15 +165,16 @@ function remotesIn(
   return { remotes };
 }
 
-/** Whether git skips a user config file that fails with `code`, as `access_or_die` with
- * ACCESS_EACCES_OK does: missing or unreadable. git fails on anything else; `repoFile` names it. */
-export function skippedByGit(code: string | undefined): boolean {
-  return code === "ENOENT" || code === "ENOTDIR" || code === "EACCES";
+/** Whether a user config file that fails with `code` is skipped: one that is missing, as git skips
+ * it. git also skips one it can't read (EACCES), but seshi refuses that one: the hook may not be
+ * able to read what the user's own git does, and its rewrites can name the repo another way. */
+export function skipsUserConfig(code: string | undefined): boolean {
+  return code === "ENOENT" || code === "ENOTDIR";
 }
 
 /** The user's git config files, as git finds them: `GIT_CONFIG_GLOBAL`, none when it is set
  * empty, else `$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`. Not the files they include, nor
- * the system config. One git skips is skipped; `invalid` names any other that can't be read
+ * the system config. A missing one is skipped; `invalid` names any other that can't be read
  * safely: its rewrites would be missed. */
 export function userGitConfigs(
   env = process.env,
@@ -195,9 +196,9 @@ export function userGitConfigs(
     try {
       accessSync(file, constants.R_OK);
     } catch (err) {
-      if (skippedByGit((err as NodeJS.ErrnoException).code)) continue;
+      if (skipsUserConfig((err as NodeJS.ErrnoException).code)) continue;
     }
-    const read = repoFile(file, file, GIT_CONFIG_MAX_BYTES);
+    const read = repoFile(file, `your git config ${file}`, GIT_CONFIG_MAX_BYTES);
     if (read.text !== undefined) texts.push(read.text);
     invalid ??= read.invalid;
   }

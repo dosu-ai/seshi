@@ -29,7 +29,7 @@ import {
   releaseHolds,
   repoName,
   repoRemote,
-  skippedByGit,
+  skipsUserConfig,
   userGitConfigs,
 } from "./place";
 import { DEFAULT_RULES, decide, normalizeRemote, type RepoConfig } from "./rules";
@@ -550,35 +550,41 @@ describe("git files", () => {
     mkdirSync(join(dir, "gitconfig-dir"));
     process.env.GIT_CONFIG_GLOBAL = join(dir, "gitconfig-dir");
     expect(placeOf(join(dir, "app")).repo?.config.invalid).toBe(
-      `${join(dir, "gitconfig-dir")} is not a regular file`,
+      `your git config ${join(dir, "gitconfig-dir")} is not a regular file`,
     );
     // A repo with no remote has nothing it could rewrite.
     expect(placeOf(join(dir, "bare")).repo?.config.invalid).toBeUndefined();
   });
 
-  it("skips a user git config only for the errors git skips", () => {
-    for (const code of ["ENOENT", "ENOTDIR", "EACCES"]) expect(skippedByGit(code)).toBe(true);
-    // git fails on these, so seshi refuses and names the file.
-    for (const code of ["EPERM", "ELOOP", "EIO", undefined]) expect(skippedByGit(code)).toBe(false);
+  it("skips a user git config only when it is missing", () => {
+    for (const code of ["ENOENT", "ENOTDIR"]) expect(skipsUserConfig(code)).toBe(true);
+    // Refused, with the file named.
+    for (const code of ["EACCES", "EPERM", "ELOOP", "EIO", undefined]) {
+      expect(skipsUserConfig(code)).toBe(false);
+    }
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "skips a user git config this user can't read, as git does",
+    "refuses a repo whose remotes a user git config this user can't read could rewrite",
     () => {
       write("app/.git/HEAD", "ref: refs/heads/main\n");
       write("app/.git/config", '[remote "origin"]\n\turl = gh:acme/app\n');
       write("locked", '[url "git@github.com:"]\n\tinsteadOf = gh:\n');
       chmodSync(join(dir, "locked"), 0o000);
       process.env.GIT_CONFIG_GLOBAL = join(dir, "locked");
-      // git 2.52 leaves the remote as written: so does seshi, and the repo is not refused.
-      expect(placeOf(join(dir, "app")).repo).toMatchObject({ remotes: ["gh/acme/app"] });
-      expect(placeOf(join(dir, "app")).repo?.config.invalid).toBeUndefined();
+      // git skips it, but the hook may not read what the user's own git does.
+      const place = placeOf(join(dir, "app"));
       chmodSync(join(dir, "locked"), 0o600);
+      expect(decide({ rules: DEFAULT_RULES, place })).toEqual({
+        capture: false,
+        level: "repo",
+        reason: `the repo's config cannot be read: your git config ${join(dir, "locked")} cannot be read (EACCES)`,
+      });
       // A loop of links, which git fails on: refused, with the file named.
       symlinkSync(join(dir, "loop"), join(dir, "loop"));
       process.env.GIT_CONFIG_GLOBAL = join(dir, "loop");
       expect(placeOf(join(dir, "app")).repo?.config.invalid).toBe(
-        `${join(dir, "loop")} is a loop of links`,
+        `your git config ${join(dir, "loop")} is a loop of links`,
       );
     },
   );
