@@ -522,6 +522,28 @@ describe("devin-cloud source", () => {
     expect(ctx.submitted).toEqual([]);
   });
 
+  test("a session read again is left out unread when the list now excludes a repository it named", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", { updates: namingSecret() });
+    devin.add("devin-p", { at: OLD, updates: namingSecret() });
+    devin.add("devin-c", { at: T0 + 1000, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-a", "devin-c"]);
+    expect(devin.replays).toEqual(["devin-a", "devin-c", "devin-p"]);
+    ctx.exclude = ["github.com/acme/secret"];
+    devin.touch("devin-a", T0 + 90 * 60_000);
+    devin.touch("devin-c", T0 + 91 * 60_000);
+    await ctx.poll();
+    expect(devin.replays).toHaveLength(3);
+    expect(ctx.excludedCount).toBe(2);
+    const { sessions } = readDevinCloudCursor(ctx.cursor);
+    expect([sessions["devin-a"]?.excluded, sessions["devin-c"]?.excluded]).toEqual([
+      "github.com/acme/secret",
+      "github.com/acme/secret",
+    ]);
+  });
+
   test("by default nothing is downloaded, and a session is complete with its previews", async () => {
     const devin = new FakeDevin();
     const key = "terminal_contents/devin-a/1.bin";

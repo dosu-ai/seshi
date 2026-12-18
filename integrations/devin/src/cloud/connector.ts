@@ -638,8 +638,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             handled.add(key);
             await save();
           };
-          // Before anything of the session is read: an excluded one never enters seshi.
-          const excludedBy = ctx.excludedBy?.(matchable(session.repos));
+          // Before anything of the session is read: an excluded one never enters seshi. The
+          // repositories its last read named, and its parents', count too.
+          const excludedBy = ctx.excludedBy?.(
+            matchable([...session.repos, ...(known?.repos ?? [])]),
+          );
           if (excludedBy !== undefined) {
             await exclude(excludedBy);
             continue;
