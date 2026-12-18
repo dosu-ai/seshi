@@ -54,6 +54,13 @@ class FakeDevin {
   replayGapMs = 0;
   /** Sessions whose replay Devin answers with an error. */
   broken = new Set<string>();
+  /** `<method> <session>`: instead of answering, Devin closes the connection, or answers
+   * nothing more on it; once. */
+  cut = new Map<string, "close" | "silent">();
+  /** Devin answers `initialize` with an error. */
+  initError = false;
+  /** Sockets the client closed. */
+  closes = 0;
 
   add(id: string, o: Partial<FakeSession> & { at?: number } = {}): FakeSession {
     const at = devinTime(o.at ?? T0);
@@ -105,15 +112,28 @@ class FakeDevin {
       queueMicrotask(() => emit("message", { data: JSON.stringify(msg) }));
     this.connections++;
     if (!this.neverOpen) setTimeout(() => emit("open", {}), 0);
+    let silent = false;
     return {
       addEventListener: (type, listener) =>
         listeners.set(type, [...(listeners.get(type) ?? []), listener]),
-      close: () => {},
+      close: () => {
+        this.closes++;
+      },
       send: (data: string) => {
         const req = JSON.parse(data) as { id: number; method: string; params: Json };
         const p = req.params;
+        const cut = `${req.method} ${String(p.sessionId ?? p.session_id ?? "")}`;
+        const how = this.cut.get(cut);
+        this.cut.delete(cut);
+        if (how === "close") return queueMicrotask(() => emit("close", {}));
+        if (silent || how === "silent") {
+          silent = true;
+          return;
+        }
         if (req.method === "initialize")
-          return answer({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: 2 } });
+          return this.initError
+            ? answer({ jsonrpc: "2.0", id: req.id, error: { code: -32603, message: "down" } })
+            : answer({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: 2 } });
         if (req.method === "session/list") {
           const m = p._meta as Json;
           this.lists.push(m);
@@ -863,6 +883,36 @@ describe("devin-cloud source", () => {
     devin.touch("devin-bad", T0 + 90 * 60_000);
     await ctx.poll();
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-good", "devin-bad"]);
+  });
+
+  test.each([
+    ["closes in a replay", "session/resume", "close"],
+    ["closes while outputs are signed", "_cognition.ai/resource/load", "close"],
+    ["stops answering while outputs are signed", "_cognition.ai/resource/load", "silent"],
+  ] as const)(
+    "a connection Devin %s is replaced for the rest of the poll",
+    async (_, method, how) => {
+      const devin = new FakeDevin();
+      devin.add("devin-a", { at: T0, updates: [user("Build.", 0), ...shellWithOutput("k1", "x")] });
+      devin.add("devin-b", { at: T0 + 1000 });
+      devin.add("devin-c", { at: T0 + 2000 });
+      devin.contents.set("k1", "the whole output");
+      devin.cut.set(`${method} devin-a`, how);
+      const ctx = new FakeContext(devin, FULL_OUTPUT);
+      ctx.options = { timeoutMs: 30 };
+      await ctx.poll();
+      const others = ctx.submitted.map((e) => e.session_key).filter((k) => k !== "devin-a");
+      expect(others).toEqual(["devin-b", "devin-c"]);
+      expect(readDevinCloudCursor(ctx.cursor).pending).toEqual(["devin-a"]);
+      expect(devin.connections).toBe(2);
+    },
+  );
+
+  test("a connection whose initialize fails is closed", async () => {
+    const devin = new FakeDevin();
+    devin.initError = true;
+    await expect(new FakeContext(devin).poll()).rejects.toThrow("down");
+    expect(devin.closes).toBe(1);
   });
 
   test("a download over the limit keeps its two ends, and the session is complete", async () => {

@@ -296,6 +296,10 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
         });
       let client = await connect();
+      const reconnect = async () => {
+        client.close();
+        client = await connect();
+      };
       const downloadLimit = options.downloadLimit ?? DOWNLOAD_LIMIT;
       const resourceBatch = Math.max(1, options.resourceBatch ?? 100);
 
@@ -394,6 +398,8 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         while (queue.length > 0) {
           const session = queue.shift() as ListedSession;
           ctx.signal.throwIfAborted();
+          // Devin may close the connection, in a read or between two: the rest go on a new one.
+          if (!client.open) await reconnect();
           const key = session.sessionId;
           const known = cursor.sessions[key];
           const entry: SessionEntry = known ? { ...known } : { at: ctx.now().toISOString() };
@@ -528,6 +534,8 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 ctx.log.warn(
                   `session ${key}: its full outputs could not be read: ${(err as Error).message}`,
                 );
+                // As after a replay that stalled.
+                if (err instanceof DevinTimeoutError) await reconnect();
               }
             }
             const converted = convertSession(key, replay.updates, replay.session, contents, {
@@ -636,10 +644,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               });
             }
             // What Devin was still sending would come ahead of the next answer: start over.
-            if (err instanceof DevinTimeoutError) {
-              client.close();
-              client = await connect();
-            }
+            if (err instanceof DevinTimeoutError) await reconnect();
           } finally {
             if (!later) {
               handled.add(key);

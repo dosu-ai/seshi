@@ -222,18 +222,27 @@ export class AcpClient {
       client.fail(new DevinAcpError("Devin closed the ACP connection")),
     );
     options.signal.addEventListener("abort", () => client.close(), { once: true });
-    const init = await client.request("initialize", {
-      protocolVersion: 2,
-      capabilities: {},
-      info: { name: "seshi", version: "1" },
-    });
-    if (init.protocolVersion !== 2) {
+    try {
+      const init = await client.request("initialize", {
+        protocolVersion: 2,
+        capabilities: {},
+        info: { name: "seshi", version: "1" },
+      });
+      if (init.protocolVersion !== 2) {
+        throw new DevinAcpError(
+          `Devin's ACP endpoint speaks protocol ${String(init.protocolVersion)}, not 2`,
+        );
+      }
+    } catch (err) {
       client.close();
-      throw new DevinAcpError(
-        `Devin's ACP endpoint speaks protocol ${String(init.protocolVersion)}, not 2`,
-      );
+      throw err;
     }
     return client;
+  }
+
+  /** False once either side closed the connection: every request then fails at once. */
+  get open(): boolean {
+    return this.closed === undefined;
   }
 
   async listSessions(filters: Json): Promise<ListedSession[]> {
