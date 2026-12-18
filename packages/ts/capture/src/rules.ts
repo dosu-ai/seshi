@@ -141,6 +141,9 @@ export interface Decision {
   /** Set when the session is held (`DecideInput.moved`): the folder that is gone or no longer in
    * the repo recorded for it. */
   held?: string;
+  /** Set when a repo's or folder's own `capture = false` keeps the session out
+   * (`SessionState.denied`). */
+  denied?: true;
 }
 
 /** A pause, from `seshi capture pause` to its end (`until`; none while it is open-ended). */
@@ -383,6 +386,7 @@ function sharedExclusion(
       capture: false,
       level: "repo",
       reason: "the repo turns capture off (.seshi/config.toml)",
+      denied: true,
     };
   }
   return undefined;
@@ -527,6 +531,7 @@ const folderLevel: LevelRule = (input, platform) => {
         capture: folder.capture,
         level: "folder",
         reason: `${folder.capture ? "captured" : "not captured"} under ${folder.path} ([[capture.paths]])`,
+        ...(folder.capture ? {} : { denied: true as const }),
       }
     : undefined;
 };

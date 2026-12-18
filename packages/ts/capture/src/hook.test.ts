@@ -481,6 +481,7 @@ describe("runHook (F9.1)", () => {
         kind: "seen",
         session_id: "a",
         cwd: wt,
+        denied: true,
         places: { [wt]: placeKey(placeOf(wt)) },
       }),
     ]);
@@ -506,6 +507,8 @@ describe("runHook (F9.1)", () => {
       session_id: "a",
       places: { [mine]: placeKey(placeOf(mine)) },
     });
+    // An org rule is no denial of the repo's own.
+    expect(seen).not.toHaveProperty("denied");
   });
 
   it("spools nothing in a repo while capture is globally off", async () => {

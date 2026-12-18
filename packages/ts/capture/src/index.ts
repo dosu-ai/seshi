@@ -95,6 +95,7 @@ export {
   MAX_PAUSES,
   markExcluded,
   newSecret,
+  noteDenial,
   otherFolders,
   type Problem,
   pauseWindows,

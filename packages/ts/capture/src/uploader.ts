@@ -68,6 +68,7 @@ import {
   markExcluded,
   newPlaces,
   newSecret,
+  noteDenial,
   otherFolders,
   pauseWindows,
   placesAgreeing,
@@ -814,6 +815,9 @@ export class Uploader {
         this.log(`${key}: ${decision.reason}: nothing more of it is sent`);
         continue;
       }
+      if (decision.denied ? !session.denied : decision.capture && session.denied) {
+        session = (await this.save(key, (s) => noteDenial(s, decision))) ?? session;
+      }
       if (decision.frozen !== undefined && !session.frozen) {
         const offset = decision.frozen;
         const at = this.now().toISOString();
@@ -922,6 +926,8 @@ export class Uploader {
         delete session.backfill_skipped;
         // A hook left it out by its repo: recorded.
         if (entry.kind === "seen" && entry.places) session.left_out ??= entry.at;
+        if (entry.kind === "seen" && entry.denied) session.denied = true;
+        if (entry.kind === "capture") delete session.denied;
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
         for (const folder of entry.folders ?? []) seenIn(session, folder);
         if (entry.cwd) seenIn(session, entry.cwd);
@@ -1133,6 +1139,7 @@ export class Uploader {
                 last_seen: new Date(found.mtimeMs).toISOString(),
                 started_at: started,
                 left_out: now.toISOString(),
+                ...(decision.denied ? { denied: true as const } : {}),
               }),
             );
           }

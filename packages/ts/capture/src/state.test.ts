@@ -333,6 +333,7 @@ describe("a session a backfill skipped (recordBackfillSkip)", () => {
     backfill_skipped: "x",
     visibility: "owner",
     excluded: { at: "x", message: "excluded", entry: "acme/app", from: "config" },
+    denied: true,
   };
 
   it("records one seshi does not know yet as it is", () => {
@@ -352,6 +353,7 @@ describe("a session a backfill skipped (recordBackfillSkip)", () => {
       path: "/t",
       visibility: "owner",
       excluded: skipped.excluded,
+      denied: true,
     });
     // Already sent to the team: its visibility stays.
     state.sessions["fake:s"] = { agent: "fake", session_id: "s", first_seen: "y", sent: true };

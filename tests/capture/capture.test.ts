@@ -2052,6 +2052,7 @@ describe("seshi upload (F8.1)", () => {
     expect(state().sessions[`claude-code:${SESSION}`]).toMatchObject({
       left_out: expect.any(String),
       backfill_skipped: expect.any(String),
+      denied: true,
       places: { [wt]: expect.any(String) },
     });
     // The worktree goes: nothing names the checkout now, and the session is still held.
@@ -2060,6 +2061,30 @@ describe("seshi upload (F8.1)", () => {
       `${wt} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest`,
     );
     expect(await stored()).toBeNull();
+  });
+
+  it("records a repo's denial of a session it skips, and drops it once a run captures it", async () => {
+    mkdirSync(join(project, ".git"), { recursive: true });
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    const key = `claude-code:${SESSION}`;
+    // Skipped with capture off for this user: recorded, no denial.
+    const config = `server = "${server.url}"\nuser = "${OWNER}"\n`;
+    machine.cliConfig(`${config}[capture]\nenabled = false\n`);
+    expect((await machine.seshi(["upload", file])).code).toBe(0);
+    expect(state().sessions[key]).toMatchObject({ backfill_skipped: expect.any(String) });
+    expect(state().sessions[key]).not.toHaveProperty("denied");
+    // Known now, and its repo turns capture off.
+    machine.cliConfig(config);
+    mkdirSync(join(project, ".seshi"));
+    writeFileSync(join(project, ".seshi", "config.toml"), "capture = false\n");
+    expect((await machine.seshi(["upload", file])).code).toBe(0);
+    expect(state().sessions[key].denied).toBe(true);
+    // And on again.
+    rmSync(join(project, ".seshi"), { recursive: true, force: true });
+    const run = await machine.seshi(["upload", file, "--json"]);
+    expect(JSON.parse(run.out).sessions).toEqual([expect.objectContaining({ result: "uploaded" })]);
+    expect(state().sessions[key]).not.toHaveProperty("denied");
   });
 
   it("releases a held session when asked, judging it where its folder is now", async () => {

@@ -46,6 +46,8 @@ export type SpoolEntry =
       /** The exclude-list entry that kept the session off, and the hook's reason: the session is
        * recorded as excluded for good (`SessionState.excluded`). */
       excluded?: { entry: string; from: "server" | "config"; reason: string };
+      /** A repo's or folder's own rule kept it out (`SessionState.denied`). */
+      denied?: true;
       places?: Record<string, string>;
     }
   | {

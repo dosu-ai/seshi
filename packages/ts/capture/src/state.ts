@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { ShippedPrefix } from "@seshi/model";
 import { readText, withLock, writePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
-import type { DecideInput, PauseWindow } from "./rules";
+import type { DecideInput, Decision, PauseWindow } from "./rules";
 
 export const STATE_SCHEMA = "seshi/capture-state/1";
 
@@ -136,6 +136,9 @@ export interface SessionState {
   places?: Record<string, string>;
   /** When a skipped session was first recorded, so it can still be held once its repo is gone. */
   left_out?: string;
+  /** A repo's or folder's own rule (`capture = false`) kept it out where it ran
+   * (`Decision.denied`), and no decision captured it since. */
+  denied?: true;
   /** When a `seshi upload` that skipped it recorded it. The uploader leaves it alone until a later
    * `seshi upload`, a hook or the sweep finds it, so turning a rule off doesn't send an old
    * backfill. */
@@ -385,6 +388,16 @@ export function markExcluded(
   session.excluded ??= { at, message: reason, entry: excluded.entry, from: excluded.from };
 }
 
+/** Record what `decision` says of `session`'s `denied`: a denial sets it, a capture takes it
+ * away. */
+export function noteDenial(
+  session: SessionState,
+  decision: Pick<Decision, "capture" | "denied">,
+): void {
+  if (decision.denied) session.denied = true;
+  else if (decision.capture) delete session.denied;
+}
+
 /** Record a session `seshi upload` skipped. If a hook or the sweep recorded it meanwhile, theirs
  * stays, with the backfill's exclusion and owner-only merged in. */
 export function recordBackfillSkip(state: CaptureState, skipped: SessionState): void {
@@ -395,6 +408,7 @@ export function recordBackfillSkip(state: CaptureState, skipped: SessionState): 
     return;
   }
   if (skipped.excluded) there.excluded ??= skipped.excluded;
+  if (skipped.denied) there.denied = true;
   if (skipped.visibility === "owner" && !there.stored && !there.sent) there.visibility = "owner";
 }
 

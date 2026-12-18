@@ -179,6 +179,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
                   },
                 }
               : {}),
+            ...(decision.denied ? { denied: true as const } : {}),
             ...(places ? { places } : {}),
           },
           now,

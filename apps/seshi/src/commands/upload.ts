@@ -7,6 +7,7 @@ import {
   appendSpool,
   backfillSkips,
   captureRules,
+  type Decision,
   decide,
   forgetBackfillsGone,
   freeze,
@@ -15,6 +16,7 @@ import {
   keepHistory,
   keepPlaces,
   markExcluded,
+  noteDenial,
   placeKeys,
   placesAgreeing,
   readHead,
@@ -474,6 +476,8 @@ async function upload(
   const leftOut: SessionState[] = [];
   // Earlier backfill skips this run picks: a cancel puts back those it didn't send.
   const reopened = new Map<string, string>();
+  // Known sessions' decisions, for `noteDenial`.
+  const decided = new Map<string, Decision>();
   // Known sessions the exclude list skipped: kept out for good, as the uploader would.
   const excluded = new Map<string, Parameters<typeof markExcluded>[1] & { reason: string }>();
   const seen = new Set<string>();
@@ -529,6 +533,7 @@ async function upload(
       ...(info.started_at ? { started: info.started_at } : {}),
     };
     const decision = decide(input, host.platform);
+    if (!dryRun && known) decided.set(key, decision);
     if (!decision.capture) {
       outcomes.push({ path, key, result: "skipped", reason: decision.reason });
       if (!dryRun && decision.frozen !== undefined && !known?.frozen) {
@@ -559,6 +564,7 @@ async function upload(
           last_seen: at,
           left_out: at,
           backfill_skipped: at,
+          ...(decision.denied ? { denied: true as const } : {}),
           ...(options.private ? { visibility: "owner" as const } : {}),
         };
         if (decision.excluded) markExcluded(session, decision.excluded, decision.reason, at);
@@ -679,6 +685,10 @@ async function upload(
     for (const [key, places] of recorded) {
       const session = st.sessions[key];
       if (session) keepPlaces(session, places);
+    }
+    for (const [key, decision] of decided) {
+      const session = st.sessions[key];
+      if (session) noteDenial(session, decision);
     }
     for (const [key, { reason, ...entry }] of excluded) {
       const session = st.sessions[key];

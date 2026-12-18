@@ -120,6 +120,32 @@ describe("the decision (F9.5)", () => {
     expect(judge({ rules, place, toggle: "on" })).toMatchObject({ capture: false, level: "repo" });
   });
 
+  it("marks a denial only where a repo's or folder's own capture = false decides", () => {
+    const off = repo({ config: { capture: false } });
+    const offFolder = { ...DEFAULT_RULES, paths: [{ path: "/work", capture: false }] };
+    for (const input of [
+      { place: { cwd: "/work/app", repo: off } },
+      { place: { cwd: "/elsewhere" }, seen: [{ cwd: "/work/app", repo: off }] },
+      { rules: offFolder },
+    ]) {
+      expect(judge(input)).toMatchObject({ capture: false, denied: true });
+    }
+    const redacting = { ...DEFAULT_RULES, redactToolCalls: [{ entry: "/work", path: "/work" }] };
+    for (const input of [
+      { place: { cwd: "/work/app", repo: repo({ config: { invalid: "bad toml" } }) } },
+      { rules: { ...DEFAULT_RULES, exclude: [{ entry: "/work", path: "/work" }] } },
+      { rules: { ...DEFAULT_RULES, remotes: ["github.com/other"] } },
+      { rules: redacting, subagent: true },
+      { rules: { ...DEFAULT_RULES, enabled: false } },
+      { rules: offFolder, toggle: "on" as const },
+      { toggle: "off" as const },
+      { paused: true },
+      { rules: offFolder, moved: "/work/app" },
+    ]) {
+      expect(judge(input), JSON.stringify(input)).not.toHaveProperty("denied");
+    }
+  });
+
   it("a repo config it cannot read turns capture off there", () => {
     const place = { cwd: "/work/app", repo: repo({ config: { invalid: "bad toml" } }) };
     expect(judge({ place })).toMatchObject({ capture: false, level: "repo" });
@@ -680,6 +706,7 @@ describe("the order of the levels: each beats the one below it", () => {
       capture: false,
       level: "repo",
       reason: "the repo turns capture off (.seshi/config.toml)",
+      denied: true,
     });
   });
 
