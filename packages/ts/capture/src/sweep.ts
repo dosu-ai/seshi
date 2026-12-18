@@ -79,6 +79,22 @@ export function identifySafely(
   }
 }
 
+/** Which session a file filed as `agent`'s is (`CaptureAgent.identifyFiled`); null for one it
+ * cannot read. */
+export function identifyFiled(
+  agent: CaptureAgent,
+  path: string,
+  head: string,
+  host?: CaptureHost,
+): TranscriptInfo | null {
+  if (!agent.identifyFiled) return identifySafely(agent, path, head, host);
+  try {
+    return agent.identifyFiled(path, head);
+  } catch {
+    return null;
+  }
+}
+
 /** What a file is, of `agents`, as their sweeps would file it: when more than one identifies it
  * (pi's and Oh My Pi's share a format), the one whose sweep folder holds it and does not leave it
  * to another there; else the first. */

@@ -2401,6 +2401,43 @@ describe("seshi upload (F8.1)", () => {
     ]);
   });
 
+  it("captures an older Oh My Pi session its hook hands over in a folder it shares with pi as omp's", async () => {
+    const id = "01a27b72-0000-7000-8000-0000000000e3";
+    const env = { PI_CODING_AGENT_SESSION_DIR: join(machine.dir, "pi-sessions") };
+    mkdirSync(env.PI_CODING_AGENT_SESSION_DIR);
+    // No title line: pi's sweep would take it as pi's.
+    const log = join(env.PI_CODING_AGENT_SESSION_DIR, `2026-05-01T09-00-00-000Z_${id}.jsonl`);
+    writeFileSync(log, ompLog(id, {}, false));
+    const stop = await machine.seshi(["hook", "omp", "Stop"], {
+      stdin: JSON.stringify({ session_id: id, transcript_path: log, cwd: project }),
+      env,
+    });
+    expect(stop.code, stop.err).toBe(0);
+    const flush = await machine.seshi(["daemon", "--once", "--json"], { env });
+    expect(JSON.parse(flush.out)).toMatchObject({ uploaded: 1, failed: 0 });
+    expect(await storedOmp(id)).toMatchObject({ status: "stored" });
+  });
+
+  it("captures a session pi's hook hands over from an .omp folder as pi's", async () => {
+    const id = "01a27b72-0000-7000-8000-0000000000e4";
+    // pi pointed at Oh My Pi's folder writes its files there: Oh My Pi's sweep would take them.
+    const env = { PI_CODING_AGENT_DIR: join(machine.dir, ".omp", "agent") };
+    const folder = join(env.PI_CODING_AGENT_DIR, "sessions", "--code-app--");
+    mkdirSync(folder, { recursive: true });
+    const log = join(folder, `2026-12-15T20-43-50-950Z_${id}.jsonl`);
+    writeFileSync(log, ompLog(id, {}, false));
+    const stop = await machine.seshi(["hook", "pi", "Stop"], {
+      stdin: JSON.stringify({ session_id: id, transcript_path: log, cwd: project }),
+      env,
+    });
+    expect(stop.code, stop.err).toBe(0);
+    const flush = await machine.seshi(["daemon", "--once", "--json"], { env });
+    expect(JSON.parse(flush.out)).toMatchObject({ uploaded: 1, failed: 0 });
+    expect(await getSession(server.instance.store, OWNER, "pi", id)).toMatchObject({
+      status: "stored",
+    });
+  });
+
   it("uploads by hand a session in pi's folder as pi's, as its hooks file it, and Oh My Pi's own as omp's", async () => {
     // Oh My Pi pointed at pi's folder writes its files there, title line and all.
     const pis = join(machine.dir, ".pi", "agent", "sessions", "--code-app--");

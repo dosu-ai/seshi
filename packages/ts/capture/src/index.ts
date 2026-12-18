@@ -115,6 +115,7 @@ export {
   type FoundTranscript,
   HEAD_BYTES,
   identifyFile,
+  identifyFiled,
   identifySafely,
   readHead,
   type SweepOptions,

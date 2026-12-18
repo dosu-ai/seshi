@@ -271,6 +271,13 @@ export function identifyPiSession(path: string, head: string): TranscriptInfo | 
   return found && !inOmpFolder(path) ? found.info : null;
 }
 
+/** Which session a file pi's or Oh My Pi's hook named, or its sweep took, is: from its header
+ * alone, wherever it is (pi's files in an `.omp` folder, Oh My Pi's older ones in a folder it
+ * shares with pi). */
+export function identifyFiledSession(path: string, head: string): TranscriptInfo | null {
+  return sessionHeader(path, head)?.info ?? null;
+}
+
 /** pi's and Oh My Pi's session folders, worked out once for a run of calls on one host (a sweep's
  * files, one after another), not from pi's settings again for each file. */
 const folderRuns = new WeakMap<CaptureHost, { pi: string; omp: string }>();
@@ -412,6 +419,7 @@ export const PI_CAPTURE: CaptureAgent = {
     },
   ],
   identify: identifyPiSession,
+  identifyFiled: identifyFiledSession,
   locate: locatePiSession,
   installer: piInstaller,
   redactToolCalls: redactPiToolCalls,
@@ -443,6 +451,7 @@ export const OMP_CAPTURE: CaptureAgent = {
     },
   ],
   identify: identifyOmpSession,
+  identifyFiled: identifyFiledSession,
   locate: locateOmpSession,
   installer: ompInstaller,
   redactToolCalls: redactPiToolCalls,

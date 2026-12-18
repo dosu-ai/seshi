@@ -232,6 +232,10 @@ export interface CaptureAgent {
    * one, lets an agent go by where it keeps its files too (an older Oh My Pi file has no other
    * mark). */
   identify(path: string, head: string, host?: CaptureHost): TranscriptInfo | null;
+  /** Which session a file filed as this agent's is (its hook named it, a sweep took it), from the
+   * file alone, where `identify` goes by where it is too, to tell this agent's files from its
+   * kin's. `identify` when unset. */
+  identifyFiled?(path: string, head: string): TranscriptInfo | null;
   /** For an agent whose transcript records the session working in another folder (a resume
    * elsewhere, Codex's `turn_context`): the folders `text`, whole lines of it, names, in order.
    * The uploader judges the session by each before it sends more of it, as it does the folders

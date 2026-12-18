@@ -17,7 +17,7 @@ import {
   sessionKey,
   stateFacts,
 } from "./state";
-import { identifySafely, readHead } from "./sweep";
+import { identifyFiled, readHead } from "./sweep";
 
 export interface History {
   /** The session as it is judged: its current folder, every folder it was in and its parent,
@@ -97,7 +97,7 @@ export function sessionHistory(
     let entry: SessionState = known ?? { agent: agent.name, session_id: parent, first_seen: "" };
     let info: TranscriptInfo | null = null;
     if (log) {
-      info = identifySafely(agent, log, readHead(log), host);
+      info = identifyFiled(agent, log, readHead(log), host);
       if (info?.session_id === parent) entry = withFound(entry, info);
       else if (entry.parent_session_id === undefined && existsSync(log)) {
         // Its log is there but does not say whose it is (nothing written yet, a first line
@@ -177,7 +177,7 @@ function logInfo(
   session: SessionState,
   path: string,
 ): TranscriptInfo | undefined {
-  const info = identifySafely(agent, path, readHead(path), host);
+  const info = identifyFiled(agent, path, readHead(path), host);
   return info?.session_id === session.session_id ? info : undefined;
 }
 

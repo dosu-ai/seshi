@@ -72,7 +72,7 @@ import {
   uploadId,
   waitsForParent,
 } from "./state";
-import { type FoundTranscript, identifySafely, readHead, sweepAgent } from "./sweep";
+import { type FoundTranscript, identifyFiled, readHead, sweepAgent } from "./sweep";
 import type { HeldUploaderLock } from "./uploader-lock";
 
 export interface PreRedactInput {
@@ -397,7 +397,7 @@ function whyNotSessionTranscript(
   path: string,
   session: SessionState,
 ): string | undefined {
-  const info = identifySafely(agent, path, readHead(path), host);
+  const info = identifyFiled(agent, path, readHead(path), host);
   if (info?.session_id === session.session_id) return undefined;
   return info
     ? `${path} is session ${info.session_id}'s transcript`
@@ -1298,7 +1298,7 @@ export class Uploader {
     state: CaptureState,
   ): Promise<SessionState> {
     if (session.started_at || session.sent || pauseWindows(state).length === 0) return session;
-    const info = identifySafely(agent, path, readHead(path), this.host);
+    const info = identifyFiled(agent, path, readHead(path), this.host);
     let started = info?.started_at;
     if (!started || !Number.isFinite(Date.parse(started))) {
       try {

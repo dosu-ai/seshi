@@ -449,6 +449,22 @@ describe("Oh My Pi", () => {
     expect(identifyOmpSession(file, titled, shared)).toMatchObject({ session_id: FORK });
   });
 
+  it("takes a file its own hook or pi's named as that agent's, wherever it is", () => {
+    // pi's file in an `.omp` folder (PI_CODING_AGENT_DIR=~/.omp/agent), and an older Oh My Pi one
+    // in a session folder it shares with pi: each sweep leaves them to the other agent.
+    const inOmp = join(home, ".omp", "agent", "sessions", "--repo-app--", `a_${FORK}.jsonl`);
+    const inShared = join(home, "shared", `a_${FORK}.jsonl`);
+    const shared = { ...host, env: { PI_CODING_AGENT_SESSION_DIR: join(home, "shared") } };
+    expect(identifyPiSession(inOmp, `${header}\n`)).toBeNull();
+    expect(identifyOmpSession(inShared, `${header}\n`, shared)).toBeNull();
+    for (const agent of [PI_CAPTURE, OMP_CAPTURE]) {
+      for (const path of [inOmp, inShared]) {
+        expect(agent.identifyFiled?.(path, `${header}\n`)).toMatchObject({ session_id: FORK });
+      }
+      expect(agent.identifyFiled?.(inShared, '{"type":"message"}\n')).toBeNull();
+    }
+  });
+
   it("works out where pi and Oh My Pi keep sessions once for a run of files, and again for the next", async () => {
     const data = join(home, "data");
     const xdg = { ...host, env: { XDG_DATA_HOME: data } };
