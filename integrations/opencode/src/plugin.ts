@@ -62,10 +62,12 @@ const server = async ({ client }) => {
   // does: their turns are not read or handed over until seshi's status line says they are.
   // /session-capture on, or a new OpenCode, asks again.
   const notCaptured = new Set();
+  const starts = new Map();
   // Whether a session seshi said it does not capture still is not, from seshi's status line,
   // without reading the session: capture can be turned on where this plugin does not hear it
   // (the TUI plugin's /session-capture on, \`seshi capture on --session\`).
   const stillOff = async (id, cwd) => {
+    if (starts.has(id)) await starts.get(id);
     if (!notCaptured.has(id)) return false;
     const run = await seshi(
       ["statusline", "--agent", AGENT],
@@ -95,19 +97,26 @@ const server = async ({ client }) => {
         // A subagent's session is captured with its parent's: no toast for it. Not awaited: the
         // session's first turn need not wait for seshi.
         if (!info?.id || info.parentID) return;
-        void seshi(
+        // An idle event (including a child's) can arrive before this hook returns.
+        notCaptured.add(info.id);
+        const start = seshi(
           ["hook", AGENT, "SessionStart"],
           JSON.stringify({ session_id: info.id, cwd: info.directory }),
         ).then(async (run) => {
+          if (starts.get(info.id) !== start) return;
           const said = messages(run.stdout);
           // Silence: another copy of this plugin was answered (seshi answers one), or seshi is
           // missing. Not taken to mean captured.
           if (said.length === 0) notCaptured.add(info.id);
           for (const message of said) {
+            if (starts.get(info.id) !== start) return;
             heard(info.id, message);
             await toast(message);
           }
+        }).finally(() => {
+          if (starts.get(info.id) === start) starts.delete(info.id);
         });
+        starts.set(info.id, start);
         return;
       }
       if (event.type === "session.idle" && properties.sessionID) {
@@ -150,6 +159,8 @@ const server = async ({ client }) => {
       const said =
         messages(run.stdout)[0] ??
         "Session Capture could not be changed: seshi did not answer (is it installed and on this machine's PATH?)";
+      // A command's decision supersedes a still-running startup check.
+      starts.delete(input.sessionID);
       heard(input.sessionID, said);
       await toast(said);
       output.parts.splice(0, output.parts.length, {

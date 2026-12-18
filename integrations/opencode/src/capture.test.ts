@@ -413,6 +413,17 @@ process.stdin.on("end", () => {
   const args = process.argv.slice(2);
   appendFileSync(process.env.FAKE_SESHI_LOG, JSON.stringify({ args, input, inherited: process.env.SESHI_SESSION_ID ?? null }) + "\\n");
   const quiet = require("node:fs").existsSync(require("node:path").join(process.env.FAKE_SESHI_LOG, "..", "quiet"));
+  const gate = require("node:path").join(process.env.FAKE_SESHI_LOG, "..", "delay-start");
+  if (args[2] === "SessionStart" && require("node:fs").existsSync(gate)) {
+    const end = Date.now()+5000;
+    const timer=setInterval(()=>{
+      if (Date.now()<end && !require("node:fs").existsSync(gate+".release")) return;
+      clearInterval(timer);
+      process.stdout.write(JSON.stringify({message:"Session Capture ◉"})+"\\n");
+      require("node:fs").writeFileSync(gate+".done","");
+    },10);
+    return;
+  }
   if (args[2] === "SessionStart" && !quiet) process.stdout.write(JSON.stringify({ message: "Session Capture ◉ · uploaded as you work" }) + "\\n");
   if (args[2] === "Command") process.stdout.write(JSON.stringify({ message: "Session Capture ⏸ · turned off for this session" }) + "\\n");
   // Turned on elsewhere (the TUI plugin, the CLI) once an "on" file is beside the log.
@@ -522,7 +533,12 @@ describe("the OpenCode plugin", () => {
     const client = {
       session: {
         get: async ({ path }: { path: { id: string } }) => ({
-          data: path.id === ID ? EXPORT.info : undefined,
+          data:
+            path.id === ID
+              ? EXPORT.info
+              : path.id === "ses_child"
+                ? { ...EXPORT.info, id: path.id, parentID: ID }
+                : undefined,
         }),
         messages: async () => {
           reads++;
@@ -587,6 +603,19 @@ describe("the OpenCode plugin", () => {
     ]);
   });
 
+  it("waits for a silent start before reading either the parent or its child", async () => {
+    writeFileSync(join(home, "quiet"), "");
+    const oc = await load();
+    await oc.hooks.event({ event: { type: "session.created", properties: { info: EXPORT.info } } });
+    await Promise.all(
+      [ID, "ses_child"].map((sessionID) =>
+        oc.hooks.event({ event: { type: "session.idle", properties: { sessionID } } }),
+      ),
+    );
+    expect(oc.reads()).toBe(0);
+    expect(oc.calls().filter((c) => c.args[0] === "statusline")).toHaveLength(2);
+  });
+
   it("does not take a new session seshi said nothing of (another copy of the plugin was told) as captured", async () => {
     writeFileSync(join(home, "quiet"), "");
     const oc = await load();
@@ -613,6 +642,23 @@ describe("the OpenCode plugin", () => {
         .slice(-2)
         .map((c) => c.args.join(" ")),
     ).toEqual(["statusline --agent opencode", "hook opencode Stop"]);
+  });
+
+  it("ignores a captured startup reply after a newer off command", async () => {
+    writeFileSync(join(home, "delay-start"), "");
+    const oc = await load();
+    await oc.hooks.event({ event: { type: "session.created", properties: { info: EXPORT.info } } });
+    await vi.waitFor(() => expect(oc.calls()).toHaveLength(1), SPAWNED);
+    await oc.hooks["command.execute.before"](
+      { command: "session-capture", sessionID: ID, arguments: "off" },
+      { parts: [] },
+    );
+    writeFileSync(join(home, "delay-start.release"), "");
+    await vi.waitFor(() => expect(existsSync(join(home, "delay-start.done"))).toBe(true), SPAWNED);
+    await oc.hooks.event({ event: { type: "session.idle", properties: { sessionID: ID } } });
+    expect(oc.reads()).toBe(0);
+    expect(oc.toasts).toHaveLength(1);
+    expect(oc.calls().at(-1)?.args[0]).toBe("statusline");
   });
 
   it("carries out /session-capture and gives the model the result instead of the command", async () => {
