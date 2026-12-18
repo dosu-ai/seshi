@@ -299,6 +299,21 @@ describe("seshi local", () => {
     expect(passthroughProblem("redact", ["--json"])).toContain("redact test");
   });
 
+  it("gives the sandbox no agent session folder from outside it", () => {
+    const outside = {
+      PI_CODING_AGENT_SESSION_DIR: "/s",
+      DEVIN_SESSIONS_DIR: "/d",
+      OPENCODE_DB: "/o.db",
+      PATH: "/bin",
+    };
+    const env = sandboxEnv(outside, sandboxLayout(sandboxDir));
+    expect([env.PI_CODING_AGENT_SESSION_DIR, env.DEVIN_SESSIONS_DIR, env.OPENCODE_DB]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it("gives the sandbox no agent folder override, Copilot's included", () => {
     const env = sandboxEnv(
       {
