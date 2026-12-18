@@ -1264,6 +1264,31 @@ describe("devin-cloud source", () => {
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c"]);
   });
 
+  test("a rewind of a checkpoint this version cannot read keeps its excluded sessions", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-x", { repos: ["github.com/acme/secret"] });
+    devin.add("devin-a");
+    const ctx = new FakeContext(devin);
+    ctx.exclude = ["acme/secret"];
+    await ctx.poll();
+    const raw = structuredClone(ctx.cursor) as Json;
+    (raw.sessions as Json)["devin-a"] = "not an entry";
+    expect(() => readDevinCloudCursor(raw)).toThrow("session devin-a");
+    ctx.cursor = rewindDevinCloud(raw, new Date(T0 - 60_000));
+    expect(Object.keys(readDevinCloudCursor(ctx.cursor).sessions)).toEqual(["devin-x"]);
+    // Out for good, the entry gone too.
+    ctx.exclude = [];
+    await ctx.poll();
+    expect(devin.replays).toEqual(["devin-a", "devin-a"]);
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-a", "devin-a"]);
+  });
+
+  test("a checkpoint whose excluded sessions cannot be read is not rewound to a time", () => {
+    expect(() => rewindDevinCloud({ v: 2, entries: [] }, new Date(T0))).toThrow(
+      /not one this version wrote \(version 2\), and the sessions it excludes cannot be read: rewind the source to the start/,
+    );
+  });
+
   test("a read that gets through starts the count of failed reads again", async () => {
     const devin = new FakeDevin();
     devin.add("devin-a");

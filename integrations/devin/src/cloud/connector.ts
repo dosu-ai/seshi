@@ -157,8 +157,21 @@ export function rewindDevinCloud(cursor: Cursor | null, since: Date): Cursor {
   let current: DevinCloudCursor;
   try {
     current = readDevinCloudCursor(cursor);
-  } catch {
+  } catch (err) {
+    // Started over, keeping the sessions it excludes: they stay out for good.
+    const sessions = cursor?.sessions;
+    if (!isObject(sessions)) {
+      throw new Error(
+        `${(err as Error).message}, and the sessions it excludes cannot be read: rewind the source to the start (without --since) to drop it`,
+      );
+    }
     current = { v: 1, sessions: {}, pending: [] };
+    for (const [id, value] of Object.entries(sessions)) {
+      if (isObject(value) && typeof value.excluded === "string") {
+        const at = typeof value.at === "string" ? value.at : since.toISOString();
+        current.sessions[id] = { excluded: value.excluded, at };
+      }
+    }
   }
   const from = since.getTime();
   if (!current.window || Date.parse(current.window) > from) current.window = since.toISOString();
