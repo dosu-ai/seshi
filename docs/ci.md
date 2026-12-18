@@ -74,8 +74,10 @@ sign-in, which nothing in the job can stop; the action warns when it finds seshi
   finds that run's sessions ([labels](config.md#labels)). First thing, even when it then cannot
   sign in, it gives the later steps `SESHI_NO_UPLOADER=1` and a state folder of its own
   (`XDG_STATE_HOME`), so seshi's hooks, on a runner that has them, start no uploader and queue
-  what they capture where only the action reads it. Other tools in those steps keep their own
-  state there too.
+  what they capture where only the action reads it. Every later step in the job sees both
+  variables, so any other tool that keeps its state under `XDG_STATE_HOME` (OpenCode, for one)
+  starts without what it kept in the runner's own folder, and what it writes is gone when the
+  job ends.
 - It never fails the job: a seshi problem is a warning, and so is a pull request from a fork,
   which gets no secrets. It runs on Linux and macOS runners.
 
