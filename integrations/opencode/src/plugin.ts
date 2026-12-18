@@ -102,16 +102,16 @@ const server = async ({ client }) => {
         const start = seshi(
           ["hook", AGENT, "SessionStart"],
           JSON.stringify({ session_id: info.id, cwd: info.directory }),
-        ).then(async (run) => {
+        ).then((run) => {
           if (starts.get(info.id) !== start) return;
           const said = messages(run.stdout);
           // Silence: another copy of this plugin was answered (seshi answers one), or seshi is
           // missing. Not taken to mean captured.
           if (said.length === 0) notCaptured.add(info.id);
           for (const message of said) {
-            if (starts.get(info.id) !== start) return;
             heard(info.id, message);
-            await toast(message);
+            // The TUI may never answer. Idle waits only for the decision.
+            void toast(message);
           }
         }).finally(() => {
           if (starts.get(info.id) === start) starts.delete(info.id);
@@ -160,9 +160,9 @@ const server = async ({ client }) => {
         messages(run.stdout)[0] ??
         "Session Capture could not be changed: seshi did not answer (is it installed and on this machine's PATH?)";
       // A command's decision supersedes a still-running startup check.
-      starts.delete(input.sessionID);
+      if (said.includes("⏸") || said.includes("◉")) starts.delete(input.sessionID);
       heard(input.sessionID, said);
-      await toast(said);
+      void toast(said);
       output.parts.splice(0, output.parts.length, {
         type: "text",
         text: \`\${said}\\n\\n(seshi's /${CAPTURE_COMMAND} command already did this. Reply with one short sentence that says so, and do nothing else.)\`,

@@ -517,7 +517,7 @@ describe("the OpenCode plugin", () => {
     inherited: string | null;
   }
 
-  async function load() {
+  async function load(toast?: Promise<void>) {
     const fake = fakeSeshi(PLUGIN_SESHI);
     const file = join(home, "plugins", "seshi.js");
     mkdirSync(join(home, "plugins"), { recursive: true });
@@ -548,6 +548,7 @@ describe("the OpenCode plugin", () => {
       tui: {
         showToast: async ({ body }: { body: { message: string; variant: string } }) => {
           toasts.push(body);
+          await toast;
         },
       },
     };
@@ -603,6 +604,14 @@ describe("the OpenCode plugin", () => {
     ]);
   });
 
+  it("processes idle after the decision even if the TUI never finishes the toast", async () => {
+    const oc = await load(new Promise<void>(() => {}));
+    await oc.hooks.event({ event: { type: "session.created", properties: { info: EXPORT.info } } });
+    await vi.waitFor(() => expect(oc.toasts).toHaveLength(1), SPAWNED);
+    await oc.hooks.event({ event: { type: "session.idle", properties: { sessionID: ID } } });
+    expect(oc.reads()).toBe(1);
+  });
+
   it("waits for a silent start before reading either the parent or its child", async () => {
     writeFileSync(join(home, "quiet"), "");
     const oc = await load();
@@ -642,6 +651,17 @@ describe("the OpenCode plugin", () => {
         .slice(-2)
         .map((c) => c.args.join(" ")),
     ).toEqual(["statusline --agent opencode", "hook opencode Stop"]);
+  });
+
+  it("finishes a command even when its toast never resolves", async () => {
+    const oc = await load(new Promise<void>(() => {}));
+    const output = { parts: [] as unknown[] };
+    await oc.hooks["command.execute.before"](
+      { command: "session-capture", sessionID: ID, arguments: "off" },
+      output,
+    );
+    expect(output.parts).toHaveLength(1);
+    expect(oc.toasts).toHaveLength(1);
   });
 
   it("ignores a captured startup reply after a newer off command", async () => {
