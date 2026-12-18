@@ -166,6 +166,58 @@ describe("hooks and the uploader (F9.1)", () => {
     expect(state().agents["claude-code"]).toBeDefined();
   });
 
+  it("captures once when two copies of the hook run for one event, as a plugin's and install's", async () => {
+    const [a, b] = await Promise.all([hook(), hook()]);
+    expect([a.code, b.code]).toEqual([0, 0]);
+    expect(spooled()).toBe(1);
+    expect(readFileSync(join(stateDir(), "capture.log"), "utf8")).toContain(
+      "the same call ran moments ago from another copy of seshi's hooks; captured once",
+    );
+    // The next turn sends the same payload, but the transcript grew: captured again.
+    appendFileSync(file, TAIL);
+    await hook();
+    expect(spooled()).toBe(2);
+  });
+
+  it("says an agent whose hooks ran lately without install, as from a plugin, is set up", async () => {
+    await hook();
+    await daemon();
+    const human = await machine.seshi(["capture", "status"], { env: { NO_COLOR: "1" } });
+    expect(human.out).toMatch(
+      /claude-code\s+hooks set up outside seshi capture install \(last ran \d{4}-\d\d-\d\dT/,
+    );
+    const agentOf = (out: string) =>
+      JSON.parse(out).agents.find((a: { agent: string }) => a.agent === "claude-code");
+    const hooksAt = state().agents["claude-code"].hooks_at;
+    expect(agentOf((await machine.seshi(["capture", "status", "--json"])).out)).toMatchObject({
+      installed: false,
+      hooks_at: hooksAt,
+      hooks_elsewhere: true,
+    });
+    // Hooks that have not run for weeks, as after the plugin was removed, no longer count.
+    const s = state();
+    const old = new Date(Date.now() - 30 * 24 * 3600_000).toISOString();
+    s.agents["claude-code"].hooks_at = old;
+    writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
+    const stale = await machine.seshi(["capture", "status"], { env: { NO_COLOR: "1" } });
+    expect(stale.out).toContain(`claude-code  not installed (hooks last ran ${old})`);
+    expect(agentOf((await machine.seshi(["capture", "status", "--json"])).out)).not.toHaveProperty(
+      "hooks_elsewhere",
+    );
+    // The dry run and install warn that each event would run seshi twice; install keeps the time.
+    s.agents["claude-code"].hooks_at = hooksAt;
+    writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
+    const dry = await machine.seshi(["capture", "install", "claude-code", "--dry-run", "--json"]);
+    expect(JSON.parse(dry.out).agents[0].notes).toContainEqual(
+      expect.stringContaining("installing would make each event start seshi twice"),
+    );
+    const install = await machine.seshi(["capture", "install", "claude-code"]);
+    expect(install.out).toContain("each event now starts seshi twice");
+    expect(state().agents["claude-code"].hooks_at).toBe(hooksAt);
+    const after = await machine.seshi(["capture", "status"], { env: { NO_COLOR: "1" } });
+    expect(after.out).toMatch(/claude-code\s+installed \(since /);
+  });
+
   it("claims the git identity of the home the command runs in, not the process's", async () => {
     writeFileSync(
       join(machine.dir, ".gitconfig"),
