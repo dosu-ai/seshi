@@ -459,7 +459,7 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(read(`${log}.config`)).toBe("no config\n");
     });
 
-    it("changes and uploads from no config folder but its own", () => {
+    it("changes, uploads from and signs out of no config folder but its own", () => {
       mkdirSync(join(dir, "home/.config/seshi"), { recursive: true });
       writeFileSync(join(dir, "home/.config/seshi/config.toml"), "[labels]\n");
       mkdirSync(join(dir, "home/.config/git"));
@@ -470,7 +470,9 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       const post = step("post", { ...base, ...stateEnv(), STATE_config: elsewhere });
       expect(post.status).toBe(0);
       expect(post.out).toContain("was given a config folder not its own");
-      expect(read(log)).toBe("logout --server https://seshi.acme.com\n");
+      expect(post.out).toContain("signs nothing out");
+      // No seshi command ran at all.
+      expect(read(log)).toBe("");
       expect(readdirSync(elsewhere)).toEqual(["seshi"]);
       expect(readdirSync(join(elsewhere, "seshi"))).toEqual([]);
     });

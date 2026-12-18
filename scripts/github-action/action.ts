@@ -371,13 +371,20 @@ export function post(env: Env = process.env, clock: () => number = Date.now): vo
     const { STATE_seshi: seshi, STATE_config: config, STATE_server: server } = env;
     const state = env.STATE_state_home;
     if (!seshi || !config || !state || !server) return;
+    if (!ownConfig(config)) {
+      // The action's token is never in such a folder, and signing it out could sign out the
+      // runner's own seshi.
+      warn(
+        `seshi's action was given a config folder not its own (${config}), so it uploads nothing and signs nothing out`,
+      );
+      return;
+    }
     const child = seshiEnv(env, { config, state }, server, runLink(env));
     const since = sinceFor(Number(env.STATE_started) || clock());
     const agents = agentNames(env.STATE_agents ?? "");
     const folder = env.STATE_folder;
     // Without its folder, an upload would take every session since the action started.
     let skip = folder ? undefined : "lost the folder to upload from";
-    if (!skip && !ownConfig(config)) skip = `was given a config folder not its own (${config})`;
     if (!skip) {
       // Again: a step may have changed the runner's config since (`seshi capture off --path`
       // writes it), or made git's.
