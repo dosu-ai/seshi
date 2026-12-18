@@ -64,7 +64,8 @@ describe("the sweep of a folder another agent sweeps too", () => {
 
 describe("identifyFile", () => {
   it("takes a file two agents identify as the one whose sweep folder holds it, unless it leaves it", () => {
-    const host = { env: {}, home: dir, platform: "linux" as const };
+    // The platform the paths below are built for.
+    const host = { env: {}, home: dir, platform: process.platform };
     const agent = (
       name: string,
       root: string,
