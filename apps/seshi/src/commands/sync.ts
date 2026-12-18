@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import type { HttpSeshi, RecordsPage } from "@seshi/client";
+import { parseTime } from "@seshi/config";
 import type { AssembleRun, Instance, PruneRun } from "@seshi/instance";
 import { UPLOAD_SOURCE } from "@seshi/model";
 import { type RunReport, SourceError, type SourceStatus } from "@seshi/sources";
@@ -208,9 +209,13 @@ async function records(
 
 function sinceOf(values: Values): string | undefined {
   if (values.since === undefined) return undefined;
-  const at = new Date(values.since);
-  if (Number.isNaN(at.getTime())) throw new UsageError("--since must be a date or time");
-  return at.toISOString();
+  const at = parseTime(values.since);
+  if (at === undefined) {
+    throw new UsageError(
+      "--since must be a date (2026-11-01) or a time with its offset (2026-11-01T10:00:00Z)",
+    );
+  }
+  return new Date(at).toISOString();
 }
 
 function recordLines(page: {

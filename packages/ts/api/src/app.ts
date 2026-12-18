@@ -19,6 +19,7 @@ import {
 import {
   ConfigError,
   parseDuration,
+  parseTime,
   RUNTIME_SECTIONS,
   SealingError,
   STORED_KEY_NAME,
@@ -1564,9 +1565,11 @@ export function createApp(instance: Instance) {
     const sinceParam = url.searchParams.get("since");
     let since: string | undefined;
     if (sinceParam !== null) {
-      const at = new Date(sinceParam);
-      if (Number.isNaN(at.getTime())) throw new HttpError(400, "bad_query", "since is not a time");
-      since = at.toISOString();
+      const at = parseTime(sinceParam);
+      if (at === undefined) {
+        throw new HttpError(400, "bad_query", "since is not a date or a time with its offset");
+      }
+      since = new Date(at).toISOString();
     }
     const page = await listRecords(store, kind, id, {
       limit,

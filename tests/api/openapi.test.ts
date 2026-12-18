@@ -1125,6 +1125,8 @@ describe("identity and access (X5)", () => {
     );
     expect(later.body).toMatchObject({ records: [] });
     expect((await call("GET", "/v1/admin/sources/gone/failed?since=soon", admin)).status).toBe(400);
+    // Not July 2001.
+    expect((await call("GET", "/v1/admin/sources/gone/failed?since=7", admin)).status).toBe(400);
     expect(
       (await call("GET", "/v1/admin/sources/upload/failed?after=elsewhere", admin)).status,
     ).toBe(400);

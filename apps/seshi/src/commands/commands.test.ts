@@ -357,6 +357,12 @@ describe("seshi sync", () => {
     expect(
       (await seshi(["sync", "failed", "dd", "--since", "whenever"], { toml: SOURCES })).code,
     ).toBe(EXIT.usage);
+    // Not July 2001, nor a time in whatever zone this machine is in.
+    for (const loose of ["7", "2026-11-15T10:00:00"]) {
+      const ran = await seshi(["sync", "failed", "dd", "--since", loose], { toml: SOURCES });
+      expect(ran.code).toBe(EXIT.usage);
+      expect(ran.err).toContain("a time with its offset");
+    }
   });
 });
 
@@ -542,6 +548,12 @@ describe("seshi reprocess (X4.9)", () => {
     expect((await seshi(["reprocess", "--source", "dd", "--since", "never"])).code).toBe(
       EXIT.usage,
     );
+    // Not July 2001, nor a time in whatever zone this machine is in.
+    for (const loose of ["7", "2026-11-01T10:00:00"]) {
+      const ran = await seshi(["reprocess", "--source", "dd", "--since", loose], { toml: SOURCES });
+      expect(ran.code).toBe(EXIT.usage);
+      expect(ran.err).toContain("a time with its offset");
+    }
     expect((await seshi(["reprocess", "--source", "dd", "--dry-run", "--run"])).code).toBe(
       EXIT.usage,
     );
