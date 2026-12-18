@@ -1119,6 +1119,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const queued = (state.uploader?.queued ?? 0) + spoolCount(paths);
   const running = uploaderRunning(paths, now);
   const stopped = stoppedCount(state);
+  const held = state.uploader?.held ?? [];
   const recent = Object.entries(state.sessions)
     .sort(([, a], [, b]) => (b.last_seen ?? "").localeCompare(a.last_seen ?? ""))
     .slice(0, 5);
@@ -1153,7 +1154,13 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
       stopped,
       agents: installs,
       target: target ?? null,
-      uploader: { running, queued, service, last_run: state.uploader?.last_run ?? null },
+      uploader: {
+        running,
+        queued,
+        held: state.uploader?.held ?? [],
+        service,
+        last_run: state.uploader?.last_run ?? null,
+      },
       problems,
       sessions: recent.map(([key, s]) => ({
         key,
@@ -1182,6 +1189,11 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
       ...(stopped > 0 && !session
         ? [
             `  ${style.warn("stopped")}: ${stopped} session${stopped === 1 ? "" : "s"} stopped by a pause send nothing more; seshi capture on --session <id> uploads one in full`,
+          ]
+        : []),
+      ...(held.length > 0 && !session
+        ? [
+            `  ${style.warn("held")}: ${held.map(printable).join(", ")}: a folder of ${held.length === 1 ? "it" : "each"} is gone or no longer in the repo seshi first saw it in; seshi capture resend --session <id> --release sends the rest`,
           ]
         : []),
       `  uploads go to: ${target ? printable(target) : "nowhere yet (seshi login --server <url>, or seshi init --serverless)"}`,
@@ -1566,7 +1578,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         if (moved !== undefined) {
           skipped.push({
             key,
-            reason: `stays ${exclusion(session.excluded)}: ${moved} is no longer in the repo seshi first saw it in`,
+            reason: `stays ${exclusion(session.excluded)}: ${moved} is gone or no longer in the repo seshi first saw it in`,
           });
           stillHeld = true;
           continue;

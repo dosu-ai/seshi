@@ -2037,14 +2037,18 @@ describe("seshi upload (F8.1)", () => {
       `server = "${server.url}"\nuser = "${OWNER}"\n[[capture.paths]]\npath = ${JSON.stringify(main)}\ncapture = false\n`,
     );
     writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(wt)}`));
-    const skipped = async () => {
+    const skipped = async (reason: string) => {
       const run = await machine.seshi(["upload", file, "--json"]);
       expect(run.code, run.err).toBe(0);
       expect(JSON.parse(run.out).sessions).toEqual([
-        expect.objectContaining({ key: `claude-code:${SESSION}`, result: "skipped" }),
+        expect.objectContaining({
+          key: `claude-code:${SESSION}`,
+          result: "skipped",
+          reason: expect.stringContaining(reason),
+        }),
       ]);
     };
-    await skipped();
+    await skipped("not captured under");
     expect(state().sessions[`claude-code:${SESSION}`]).toMatchObject({
       left_out: expect.any(String),
       backfill_skipped: expect.any(String),
@@ -2052,7 +2056,9 @@ describe("seshi upload (F8.1)", () => {
     });
     // The worktree goes: nothing names the checkout now, and the session is still held.
     rmSync(wt, { recursive: true, force: true });
-    await skipped();
+    await skipped(
+      `${wt} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest`,
+    );
     expect(await stored()).toBeNull();
   });
 
@@ -2071,12 +2077,17 @@ describe("seshi upload (F8.1)", () => {
     expect((await daemon()).summary).toMatchObject({ uploaded: 0 });
     const held = await machine.seshi(["capture", "status", "--session", SESSION]);
     expect(held.out).toContain("seshi capture resend --session <id> --release");
+    const summary = await machine.seshi(["capture", "status"]);
+    expect(summary.out).toContain(
+      `held: claude-code:${SESSION}: a folder of it is gone or no longer in the repo seshi first saw it in; seshi capture resend --session <id> --release sends the rest`,
+    );
     // Asked for: accepted where it is now, and sent whole.
     const run = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
     expect(run.code, run.err).toBe(0);
     expect(run.out).toContain(`released ${project}: another repo at the same path now`);
     expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
     expect(await stored()).toMatchObject({ status: "stored" });
+    expect((await machine.seshi(["capture", "status"])).out).not.toContain("held:");
     // Asked again: nothing is held.
     const again = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
     expect(again.out).toContain("Not held: nothing to release.");
@@ -2136,7 +2147,7 @@ describe("seshi upload (F8.1)", () => {
       const run = await machine.seshi(["capture", "resend", "--session", SESSION, ...step]);
       expect(run.code, run.err).toBe(6);
       expect(run.out).toContain(
-        `not resent, stays excluded (acme/app): ${project} is no longer in the repo seshi first saw it in`,
+        `not resent, stays excluded (acme/app): ${project} is gone or no longer in the repo seshi first saw it in`,
       );
       expect(run.out).not.toMatch(/resending|released|Not held/);
     }
@@ -2345,7 +2356,7 @@ describe("seshi upload (F8.1)", () => {
     const resend = await machine.seshi(["capture", "resend", "--session", "sub-1"]);
     expect(resend.code).toBe(6);
     expect(resend.out).toContain(
-      `not resent, stays excluded (acme/tools): ${project} is no longer in the repo seshi first saw it in`,
+      `not resent, stays excluded (acme/tools): ${project} is gone or no longer in the repo seshi first saw it in`,
     );
     await daemon();
     expect(await stored("sub-1")).toBeNull();
@@ -2384,7 +2395,7 @@ describe("seshi upload (F8.1)", () => {
     await hook();
     expect((await daemon()).summary).toMatchObject({ uploaded: 0 });
     const held = await machine.seshi(["capture", "status", "--session", SESSION]);
-    expect(held.out).toContain("is no longer in the repo seshi first saw it in");
+    expect(held.out).toContain("is gone or no longer in the repo seshi first saw it in");
   });
 
   it("releases a subagent held on a folder of its own when its parent is named, resending neither", async () => {

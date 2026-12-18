@@ -167,6 +167,9 @@ export interface CaptureState {
     last_sweep?: string;
     /** Sessions with something not yet uploaded, as of the last run. */
     queued?: number;
+    /** Sessions held with something not yet uploaded, by key (`Decision.held`), as of the last
+     * run. */
+    held?: string[];
     /** Where uploads go: a server URL, or the local bucket. */
     target?: string;
     /** Passes in a row in which an upload failed for a reason worth retrying. */

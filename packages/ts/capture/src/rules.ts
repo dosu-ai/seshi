@@ -138,6 +138,9 @@ export interface Decision {
   redact_tool_calls?: string;
   /** With it: the entry, and whether it is the server's list or this machine's CLI config. */
   redacted?: { entry: string; from: "server" | "config"; server?: string };
+  /** Set when the session is held (`DecideInput.moved`): the folder that is gone or no longer in
+   * the repo recorded for it. */
+  held?: string;
 }
 
 /** A pause, from `seshi capture pause` to its end (`until`; none while it is open-ended). */
@@ -466,7 +469,8 @@ const folderMoved: LevelRule = (input) =>
     : {
         capture: false,
         level: "unknown",
-        reason: `${input.moved} is no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume it, accept where it is now with seshi capture resend --session <id> --release, or start a new session`,
+        reason: `${input.moved} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest, judged by the rules where it is now`,
+        held: input.moved,
       };
 
 const sessionOff: LevelRule = (input) =>

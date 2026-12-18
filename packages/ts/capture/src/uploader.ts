@@ -717,6 +717,7 @@ export class Uploader {
     await this.finish(summary, {
       succeeded,
       signedIn,
+      heldSessions: backlog.held,
       ...(transientFailure !== undefined ? { transientFailure } : {}),
       ...(uploaded.held ? { held: true } : {}),
     });
@@ -824,7 +825,11 @@ export class Uploader {
         };
         this.log(`${key}: stopped by a pause at ${offset} bytes`);
       }
-      if (!decision.capture && decision.frozen === undefined) continue;
+      if (!decision.capture && decision.frozen === undefined) {
+        // Nothing else says so until it is released.
+        if (decision.held !== undefined) this.logOnce(`${key}: ${decision.reason}`);
+        continue;
+      }
       // Its parent is the root standing in for one not known yet, and another session under
       // that root has capture off: its own parent may be that one. Held until it is known.
       if (waitsForParent(state, agent.name, session)) continue;
@@ -1515,15 +1520,16 @@ export class Uploader {
     return found;
   }
 
-  private queued(snapshot: RulesSnapshot): { queued: number; retrying: number } {
+  private queued(snapshot: RulesSnapshot): { queued: number; retrying: number; held: string[] } {
     const state = readState(this.paths);
     let queued = 0;
     let retrying = 0;
+    const held: string[] = [];
     const count = (session: SessionState) => {
       queued++;
       if (session.next_attempt_at !== undefined && session.error?.permanent !== true) retrying++;
     };
-    for (const session of Object.values(state.sessions)) {
+    for (const [key, session] of Object.entries(state.sessions)) {
       if (session.retract === "pending") {
         count(session);
         continue;
@@ -1533,6 +1539,7 @@ export class Uploader {
       const size = this.sizeOf(composed ?? session.path);
       if (size === undefined || !this.pending(session, size, composed ?? session.path)) continue;
       const decision = this.decision(snapshot, session, session.cwd, state);
+      if (decision.held !== undefined) held.push(key);
       if (!decision.capture && decision.frozen === undefined) continue;
       const judged =
         decision.frozen !== undefined && !session.frozen
@@ -1540,7 +1547,7 @@ export class Uploader {
           : session;
       if (this.pending(judged, size, composed ?? session.path)) count(session);
     }
-    return { queued, retrying };
+    return { queued, retrying, held };
   }
 
   private async save(key: string, step: SessionStep): Promise<SessionState | undefined> {
@@ -2240,6 +2247,8 @@ export class Uploader {
       /** Every upload waits for the server's capture rules: said at once, not after three
        * failures, since nothing goes until it clears. */
       held?: boolean;
+      /** Sessions held with something not yet uploaded (`Decision.held`). */
+      heldSessions?: string[];
     },
   ): Promise<void> {
     const now = this.now().toISOString();
@@ -2262,11 +2271,14 @@ export class Uploader {
       if ((failures >= 3 || outcome.held) && outcome.transientFailure) {
         problems.upload = { message: outcome.transientFailure, at: now };
       } else if (failures === 0) delete problems.upload;
+      const { held: _, ...before } = state.uploader ?? {};
+      const held = outcome.heldSessions ?? [];
       const uploader = {
-        ...state.uploader,
+        ...before,
         queued: summary.queued,
         failures,
         ...(target ? { target } : {}),
+        ...(held.length > 0 ? { held } : {}),
       };
       const same =
         JSON.stringify({ ...uploader, last_run: undefined }) ===

@@ -596,7 +596,7 @@ describe("runHook (F9.1)", () => {
     cliConfig("[capture]\nenabled = true\n");
     const held = (await stop()).skipped[0]?.decision;
     expect(held).toMatchObject({ capture: false, level: "unknown" });
-    expect(held?.reason).toContain(`${app} is no longer in the repo seshi first saw it in`);
+    expect(held?.reason).toContain(`${app} is gone or no longer in the repo seshi first saw it in`);
   });
   it("skips a subagent of a session turned off, unless the subagent is turned on itself", async () => {
     await updateState(paths, (s) => {

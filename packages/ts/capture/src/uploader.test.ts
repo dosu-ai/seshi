@@ -4056,13 +4056,27 @@ describe("a worktree removed before its session is uploaded", () => {
     expect(server.uploads).toHaveLength(1);
   });
 
-  it("holds a session whose worktree went before its first upload", async () => {
+  it("holds a session whose worktree went before its first upload, and says so once a run", async () => {
     const { wt } = worktree();
     writeFileSync(transcript(), at(wt, "one"));
     hook(wt);
     rmSync(wt, { recursive: true, force: true });
-    await uploader().pass();
+    const logged: string[] = [];
+    const run = uploader({ log: (l) => logged.push(l) });
+    await run.pass();
+    await run.pass();
     expect(server.uploads).toEqual([]);
+    expect(logged).toEqual([
+      `fake:s1: ${wt} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest, judged by the rules where it is now`,
+    ]);
+    // For capture status, until it is no longer held.
+    expect(readState(paths).uploader?.held).toEqual(["fake:s1"]);
+    await updateState(paths, (s) => {
+      delete (s.sessions["fake:s1"] as SessionState).places;
+    });
+    await run.pass();
+    expect(server.uploads).toHaveLength(1);
+    expect(readState(paths).uploader).not.toHaveProperty("held");
   });
 
   it("holds it when a repo around the gone worktree is found instead, a later hook's too", async () => {
