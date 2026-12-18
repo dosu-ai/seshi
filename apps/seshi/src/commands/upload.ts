@@ -44,7 +44,7 @@ import { sendInBatches } from "./passes";
 
 const USAGE = [
   "usage: seshi upload <path>… [--agent <agent>] [--in <folder>] [--private] [--json]",
-  "       seshi upload (--since <duration|time> | --all) [--agent <agent>] [--in <folder>] [--limit <n>] [--private] [--dry-run] [--json]",
+  "       seshi upload (--since <age|time> | --all) [--agent <agent>] [--in <folder>] [--limit <n>] [--private] [--dry-run] [--json]",
   "",
   "  --all       every past session of the installed agents, however old (no date range)",
   "  --dry-run   count what would be sent (sessions, repos, dates); reads transcripts here, sends nothing",
@@ -219,7 +219,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     return helpOrUsageError(
       ctx,
       json,
-      "name a transcript or a folder, or --since <duration>, or --all",
+      "name a transcript or a folder, or --since <age|time>, or --all",
       USAGE,
     );
   }
