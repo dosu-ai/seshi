@@ -73,7 +73,7 @@ import {
   waitsForParent,
 } from "./state";
 import { type FoundTranscript, identifySafely, readHead, sweepAgent } from "./sweep";
-import { admitsHistory, isIn } from "./upload-scope";
+import { admitsHistory, isIn, recordedOutside } from "./upload-scope";
 import type { HeldUploaderLock } from "./uploader-lock";
 
 export interface PreRedactInput {
@@ -836,6 +836,12 @@ export class Uploader {
         const size = this.sizeOf(composed ?? path);
         if (size === undefined || !this.pending(session, size, composed ?? path)) continue;
       }
+      // Held by a folder already recorded: no log needs reading to tell.
+      const recorded = session.upload_folders;
+      if (recorded && recordedOutside(state, session, recorded, this.host.platform)) {
+        await this.holdScoped(key, session, recorded, true);
+        continue;
+      }
       // The server's capture rules, fetched (when due) before the first upload of the pass: a
       // server that serves a list gets nothing this machine holds no copy of it for.
       if (!orgChecked) {
@@ -883,23 +889,8 @@ export class Uploader {
         const blocked = !admitsHistory(history.state, history.session, (s) =>
           isIn(s, scope, this.host.platform),
         );
-        if (blocked !== !!session.upload_blocked) {
-          await this.save(key, (s) => {
-            if (
-              s.upload_scoped_at !== session.upload_scoped_at ||
-              JSON.stringify(s.upload_folders) !== JSON.stringify(scope)
-            )
-              return;
-            if (blocked) s.upload_blocked = true;
-            else delete s.upload_blocked;
-          });
-        }
-        if (blocked) {
-          this.logOnce(
-            `${key}: held by upload --in, check the session and its parents before uploading again`,
-          );
-          continue;
-        }
+        await this.holdScoped(key, session, scope, blocked);
+        if (blocked) continue;
       }
       if (admits && !admitsHistory(history.state, history.session, admits)) continue;
       // Its parent is the root standing in for one not known yet, and another session under
@@ -1284,6 +1275,32 @@ export class Uploader {
       },
       this.host.platform,
     );
+  }
+
+  /** Marks `session` held by its `upload --in` folders, or no longer held, unless they changed
+   * meanwhile. */
+  private async holdScoped(
+    key: string,
+    session: SessionState,
+    scope: readonly string[],
+    blocked: boolean,
+  ): Promise<void> {
+    if (blocked !== !!session.upload_blocked) {
+      await this.save(key, (s) => {
+        if (
+          s.upload_scoped_at !== session.upload_scoped_at ||
+          JSON.stringify(s.upload_folders) !== JSON.stringify(scope)
+        )
+          return;
+        if (blocked) s.upload_blocked = true;
+        else delete s.upload_blocked;
+      });
+    }
+    if (blocked) {
+      this.logOnce(
+        `${key}: held by upload --in, check the session and its parents before uploading again`,
+      );
+    }
   }
 
   /** Save what `history` found: the session's folders and parent, and its parents'. Nothing is

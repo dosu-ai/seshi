@@ -32,6 +32,20 @@ export function historyGap(
   }
 }
 
+/** Whether a folder the state records for `session`, or for a parent it records, is outside
+ * `folders`. Reading their logs only adds folders and parents, so this settles that
+ * `admitsHistory` leaves it out without reading them. */
+export function recordedOutside(
+  state: CaptureState,
+  session: SessionState,
+  folders: readonly string[],
+  platform: NodeJS.Platform,
+): boolean {
+  const named = (s: SessionState) => !!s.cwd || !!s.folders?.some(Boolean);
+  const gap = historyGap(state, session, (s) => !named(s) || isIn(s, folders, platform));
+  return gap?.refused === true;
+}
+
 /** Bun may trim a trailing literal backslash even in realpath on POSIX. */
 export function ambiguousRoot(folder: string): boolean {
   return (

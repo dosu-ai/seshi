@@ -1923,6 +1923,56 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       expect(session("kid").parent_stand_in).toBeUndefined();
     });
 
+    it("holds a scoped session by its recorded folders and its parent's, reading no log", async () => {
+      const app = join(dir, "app");
+      const other = join(dir, "other");
+      for (const id of ["moved", "kid"]) {
+        write(transcript(id), [
+          { id, cwd: app },
+          { id, text: "one" },
+        ]);
+      }
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+        const at = clock.toISOString();
+        const scoped = { upload_folders: [app], first_seen: at };
+        st.sessions["fake:moved"] = {
+          agent: "fake",
+          session_id: "moved",
+          path: transcript("moved"),
+          cwd: app,
+          folders: [app, other],
+          ...scoped,
+        };
+        // Its parent has no log here: only the state says where it was.
+        st.sessions["fake:root"] = {
+          agent: "fake",
+          session_id: "root",
+          cwd: other,
+          first_seen: at,
+        };
+        st.sessions["fake:kid"] = {
+          agent: "fake",
+          session_id: "kid",
+          path: transcript("kid"),
+          cwd: app,
+          parent_session_id: "root",
+          ...scoped,
+        };
+      });
+      let reads = 0;
+      onRead = () => {
+        reads++;
+      };
+      const up = listed({ agents: [moving] });
+      await up.pass();
+      await up.pass();
+      expect(reads).toBe(0);
+      expect(server.uploads).toEqual([]);
+      expect(session("moved").upload_blocked).toBe(true);
+      expect(session("kid").upload_blocked).toBe(true);
+    });
+
     it("releases the folder limit after a successful backfill, before later live turns", async () => {
       const path = transcript("active");
       const cwd = join(dir, "app");
