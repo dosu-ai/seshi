@@ -209,6 +209,35 @@ describe("grok's log", () => {
     expect(all.filter((r) => r.role === "tool").map(text)).toEqual(["app\nlogin.ts"]);
   });
 
+  it("tells apart events two grok processes numbered alike", () => {
+    // `grok -c` resumes a session in a new process, which counts its events from 1 again.
+    const update = (sessionUpdate: string, text: string, at: number) =>
+      JSON.stringify({
+        timestamp: 1797294500 + at,
+        timestamp_us: (1797294500 + at) * 1_000_000,
+        method: "session/update",
+        params: {
+          sessionId: SESSION,
+          update: { sessionUpdate, content: { type: "text", text } },
+          _meta: { eventId: `${SESSION}-${at < 2 ? 4 : 5}` },
+        },
+      });
+    const note = "<system-reminder>\nA background task finished.\n</system-reminder>";
+    for (const texts of [
+      [note, "Fix the build."],
+      ["Fix the build.", note],
+    ]) {
+      const log = [
+        ...texts.map((t, at) => update("user_message_chunk", t, at)),
+        update("agent_message_chunk", "Fixed.", 2),
+      ].join("\n");
+      const users = records(`${log}\n`).filter((r) => r.role === "user");
+      expect(users.map((r) => [text(r), "synthetic" in r])).toEqual(
+        texts.map((t) => [t, t === note]),
+      );
+    }
+  });
+
   it("is detected by its lines", () => {
     const row = JSON.parse(LINES[0] ?? "{}");
     expect(GROK_FORMAT.detect?.record?.(row)).toBe(true);

@@ -91,6 +91,15 @@ function timeOf(row: Json): string | undefined {
   return ms === undefined ? undefined : new Date(ms).toISOString();
 }
 
+/** The line's id, which its record is stored and labelled by: grok's event id with the line's
+ * time, since each grok process (`grok -c` resuming a session) counts its events from 1 again. */
+function lineId(row: Json): string | undefined {
+  const meta = isObject(row.params) && isObject(row.params._meta) ? row.params._meta : {};
+  if (typeof meta.eventId !== "string") return undefined;
+  const at = row.timestamp_us ?? row.timestamp;
+  return typeof at === "number" ? `${meta.eventId}@${at}` : meta.eventId;
+}
+
 export function grokAsClaude(transcript: string): Injected {
   const labels = new Map<string, RecordLabels>();
   const lines = transcript.split("\n").map((line) => claudeLine(line, labels));
@@ -116,8 +125,7 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
     const used = Buffer.byteLength(text, "utf8");
     return used <= size ? text + " ".repeat(size - used) : text;
   };
-  const meta = isObject(params._meta) ? params._meta : {};
-  const uuid = typeof meta.eventId === "string" ? meta.eventId : undefined;
+  const uuid = lineId(row);
   const timestamp = timeOf(row);
   const message = (role: "user" | "assistant", content: unknown) => ({
     type: role,
