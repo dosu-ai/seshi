@@ -182,6 +182,9 @@ export interface PassOptions {
   sweepSince?: Date;
   /** Look only at these sessions (keys). */
   only?: ReadonlySet<string>;
+  /** Send only sessions whose history, as this pass reads it, this takes (`seshi upload --in`):
+   * one that moved out since it was picked sends no more. */
+  admits?: (session: SessionState) => boolean;
 }
 
 export interface PassSummary {
@@ -747,7 +750,7 @@ export class Uploader {
           (a < b ? -1 : a > b ? 1 : 0),
       );
     const retracted = await this.retractPending(keys, state, summary);
-    const uploaded = await this.uploadPending(keys, state, snapshot, summary);
+    const uploaded = await this.uploadPending(keys, state, snapshot, summary, options.admits);
     snapshot = uploaded.snapshot;
     const succeeded = retracted.succeeded || uploaded.succeeded;
     const transientFailure = uploaded.transientFailure ?? retracted.transientFailure;
@@ -796,6 +799,7 @@ export class Uploader {
     state: CaptureState,
     initial: RulesSnapshot,
     summary: PassSummary,
+    admits?: PassOptions["admits"],
   ): Promise<UploadProgress> {
     let transientFailure: string | undefined;
     let succeeded = false;
@@ -861,6 +865,7 @@ export class Uploader {
         this.log(`${key}: stopped by a pause at ${offset} bytes`);
       }
       if (!decision.capture && decision.frozen === undefined) continue;
+      if (admits && !admits(history.session)) continue;
       // Its parent is the root standing in for one not known yet, and another session under
       // that root has capture off: its own parent may be that one. Held until it is known.
       if (waitsForParent(state, agent.name, session)) continue;

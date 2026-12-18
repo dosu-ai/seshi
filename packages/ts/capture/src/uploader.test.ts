@@ -1880,6 +1880,28 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       expect(sent()).not.toContain("clients");
     });
 
+    it("sends no more of a session once it moved out of what the pass admits", async () => {
+      const path = transcript("scoped");
+      write(path, [
+        { id: "scoped", cwd: join(dir, "app") },
+        { id: "scoped", text: "one" },
+      ]);
+      const app = join(dir, "app");
+      const inApp = (s: SessionState) =>
+        [s.cwd, ...(s.folders ?? [])].every((f) => f === undefined || f.startsWith(app));
+      const up = listed({ agents: [moving] });
+      await up.pass({ sweep: true, admits: inApp });
+      expect(sent()).toContain('"one"');
+      // Still running, it moves out.
+      append(path, { id: "scoped", moved: join(dir, "other") });
+      append(path, { id: "scoped", text: "two" });
+      await up.pass({ admits: inApp });
+      expect(sent()).not.toContain('"two"');
+      // A pass that admits everything sends it.
+      await up.pass();
+      expect(sent()).toContain('"two"');
+    });
+
     it("keeps a subagent out when its parent moved into an excluded folder in the same pass", async () => {
       write(transcript("parent"), [
         { id: "parent", cwd: join(dir, "app") },

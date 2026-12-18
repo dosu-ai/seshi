@@ -772,6 +772,8 @@ async function upload(
         const sent = await sendInBatches(runtime.uploader, lock, all, {
           batch: BATCH,
           ...(signal ? { signal } : {}),
+          // Again as it sends: an agent still running may have moved out since.
+          ...(inFolders ? { admits: (s) => isIn(s, inFolders, host.platform) } : {}),
           onPass: (pass, sentSoFar) => {
             if (!progress || pass.busyMs === undefined || Date.now() - lastLine < 10_000) return;
             lastLine = Date.now();
