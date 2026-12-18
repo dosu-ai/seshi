@@ -151,8 +151,8 @@ it.runIf(ci)(
 const HERE = import.meta.dirname;
 const enc = (s: string) => new TextEncoder().encode(s);
 
-/** Records each call's arguments, a login's stdin, and the SESHI_, INPUT_ and config folder
- * variables it saw. */
+/** Records each call's arguments, a login's stdin, the SESHI_, INPUT_ and config folder
+ * variables it saw, and the CLI config and git link an upload saw. */
 const STAND_IN = `#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 env | grep -E '^(SESHI_|INPUT_|XDG_CONFIG_HOME=|XDG_STATE_HOME=)' | sort >> "$FAKE_LOG.env"
@@ -160,7 +160,10 @@ case "$1" in
   --version) echo "seshi 1.2.3" ;;
   login) cat > "$FAKE_LOG.stdin"; [ -z "$FAKE_LOGIN_EXIT" ] || { echo saved > "$XDG_CONFIG_HOME/token"; exit "$FAKE_LOGIN_EXIT"; } ;;
   logout) exit "\${FAKE_LOGOUT_EXIT:-0}" ;;
-  upload) exit "\${FAKE_UPLOAD_EXIT:-0}" ;;
+  upload)
+    { cat "$XDG_CONFIG_HOME/seshi/config.toml" 2>/dev/null || echo "no config"; } >> "$FAKE_LOG.config"
+    [ ! -L "$XDG_CONFIG_HOME/git" ] || echo "git linked" >> "$FAKE_LOG.config"
+    exit "\${FAKE_UPLOAD_EXIT:-0}" ;;
 esac
 `;
 
@@ -341,6 +344,40 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       const copy = join(stateEnv().STATE_config as string, "seshi");
       expect(read(join(copy, "config.toml"))).toBe('[labels]\nteam = "platform"\n');
       expect(existsSync(join(copy, "credentials.json"))).toBe(false);
+    });
+
+    it("uploads by the runner's seshi config as it is when the job ends", () => {
+      const own = join(dir, "home/.config/seshi");
+      mkdirSync(own, { recursive: true });
+      mkdirSync(join(dir, "home/.config/git"));
+      writeFileSync(join(own, "config.toml"), '[labels]\nteam = "platform"\n');
+      const one = { ...base, INPUT_AGENTS: "" };
+      expect(step("main", one).status).toBe(0);
+      const state = stateEnv();
+      // A later step's `seshi capture off --path` writes the runner's own config.
+      const off = '[[capture.paths]]\npath = "/w/app/secrets"\ncapture = false\n';
+      writeFileSync(join(own, "config.toml"), off);
+      expect(step("post", { ...one, ...state }).status).toBe(0);
+      expect(read(`${log}.config`)).toBe(`${off}git linked\n`);
+      // A config the runner no longer has isn't carried over either.
+      writeFileSync(base.GITHUB_STATE as string, "");
+      writeFileSync(`${log}.config`, "");
+      expect(step("main", one).status).toBe(0);
+      rmSync(join(own, "config.toml"));
+      const post = step("post", { ...one, ...stateEnv() });
+      expect(post.out).not.toContain("::warning");
+      expect(read(`${log}.config`)).toBe("no config\ngit linked\n");
+    });
+
+    it("uploads nothing, and still signs out, when it can't copy the runner's config again", () => {
+      expect(step("main", base).status).toBe(0);
+      // Not a file it can copy.
+      mkdirSync(join(dir, "home/.config/seshi/config.toml"), { recursive: true });
+      writeFileSync(log, "");
+      const post = step("post", { ...base, ...stateEnv() });
+      expect(post.status).toBe(0);
+      expect(post.out).toContain("could not copy the runner's seshi config again");
+      expect(read(log)).toBe("logout --server https://seshi.acme.com\n");
     });
 
     it("signs in, uploads and signs out with its own server and sign-in, whatever SESHI_SERVER and SESHI_TOKEN the job set", () => {

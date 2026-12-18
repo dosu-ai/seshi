@@ -151,16 +151,28 @@ function ownFolder(env: Env, name: string): string {
   return mkdtempSync(join(base, `${name}-`));
 }
 
+/** The runner's own CLI config folder. */
+function runnerConfig(env: Env): string {
+  return env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config");
+}
+
+/** Copies the runner's CLI config into this use's config folder (its capture rules and labels
+ * still apply), or removes the copy when the runner has none. */
+function copyConfig(env: Env, dir: string): void {
+  const from = join(runnerConfig(env), "seshi", "config.toml");
+  const to = join(dir, "seshi", "config.toml");
+  if (existsSync(from)) copyFileSync(from, to);
+  else rmSync(to, { force: true });
+}
+
 /** A CLI config folder of this use's own, so its sign-in neither replaces nor is signed out by
- * another seshi on the runner. It holds a copy of the runner's CLI config (its capture rules and
- * labels still apply) and a link to git's config, which seshi reads from here too. */
+ * another seshi on the runner. It holds a copy of the runner's CLI config and a link to git's
+ * config, which seshi reads from here too. */
 function jobConfig(env: Env): string {
   const dir = ownFolder(env, "seshi-config");
-  const own = env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config");
+  const own = runnerConfig(env);
   mkdirSync(join(dir, "seshi"));
-  if (existsSync(join(own, "seshi", "config.toml"))) {
-    copyFileSync(join(own, "seshi", "config.toml"), join(dir, "seshi", "config.toml"));
-  }
+  copyConfig(env, dir);
   if (existsSync(join(own, "git"))) {
     try {
       symlinkSync(join(own, "git"), join(dir, "git"));
@@ -324,9 +336,18 @@ export function post(env: Env = process.env, clock: () => number = Date.now): vo
     const since = sinceFor(Number(env.STATE_started) || clock());
     const agents = agentNames(env.STATE_agents ?? "");
     const folder = env.STATE_folder;
-    if (!folder) {
-      // Without its folder, an upload would take every session since the action started.
-      warn("seshi's action lost the folder to upload from, so it uploads nothing");
+    // Without its folder, an upload would take every session since the action started.
+    let skip = folder ? undefined : "lost the folder to upload from";
+    if (folder) {
+      // Again: a step may have changed it since (`seshi capture off --path` writes the runner's).
+      try {
+        copyConfig(env, config);
+      } catch (error) {
+        skip = `could not copy the runner's seshi config again: ${(error as Error).message}`;
+      }
+    }
+    if (!folder || skip) {
+      warn(`seshi's action ${skip}, so it uploads nothing`);
     } else {
       for (const agent of agents.length ? agents : [undefined]) {
         const args = uploadArgs(since, folder, agent);
