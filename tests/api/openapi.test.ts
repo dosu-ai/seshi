@@ -1417,6 +1417,12 @@ type = "otlp"
     expect((await call("POST", "/v1/tokens", { ...admin, body: { kind: "device" } })).status).toBe(
       400,
     );
+    // expires_at takes a date as well as a time with its offset.
+    const dated = await call("POST", "/v1/tokens", {
+      ...admin,
+      body: { kind: "admin", owner: "x", expires_at: "2099-01-01" },
+    });
+    expect(dated.body).toMatchObject({ record: { expires_at: "2099-01-01T00:00:00.000Z" } });
     expect(
       (await call("POST", "/v1/tokens", { app: x5, token: null, body: { kind: "org" } })).status,
     ).toBe(401);
