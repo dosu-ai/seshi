@@ -236,6 +236,9 @@ describe("every owner's change feed", () => {
     const s = service();
     await s.catchUp();
     expect((await drain(s, { since: at(2) })).keys).toEqual([two, three]);
+    // A date, or a time in another offset, as the route reads them.
+    expect((await drain(s, { since: "2026-11-14" })).keys).toHaveLength(3);
+    expect((await drain(s, { since: "2026-11-14T10:00:02+01:00" })).keys).toEqual([two, three]);
   });
 
   it("keeps a cursor working across a restart, a rebuild and another instance's file", async () => {
@@ -323,7 +326,13 @@ describe("every owner's change feed", () => {
     ]) {
       await expect(s.changes({ after: bad }), bad).rejects.toThrow(SearchQueryError);
     }
-    for (const since of ["yesterday", "2026", "Nov 1 2026", "2026-11-01"]) {
+    for (const since of [
+      "yesterday",
+      "2026",
+      "Nov 1 2026",
+      "2026-11-01T00:00:00",
+      "9999-12-31T23:59:59-23:59",
+    ]) {
       await expect(s.changes({ since }), since).rejects.toThrow(SearchQueryError);
     }
     expect((await s.changes({ since: "2026-11-01T00:00:00+01:00" })).entries).toEqual([]);
