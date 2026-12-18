@@ -50,8 +50,10 @@ import {
   type DecideInput,
   type Decision,
   decide,
+  onForUser,
   type Place,
   type RepoConfig,
+  toolCallsRedactedBy,
   turnedOff,
   turnedOnSince,
 } from "./rules";
@@ -1116,8 +1118,18 @@ export class Uploader {
           continue;
         }
         if (!decision.capture && decision.frozen === undefined) {
-          // Kept out while in a repo: recorded, to stay held once the repo is gone.
-          if (places) {
+          // Kept out while in a repo: recorded, to stay held once the repo is gone. Not while
+          // capture is off for this user there, as a hook does, unless an org or repo rule
+          // decided, or the org redacts tool calls there: turned on once the repo is gone, they
+          // would go unredacted.
+          const recorded =
+            onForUser(snapshot.rules, facts.place, this.host.platform) ||
+            decision.level === "org" ||
+            decision.level === "repo" ||
+            [facts.place, ...(facts.seen ?? [])].some(
+              (p) => toolCallsRedactedBy(snapshot.rules, p, this.host.platform) !== undefined,
+            );
+          if (places && recorded) {
             leftOut.push(
               keep({
                 agent: agent.name,

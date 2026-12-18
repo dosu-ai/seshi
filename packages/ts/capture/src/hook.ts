@@ -15,7 +15,7 @@ import { writePrivateFile } from "./files";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
 import { headCommitAt, placeKeys, placesFor } from "./place";
-import { type Decision, decide, folderRule, type Place, turnedOff } from "./rules";
+import { type Decision, decide, onForUser, type Place, turnedOff } from "./rules";
 import { captureRules } from "./rules-cache";
 import { appendSpool } from "./spool";
 import {
@@ -152,10 +152,8 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       outcome.skipped.push({ session_id: capture.session_id, decision });
       if (respoolPausedSession(run, capture, known, decision, now, places)) continue;
       // Recorded while in a repo, so it's held once the repo goes, unless capture is off for this
-      // user here, whatever rule decided: nothing drains those until it's back on. And wherever
-      // an org or repo rule kept it out.
-      const on = rules.enabled || folderRule(rules, place, run.host.platform)?.capture === true;
-      const inRepo = places !== undefined && on;
+      // user here, whatever rule decided. And wherever an org or repo rule kept it out.
+      const inRepo = places !== undefined && onForUser(rules, place, run.host.platform);
       if (inRepo || (capture.cwd && (decision.level === "org" || decision.level === "repo"))) {
         appendSpool(
           run.paths,

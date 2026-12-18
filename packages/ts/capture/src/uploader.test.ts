@@ -3431,6 +3431,26 @@ describe("the spool and the sweep", () => {
     expect(server.sessions.has("repo-off")).toBe(false);
   });
 
+  it("records no session it leaves out while capture is off for this user, as a hook doesn't", async () => {
+    await updateState(paths, (s) => {
+      s.agents.fake = { installed_at: "2026-10-15T00:00:00Z" };
+    });
+    const write = (id: string, cwd: string) =>
+      writeFileSync(transcript(id), `${JSON.stringify({ id, cwd, at: "2026-10-20T00:00:00Z" })}\n`);
+    mkdirSync(join(dir, "app", ".git"), { recursive: true });
+    mkdirSync(join(dir, "excluded", ".git"), { recursive: true });
+    mkdirSync(join(dir, "excluded", ".seshi"));
+    writeFileSync(join(dir, "excluded", ".seshi", "config.toml"), "capture = false\n");
+    write("in-repo", join(dir, "app"));
+    write("repo-off", join(dir, "excluded"));
+    const rules = { ...DEFAULT_RULES, enabled: false };
+    const pass = await uploader({ rules: async () => ({ rules }) }).pass({ sweep: true });
+    expect(pass.found).toBe(0);
+    // Nothing would drain the first until capture is back on. The repo's own rule is recorded.
+    expect(Object.keys(readState(paths).sessions)).toEqual(["fake:repo-off"]);
+    expect(session("repo-off")).toMatchObject({ left_out: clock.toISOString() });
+  });
+
   it("forgets a session whose transcript is gone, unless a retraction waits", async () => {
     writeFileSync(transcript(), line("one") + line("two"));
     writeFileSync(transcript("s2"), line("one", "s2") + line("two", "s2"));

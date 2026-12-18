@@ -297,6 +297,12 @@ export function folderRule(
   return own;
 }
 
+/** Whether capture is on for this user in `place`: everywhere, or by a folder rule there. A skip
+ * where it is not goes unrecorded unless an org or repo rule covers it: nothing would drain it. */
+export function onForUser(rules: CaptureRules, place: Place, platform: NodeJS.Platform): boolean {
+  return rules.enabled || folderRule(rules, place, platform)?.capture === true;
+}
+
 /** How many folders below `root` `rule`'s folder (its path or real path) is, 0 at `root`; -1
  * when it is not in `root`. */
 export function ruleDepth(
