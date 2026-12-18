@@ -125,6 +125,68 @@ describe("grok's redact_tool_calls pass", () => {
     }
   });
 
+  it("blanks a note in a prompt that is a string or a wrapped block too", () => {
+    const text = "Look.\n<system-reminder>\nSECRET=hunter2\n</system-reminder>";
+    const kept = "Look.\n<system-reminder>[redacted:tool-call]</system-reminder>";
+    expect(said(redactGrokToolCalls(prompt(text)))).toBe(kept);
+    expect(
+      said(redactGrokToolCalls(prompt({ type: "content", content: { type: "text", text } }))),
+    ).toEqual({ type: "content", content: { type: "text", text: kept } });
+  });
+
+  it("keeps a prompt's text, images and links to files, and blanks any other block", () => {
+    const image = { type: "image", mimeType: "image/png", data: "iVBORw0K" };
+    const link = { type: "resource_link", uri: "file:///app/login.ts", name: "login.ts" };
+    const out = redactGrokToolCalls(
+      prompt([
+        { type: "text", text: "See these.", annotations: { note: "hunter2" } },
+        image,
+        link,
+        { type: "audio", mimeType: "audio/wav", data: "aHVudGVyMg==" },
+        { kind: "text", text: "hunter2" },
+      ]),
+    );
+    expect(out).not.toContain("hunter2");
+    expect(out).not.toContain("aHVudGVyMg==");
+    expect(said(out)).toEqual([
+      { type: "text", text: "See these.", annotations: "[redacted:tool-call]" },
+      image,
+      link,
+      { type: "audio", mimeType: "[redacted:tool-call]", data: "[redacted:tool-call]" },
+      { kind: "[redacted:tool-call]", text: "[redacted:tool-call]" },
+    ]);
+  });
+
+  it("keeps only what a message chunk's _meta says of the chunk itself", () => {
+    const meta = { modelId: "m", promptIndex: 0, attachments: [{ text: "hunter2" }] };
+    const reply = JSON.stringify({
+      method: "session/update",
+      params: {
+        sessionId: "s1",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Done." },
+          _meta: { modelId: "m", toolOutput: "hunter2" },
+        },
+      },
+    });
+    const out = redactGrokToolCalls(`${prompt({ type: "text", text: "hi" }, meta)}${reply}\n`);
+    expect(out).not.toContain("hunter2");
+    const [asked, answered] = out
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(asked.params.update._meta).toEqual({
+      modelId: "m",
+      promptIndex: 0,
+      attachments: "[redacted:tool-call]",
+    });
+    expect(answered.params.update._meta).toEqual({
+      modelId: "m",
+      toolOutput: "[redacted:tool-call]",
+    });
+  });
+
   it("blanks an attached file's contents, keeping which file it was", () => {
     const uri = "file:///app/.env";
     const out = redactGrokToolCalls(

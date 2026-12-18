@@ -38,33 +38,54 @@ function withoutNotes(text: string): string {
   return `${text.slice(0, start)}${NOTE_OPEN}${TOOL_CALL_MARKER}${end < 0 ? "" : text.slice(end)}`;
 }
 
-/** The text of a prompt grok wrote itself, blanked whole; a note keeps its opening tag. */
-const grokText = (text: string) =>
-  isNote(text) ? `${NOTE_OPEN}\n${TOOL_CALL_MARKER}` : blankUnknown(text);
+/** A prompt's text: a person's without grok's notes, all of one grok wrote itself (a note keeps
+ * its opening tag, which marks it grok's). */
+const spoken = (own: boolean) => (text: unknown) => {
+  if (typeof text !== "string") return blankUnknown(text);
+  if (!own) return withoutNotes(text);
+  return isNote(text) ? `${NOTE_OPEN}\n${TOOL_CALL_MARKER}` : blankUnknown(text);
+};
 
 /** A prompt's content less what was read for it: grok's notes to the model (all of a prompt grok
- * wrote itself), and the contents of a file attached to it, which keeps only which file it was. */
+ * wrote itself), the contents of a file attached to it, which keeps only which file it was, and
+ * any block but the person's text, images and links to files. */
 const said = (content: unknown, own: boolean): unknown => {
   if (Array.isArray(content)) return content.map((block) => said(block, own));
-  if (!isJsonObject(content)) return content;
-  if (content.type === "resource") {
-    return reshape(content, {
-      keep: ["type"],
-      walk: { resource: (resource) => reshape(resource, { keep: ["uri", "mimeType"] }) },
-    });
+  if (typeof content === "string") return spoken(own)(content);
+  const type = isJsonObject(content) ? content.type : undefined;
+  switch (type) {
+    case "text":
+      return reshape(content, { keep: ["type"], walk: { text: spoken(own) } });
+    // A block wrapped as a tool call's content is.
+    case "content":
+      return reshape(content, { keep: ["type"], walk: { content: (block) => said(block, own) } });
+    case "resource":
+      return reshape(content, {
+        keep: ["type"],
+        walk: { resource: (resource) => reshape(resource, { keep: ["uri", "mimeType"] }) },
+      });
+    case "image":
+      if (!own) return reshape(content, { keep: ["type", "mimeType", "data", "uri"] });
+      break;
+    case "resource_link":
+      if (!own) return reshape(content, { keep: ["type", "uri", "name", "mimeType", "size"] });
+      break;
   }
-  if (typeof content.text !== "string") return content;
-  return { ...content, text: own ? grokText(content.text) : withoutNotes(content.text) };
+  return reshape(content, { keep: ["type"] });
 };
+
+/** What a message chunk says of itself: the model, which prompt, and whether grok wrote it. */
+const chunkMeta = (meta: unknown) =>
+  reshape(meta, { keep: ["modelId", "promptIndex", "syntheticPrompt", "hideFromScrollback"] });
 
 const prompt = (value: Record<string, unknown>): RecordShape => {
   const own = isSynthetic(value._meta);
-  return { keep: ["sessionUpdate", "_meta"], walk: { content: (c) => said(c, own) } };
+  return { keep: ["sessionUpdate"], walk: { content: (c) => said(c, own), _meta: chunkMeta } };
 };
 
 const UPDATES: Readonly<Record<string, RecordShape>> = {
-  agent_message_chunk: { keep: ["sessionUpdate", "content", "_meta"] },
-  agent_thought_chunk: { keep: ["sessionUpdate", "content", "_meta"] },
+  agent_message_chunk: { keep: ["sessionUpdate", "content"], walk: { _meta: chunkMeta } },
+  agent_thought_chunk: { keep: ["sessionUpdate", "content"], walk: { _meta: chunkMeta } },
   // A call's title can say what it does to what (`Execute \`ls\``); its name is in `_meta`.
   tool_call: {
     keep: ["sessionUpdate", "toolCallId", "kind", "status"],
