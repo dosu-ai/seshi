@@ -356,7 +356,7 @@ function statusLineBlock(text: string): { start: number; end: number; notes: str
     end: rest[last + 1]?.at ?? text.length,
     notes: body
       .slice(0, last + 1)
-      .map(({ line }) => line)
+      .map(({ line }) => line.replace(/\r$/, ""))
       .filter((line) => /^[ \t]*#/.test(line)),
   };
 }
@@ -397,10 +397,12 @@ export function withStatusLine(text: string, path: string, table: Table | undefi
       `${path} sets ui.status_line outside a [ui.status_line] table; edit it by hand`,
     );
   }
-  // Comments inside a table seshi rewrites stay, under its header.
+  // Comments inside a table seshi rewrites stay, under its header. A file written with CRLF
+  // (on Windows) stays so.
   const notes = block?.notes ?? [];
+  const eol = /^[^\n]*\r\n/.test(text) ? "\r\n" : "\n";
   const written = table
-    ? `${["[ui.status_line]", ...notes, ...Object.entries(table).map(([key, value]) => `${key} = ${tomlValue(value)}`)].join("\n")}\n`
+    ? `${["[ui.status_line]", ...notes, ...Object.entries(table).map(([key, value]) => `${key} = ${tomlValue(value)}`)].join(eol)}${eol}`
     : "";
   let next: string;
   if (block) {
@@ -408,14 +410,16 @@ export function withStatusLine(text: string, path: string, table: Table | undefi
     let tail = text.slice(block.end);
     // A table that goes takes one blank line beside it with it: the one install put before a
     // table it added at the end, or the one after it.
-    if (!written && (head === "" || head.endsWith("\n\n"))) {
-      if (tail === "") head = head.slice(0, -1);
+    if (!written && (head === "" || /\r?\n\r?\n$/.test(head))) {
+      if (tail === "") head = head.replace(/\r?\n$/, "");
       else tail = tail.replace(/^[ \t]*\r?\n/, "");
     }
     next = head + written + tail;
   } else if (!table) next = text;
-  else
-    next = `${text}${text === "" || text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n"}${written}`;
+  else {
+    // After one blank line, which uninstall takes away again.
+    next = `${text}${text === "" ? "" : text.endsWith("\n") ? eol : eol + eol}${written}`;
+  }
   if (JSON.stringify(parsedStatusLine(next, path)) !== JSON.stringify(table)) {
     throw new Error(`could not edit [ui.status_line] in ${path} safely; edit it by hand`);
   }

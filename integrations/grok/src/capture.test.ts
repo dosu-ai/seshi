@@ -438,6 +438,30 @@ describe("grok's installer", () => {
       expect(config()).toBe(rest.slice(1));
     });
 
+    it("keeps a config's CRLF line endings, and gives it back as it was", async () => {
+      const crlf = (text: string) => text.replaceAll("\n", "\r\n");
+      for (const before of [
+        crlf('[models]\ndefault = "grok-4.5"\n'),
+        crlf('[models]\ndefault = "grok-4.5"\n\n'),
+        crlf('[ui.status_line]\n# mine\ntype = "command"\ncommand = "x"\n\n[models]\na = 1\n'),
+      ]) {
+        write(before);
+        await grokInstaller.install(context);
+        expect(config()).not.toMatch(/[^\r]\n/);
+        await grokInstaller.uninstall(context);
+        expect(config()).toBe(before);
+      }
+      // A row that goes on uninstall takes one blank line with it.
+      write(crlf('[models]\na = 1\n\n[ui.status_line]\ntype = "disabled"\n\n[mcp.x]\nb = 2\n'));
+      await grokInstaller.install(context);
+      await grokInstaller.uninstall(context);
+      expect(config()).toBe(crlf("[models]\na = 1\n\n[mcp.x]\nb = 2\n"));
+      write(crlf('[models]\na = 1\n\n[ui.status_line]\ntype = "disabled"\n'));
+      await grokInstaller.install(context);
+      await grokInstaller.uninstall(context);
+      expect(config()).toBe(crlf("[models]\na = 1\n"));
+    });
+
     it("reads triple quotes in a comment, a one-line string or an escape as text", () => {
       const ours = { type: "command", command: OURS, padding: 0 };
       for (const before of [
