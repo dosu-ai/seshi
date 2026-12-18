@@ -3,6 +3,7 @@ import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   acquireUploaderLock,
+  admitsHistory,
   ambiguousRoot,
   appendLog,
   appendSpool,
@@ -537,7 +538,10 @@ async function upload(
       continue;
     }
     // A session that names no folder (Grok Build's, which no hook saw) is never in it.
-    if (inFolders && !isIn(history.session, inFolders, host.platform)) {
+    if (
+      inFolders &&
+      !admitsHistory(history.state, history.session, (s) => isIn(s, inFolders, host.platform))
+    ) {
       if (named) {
         const { cwd, folders } = history.session;
         const reason =
@@ -670,8 +674,14 @@ async function upload(
       // Existing live capture stays independent. A later manual upload can
       // explicitly select a new scope or lift the original restriction.
       if (!st.sessions[key] || session.upload_folders !== undefined) {
-        if (inFolders) session.upload_folders = inFolders;
-        else delete session.upload_folders;
+        delete session.upload_blocked;
+        if (inFolders) {
+          session.upload_folders = inFolders;
+          session.upload_scoped_at = now.toISOString();
+        } else {
+          delete session.upload_folders;
+          delete session.upload_scoped_at;
+        }
       }
       session.path = addition.path;
       if (session.labels === undefined && addition.labels) session.labels = addition.labels;
@@ -759,7 +769,7 @@ async function upload(
         const settled = all.every((key) => {
           const s = st.sessions[key];
           if (!s?.path) return true;
-          if (s.upload_folders && !isIn(s, s.upload_folders, host.platform)) return true;
+          if (s.upload_blocked) return true;
           if (s.error || sessionToggle(st, s.agent, s) === "off") return true;
           const size = statSync(s.path, { throwIfNoEntry: false })?.size ?? 0;
           const limit = sendLimit(s, size);
@@ -779,6 +789,15 @@ async function upload(
   let unreachable = false;
   for (const [key, path] of keys) {
     const s = after.sessions[key];
+    if (s?.upload_blocked) {
+      outcomes.push({
+        path,
+        key,
+        result: "skipped",
+        reason: "held by upload --in, check the session and its parents",
+      });
+      continue;
+    }
     const was = state.sessions[key];
     const sentNothing = was?.stored === true && s?.file_offset === was.file_offset;
     const word = !s ? "forgotten" : sessionWord(s);
@@ -816,5 +835,6 @@ function learned(session: SessionState): Partial<SessionState> {
     ...(folders ? { folders } : {}),
     ...(folders_read ? { folders_read } : {}),
     ...(parent_session_id ? { parent_session_id } : {}),
+    ...(session.parent_stand_in ? { parent_stand_in: true } : {}),
   };
 }

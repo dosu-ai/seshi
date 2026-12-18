@@ -73,7 +73,7 @@ import {
   waitsForParent,
 } from "./state";
 import { type FoundTranscript, identifySafely, readHead, sweepAgent } from "./sweep";
-import { isIn } from "./upload-scope";
+import { admitsHistory, isIn } from "./upload-scope";
 import type { HeldUploaderLock } from "./uploader-lock";
 
 export interface PreRedactInput {
@@ -324,8 +324,16 @@ export function takeHookEntries(
       else delete session.parent_stand_in;
     }
     if (entry.kind === "capture") {
-      // A live hook supplies independent capture consent.
-      delete session.upload_folders;
+      // A hook that was already waiting for the uploader when the user
+      // scoped a backfill cannot cancel that newer restriction.
+      if (
+        session.upload_folders &&
+        Date.parse(entry.at) > Date.parse(session.upload_scoped_at ?? session.first_seen)
+      ) {
+        delete session.upload_folders;
+        delete session.upload_scoped_at;
+        delete session.upload_blocked;
+      }
       if (entry.final) session.final = true;
     }
     // A hook found an entry of the exclude list deciding it: off for good.
@@ -870,12 +878,30 @@ export class Uploader {
         this.log(`${key}: stopped by a pause at ${offset} bytes`);
       }
       if (!decision.capture && decision.frozen === undefined) continue;
-      if (
-        session.upload_folders &&
-        !isIn(history.session, session.upload_folders, this.host.platform)
-      )
-        continue;
-      if (admits && !admits(history.session)) continue;
+      const scope = session.upload_folders;
+      if (scope) {
+        const blocked = !admitsHistory(history.state, history.session, (s) =>
+          isIn(s, scope, this.host.platform),
+        );
+        if (blocked !== !!session.upload_blocked) {
+          await this.save(key, (s) => {
+            if (
+              s.upload_scoped_at !== session.upload_scoped_at ||
+              JSON.stringify(s.upload_folders) !== JSON.stringify(scope)
+            )
+              return;
+            if (blocked) s.upload_blocked = true;
+            else delete s.upload_blocked;
+          });
+        }
+        if (blocked) {
+          this.logOnce(
+            `${key}: held by upload --in, check the session and its parents before uploading again`,
+          );
+          continue;
+        }
+      }
+      if (admits && !admitsHistory(history.state, history.session, admits)) continue;
       // Its parent is the root standing in for one not known yet, and another session under
       // that root has capture off: its own parent may be that one. Held until it is known.
       if (waitsForParent(state, agent.name, session)) continue;
@@ -1400,8 +1426,7 @@ export class Uploader {
         continue;
       }
       if (this.off(state, session) || !session.path) continue;
-      if (session.upload_folders && !isIn(session, session.upload_folders, this.host.platform))
-        continue;
+      if (session.upload_blocked) continue;
       const composed = this.agents.get(session.agent)?.compose?.path(session.session_id, this.host);
       const size = this.sizeOf(composed ?? session.path);
       if (size === undefined || !this.pending(session, size, composed ?? session.path)) continue;
@@ -1887,6 +1912,18 @@ export class Uploader {
           // A state written before stored_at existed keeps its last store time.
           if (!s.stored_at && s.stored && s.last_status === "stored" && s.uploaded_at) {
             s.stored_at = s.uploaded_at;
+          }
+          // A partial chunk or failure still needs the restriction on retry.
+          // Once the selected bytes are accepted, future turns use live rules.
+          if (
+            piece.end >= limit &&
+            attempt.session.upload_folders &&
+            s.upload_scoped_at === attempt.session.upload_scoped_at &&
+            JSON.stringify(s.upload_folders) === JSON.stringify(attempt.session.upload_folders)
+          ) {
+            delete s.upload_folders;
+            delete s.upload_scoped_at;
+            delete s.upload_blocked;
           }
           s.stored = stored;
           if (stored && sent.embedded) {

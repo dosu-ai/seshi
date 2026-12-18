@@ -1,6 +1,25 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { expandTilde } from "@seshi/kit";
+import { type CaptureState, type SessionState, sessionKey } from "./state";
+
+/** A subagent can contain a prompt or output from any ancestor. A missing
+ * parent or a cycle is not sufficient evidence of a scoped conversation. */
+export function admitsHistory(
+  state: CaptureState,
+  session: SessionState,
+  admits: (member: SessionState) => boolean,
+): boolean {
+  const seen = new Set<string>();
+  let member: SessionState | undefined = session;
+  while (member && !seen.has(member.session_id)) {
+    if (member.parent_stand_in || !admits(member)) return false;
+    if (!member.parent_session_id) return true;
+    seen.add(member.session_id);
+    member = state.sessions[sessionKey(session.agent, member.parent_session_id)];
+  }
+  return false;
+}
 
 /** Bun may trim a trailing literal backslash even in realpath on POSIX. */
 export function ambiguousRoot(folder: string): boolean {

@@ -32,6 +32,10 @@ export interface SessionState {
   path?: string;
   /** A session queued only by upload --in stays scoped on background retries. */
   upload_folders?: string[];
+  /** Only a capture event later than this selection can lift its scope. */
+  upload_scoped_at?: string;
+  /** A pending scoped backfill can no longer establish that it is in bounds. */
+  upload_blocked?: true;
   cwd?: string;
   folders?: string[];
   /** How far into its transcript (`path`, the file `ino`) the agent's `folders` has read, in

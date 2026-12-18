@@ -2072,7 +2072,7 @@ describe("seshi upload (F8.1)", () => {
       `claude-code:${SESSION}`,
     ]);
     expect(await stored()).toMatchObject({ status: "stored" });
-    expect(state().sessions[`claude-code:${SESSION}`]?.upload_folders).toEqual(["/repo"]);
+    expect(state().sessions[`claude-code:${SESSION}`]?.upload_folders).toBeUndefined();
     expect(await stored(elsewhere)).toBeNull();
     expect(await stored(climbed)).toBeNull();
     expect(await stored(moved)).toBeNull();
@@ -2112,11 +2112,27 @@ describe("seshi upload (F8.1)", () => {
         lock.release();
       }
       await daemon();
-      await run;
+      expect(JSON.parse((await run).out).sessions[0].reason).toContain("held by upload --in");
+      const resend = await machine.seshi(["capture", "resend", "--session", SESSION]);
+      expect(resend.code).toBe(6);
+      expect(resend.out).toContain("pending upload --in");
+      expect(state().sessions[`claude-code:${SESSION}`]?.rebuild).toBeUndefined();
       expect((await daemon()).summary).toMatchObject({ uploaded: 0, queued: 0 });
       expect(await stored()).toBeNull();
     },
   );
+
+  it("leaves an in-folder subagent out when the parent worked elsewhere", async () => {
+    const sub = join(file.replace(/\.jsonl$/, ""), "subagents", "agent-abc.jsonl");
+    mkdirSync(join(sub, ".."), { recursive: true });
+    writeFileSync(sub, HEAD);
+    writeFileSync(file, HEAD.replaceAll('"/repo/app"', '"/outside"'));
+    const run = await machine.seshi(["upload", sub, "--in", "/repo", "--json"]);
+    expect(JSON.parse(run.out).sessions).toMatchObject([
+      { result: "skipped", reason: "not only in the --in folder" },
+    ]);
+    expect(await stored("agent-abc")).toBeNull();
+  });
 
   it("says so when --in leaves out a transcript named on the command line", async () => {
     const elsewhere = "4b2e3d4c-5b6a-4789-9abc-def012345678";
