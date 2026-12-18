@@ -321,6 +321,7 @@ seshi capture install <agents…> --json
 ```
 
 - Always pass explicit agent names (omitting names installs every detected agent).
+- Omit any agent that `seshi capture status --json` lists with `hooks_elsewhere: true`. A plugin or managed settings already provides its Seshi hooks.
 - Add `--service` to keep the background uploader running between sessions (launchd, systemd user unit, or Windows Task Scheduler).
 - **Claude Code plugin:** If you are running inside Claude Code with the Seshi plugin installed, the plugin already provides hooks and `/session-capture`. Omit `claude-code` from `capture install` (skip `install` if no other agents are selected) and offer to add `"statusLine": {"type": "command", "command": "seshi statusline"}` to `~/.claude/settings.json`.
 - Remind the developer to restart pi and OpenCode after installation; note the optional Grok Build status bar extension.
