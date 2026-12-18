@@ -120,7 +120,7 @@ If a Claude Code session still has no content when its `quiet_period` expires (f
 
 ## Set up Devin CLI
 
-Devin CLI exports its events as OTLP logs: prompts, replies with the model's reasoning, model requests, and tool calls with their output. Seshi stores one session per Devin session, including its subagents. Only local sessions are exported: a `devin --cloud` session sends nothing this way, and whether a team's `otel_export_configs` reaches Devin's cloud machines is untested.
+Devin CLI exports its events as OTLP logs: prompts, replies with the model's reasoning, model requests, and tool calls with their output. Seshi stores one session per Devin session, including its subagents. Devin names a session uniquely on one install only, and the export does not say which install sent it, so one member's sessions of the same name on two machines are stored as one. Only local sessions are exported: a `devin --cloud` session sends nothing this way, and whether a team's `otel_export_configs` reaches Devin's cloud machines is untested.
 
 1. **Create a source and mint a service token.** Follow steps 1 and 2 of [Set up a Claude Console destination](#set-up-a-claude-console-destination), using an ID such as `id = "devin"`.
 

@@ -100,6 +100,8 @@ function hasContent(view: SpanView, kind: string): boolean {
 export const devinAttributes: SpanAttributeMapper = {
   name: "devin",
 
+  // `<user id>:<session name>`. The name is unique on one install only, and nothing in the
+  // export names the install.
   sessionKey(view) {
     if (devinKind(view) === undefined) return undefined;
     return attr(view, "session.id");
