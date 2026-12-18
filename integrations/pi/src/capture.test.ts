@@ -581,7 +581,7 @@ let input = "";
 process.stdin.on("data", (c) => (input += c));
 process.stdin.on("end", () => {
   const args = process.argv.slice(2);
-  appendFileSync(process.env.FAKE_SESHI_LOG, JSON.stringify({ args, input, inherited: process.env.SESHI_SESSION_ID ?? null, color: process.env.NO_COLOR ?? null, agentDir: process.env.PI_CODING_AGENT_DIR ?? null, pid: process.pid }) + "\\n");
+  appendFileSync(process.env.FAKE_SESHI_LOG, JSON.stringify({ args, input, inherited: process.env.SESHI_SESSION_ID ?? null, color: process.env.NO_COLOR ?? null, agentDir: process.env.PI_CODING_AGENT_DIR ?? null, profiles: [process.env.OMP_PROFILE ?? null, process.env.PI_PROFILE ?? null], pid: process.pid }) + "\\n");
   if (args[0] === "statusline") process.stdout.write("Session Capture ◉\\n");
   if (args[0] === "hook" && args[2] === "Command") process.stdout.write(JSON.stringify({ message: "Session Capture ⏸ · turned off for this session" }) + "\\n");
 });
@@ -593,6 +593,7 @@ process.stdin.on("end", () => {
     inherited: string | null;
     color: string | null;
     agentDir: string | null;
+    profiles: (string | null)[];
   }
 
   async function load(app: ExtensionHost = PI_HOST) {
@@ -681,12 +682,29 @@ process.stdin.on("end", () => {
     expect(pi.calls().every((c) => c.agentDir === agentDir)).toBe(true);
   });
 
-  it("hands Oh My Pi's session end to seshi hook omp, without its profile's folder", async () => {
+  it("hands Oh My Pi's session end to seshi hook omp, without a named profile's folders", async () => {
     const omp = await load(OMP_HOST);
     process.env.FAKE_SESHI_LOG = omp.log;
+    // The default profile leaves the person's PI_CODING_AGENT_DIR as it is.
     await omp.handlers.get("session_shutdown")?.({}, omp.ctx(forkFile));
-    expect(omp.calls().map((c) => c.args)).toEqual([["hook", "omp", "SessionEnd"]]);
-    expect(omp.calls()[0]?.agentDir).toBeNull();
+    // A named profile sets its own, and its name, for what it runs.
+    const profiled = { OMP_PROFILE: "work", PI_PROFILE: "work", PI_CODING_AGENT_DIR: "/w/agent" };
+    Object.assign(process.env, profiled);
+    try {
+      await omp.handlers.get("session_shutdown")?.({}, omp.ctx(forkFile));
+    } finally {
+      delete process.env.OMP_PROFILE;
+      delete process.env.PI_PROFILE;
+      process.env.PI_CODING_AGENT_DIR = agentDir;
+    }
+    expect(omp.calls().map((c) => c.args)).toEqual([
+      ["hook", "omp", "SessionEnd"],
+      ["hook", "omp", "SessionEnd"],
+    ]);
+    expect(omp.calls().map((c) => [c.agentDir, ...c.profiles])).toEqual([
+      [agentDir, null, null],
+      [null, null, null],
+    ]);
   });
 
   it("does not end the session on /reload, which restarts only the extensions", async () => {
