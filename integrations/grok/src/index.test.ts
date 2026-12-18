@@ -255,7 +255,7 @@ describe("grok's log", () => {
     expect(users.map((r) => "synthetic" in r)).toEqual([true]);
   });
 
-  it("labels a prompt grok flags as its own, and not a person's it opens with a note", () => {
+  it("labels a prompt grok flags as its own, and one it opens with a note", () => {
     const chunk = (sessionUpdate: string, text: string, at: number, meta = {}) =>
       JSON.stringify({
         timestamp_us: (1797294700 + at) * 1_000_000,
@@ -276,7 +276,7 @@ describe("grok's log", () => {
       chunk("agent_message_chunk", "Ok.", 3),
     ];
     const users = records(`${log.join("\n")}\n`).filter((r) => r.role === "user");
-    expect(users.map((r) => "synthetic" in r)).toEqual([true, false, true]);
+    expect(users.map((r) => "synthetic" in r)).toEqual([true, true, true]);
   });
 
   it("is detected by its lines", () => {

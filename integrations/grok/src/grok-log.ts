@@ -3,7 +3,7 @@
  * reply as one line, so each line stands alone and a chunk normalizes as the whole log does. */
 
 import type { Injected, RecordLabels } from "@seshi/formats";
-import { isGrokPrompt } from "./notes";
+import { isNote, isSynthetic } from "./notes";
 
 type Json = Record<string, unknown>;
 
@@ -139,8 +139,10 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
     case "user_message_chunk": {
       const text = textOf(update.content) ?? attached(update.content);
       if (text === undefined) break;
-      // grok's own prompts to the model (a subagent finished, a task's output) come as the user's.
-      if (uuid && isGrokPrompt(text, update._meta)) labels.set(uuid, SYNTHETIC);
+      // grok's own prompts and notes to the model (a subagent finished, a task's output) come as
+      // the user's. A person's prompt it opens with a note is labelled too, so the server's
+      // redact_tool_calls blanks it whole, as the laptop's pass does.
+      if (uuid && (isNote(text) || isSynthetic(update._meta))) labels.set(uuid, SYNTHETIC);
       return fit(message("user", text));
     }
     case "agent_message_chunk": {

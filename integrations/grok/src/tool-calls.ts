@@ -29,21 +29,28 @@ const toolMeta = (value: unknown) => reshape(value, TOOL_META);
 const ended = (value: unknown) =>
   reshape(value, { keep: ["type", "exit_code", "timed_out", "truncated", "signal"] });
 
-/** A person's text without grok's notes to the model, which quote what tools returned: from the
- * first note's opening tag to where the last one ends (`noteEnd`), or to the end. */
+/** A person's text without grok's notes to the model, which quote what tools returned. A note can
+ * quote its own closing tag, so this fails closed: a text that opens with a note keeps only its
+ * opening tag, which marks it grok's, and a note later on is blanked to where it ends (`noteEnd`),
+ * or to the end, as is any note after that. */
 function withoutNotes(text: string): string {
+  if (isNote(text)) return `${NOTE_OPEN}\n${TOOL_CALL_MARKER}`;
   const start = text.indexOf(NOTE_OPEN);
   if (start < 0) return text;
+  const blanked = `${text.slice(0, start)}${NOTE_OPEN}${TOOL_CALL_MARKER}`;
   const end = noteEnd(text, start);
-  return `${text.slice(0, start)}${NOTE_OPEN}${TOOL_CALL_MARKER}${end < 0 ? "" : text.slice(end)}`;
+  if (end < 0) return blanked;
+  const rest = text.slice(end);
+  const next = rest.indexOf(NOTE_OPEN);
+  return next < 0
+    ? `${blanked}${rest}`
+    : `${blanked}${rest.slice(0, next)}${NOTE_OPEN}${TOOL_CALL_MARKER}`;
 }
 
-/** A prompt's text: a person's without grok's notes, all of one grok wrote itself (a note keeps
- * its opening tag, which marks it grok's). */
+/** A prompt's text: a person's without grok's notes, all of one grok wrote itself. */
 const spoken = (own: boolean) => (text: unknown) => {
   if (typeof text !== "string") return blankUnknown(text);
-  if (!own) return withoutNotes(text);
-  return isNote(text) ? `${NOTE_OPEN}\n${TOOL_CALL_MARKER}` : blankUnknown(text);
+  return own && !isNote(text) ? blankUnknown(text) : withoutNotes(text);
 };
 
 /** A prompt's content less what was read for it: grok's notes to the model (all of a prompt grok

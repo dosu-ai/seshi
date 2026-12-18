@@ -11,15 +11,15 @@ export function isNote(text: string): boolean {
   return text.trimStart().startsWith(NOTE_OPEN);
 }
 
-/** Where the last closing tag after `from` that ends its line starts, as grok ends a note; -1 when
- * there is none. A note can quote its closing tag, on a line of its own too, so it runs to the
- * last one; one with text after it on its line is quoted. */
+/** Where the note opened before `from` ends: the last closing tag after it, if that tag stands on
+ * a line of its own, as grok writes it; -1 otherwise. A note can quote its closing tag (a grep
+ * hit), so one that ends any other way is taken to run on. */
 export function noteEnd(text: string, from: number): number {
-  let end = -1;
-  for (const match of text.matchAll(/<\/system-reminder>[ \t]*\r?$/gm)) {
-    if (match.index > from) end = match.index;
-  }
-  return end;
+  const at = text.lastIndexOf(NOTE_CLOSE);
+  if (at <= from) return -1;
+  const before = text.slice(text.lastIndexOf("\n", at) + 1, at);
+  const after = text.slice(at + NOTE_CLOSE.length).split("\n", 1)[0] ?? "";
+  return /^[ \t]*$/.test(before) && /^[ \t]*\r?$/.test(after) ? at : -1;
 }
 
 /** Whether a message chunk's `_meta` flags it as a prompt grok wrote itself. */
@@ -29,13 +29,4 @@ export function isSynthetic(meta: unknown): boolean {
     meta !== null &&
     (meta as Record<string, unknown>).syntheticPrompt === true
   );
-}
-
-/** Whether a prompt is grok's own: flagged so, or a note with nothing after it. A person's prompt
- * that grok opens with a note stays the person's. */
-export function isGrokPrompt(text: string, meta: unknown): boolean {
-  if (isSynthetic(meta)) return true;
-  if (!isNote(text)) return false;
-  const end = noteEnd(text, text.indexOf(NOTE_OPEN));
-  return end < 0 || text.slice(end + NOTE_CLOSE.length).trim() === "";
 }
