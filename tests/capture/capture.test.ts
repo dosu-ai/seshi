@@ -2334,6 +2334,37 @@ describe("seshi upload (F8.1)", () => {
     expect(keys.sort()).toEqual([`omp:${omp}`, `pi:${pi}`]);
   });
 
+  it("uploads by hand a session in pi's folder as pi's, as its hooks file it, and Oh My Pi's own as omp's", async () => {
+    // Oh My Pi pointed at pi's folder writes its files there, title line and all.
+    const pis = join(machine.dir, ".pi", "agent", "sessions", "--code-app--");
+    const omps = join(machine.dir, ".omp", "agent", "sessions", "-code-app");
+    mkdirSync(pis, { recursive: true });
+    mkdirSync(omps, { recursive: true });
+    const [inPi, alsoInPi, inOmp] = ["c1", "c2", "c3"].map(
+      (n) => `01a27b72-0000-7000-8000-0000000000${n}`,
+    ) as [string, string, string];
+    const one = join(pis, `2026-12-15T20-43-50-950Z_${inPi}.jsonl`);
+    writeFileSync(one, ompLog(inPi));
+    writeFileSync(join(pis, `2026-12-15T20-44-10-000Z_${alsoInPi}.jsonl`), ompLog(alsoInPi));
+    const own = join(omps, `2026-12-15T20-45-00-000Z_${inOmp}.jsonl`);
+    writeFileSync(own, ompLog(inOmp));
+    const keys = async (...args: string[]) => {
+      const run = await machine.seshi(["upload", ...args, "--json"]);
+      expect(run.code, run.err).toBe(0);
+      return (JSON.parse(run.out).sessions as { key: string }[])
+        .map((s) => s.key)
+        .filter((key) => key.startsWith("pi:") || key.startsWith("omp:"))
+        .sort();
+    };
+    expect(await keys(one)).toEqual([`pi:${inPi}`]);
+    expect(await keys(own)).toEqual([`omp:${inOmp}`]);
+    expect(await keys(join(machine.dir, ".pi", "agent", "sessions"), "--since", "3650d")).toEqual([
+      `omp:${inOmp}`,
+      `pi:${inPi}`,
+      `pi:${alsoInPi}`,
+    ]);
+  });
+
   it("captures an older Oh My Pi session, with no title line, outside .omp", async () => {
     // Oh My Pi's folder renamed (PI_CONFIG_DIR), with files from before it wrote a title line.
     const env = { PI_CONFIG_DIR: ".work-omp" };

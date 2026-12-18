@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type CaptureAgent, handedTranscriptPath } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { FIRST_LINE_BYTES, HEAD_BYTES, readHead, sweepAgent } from "./sweep";
+import { FIRST_LINE_BYTES, HEAD_BYTES, identifyFile, readHead, sweepAgent } from "./sweep";
 
 let dir: string;
 beforeEach(() => {
@@ -59,6 +59,40 @@ describe("the sweep of a folder another agent sweeps too", () => {
     };
     const found = await sweepAgent(agent, host, 0);
     expect(found.map((f) => f.info.session_id)).toEqual(["mine"]);
+  });
+});
+
+describe("identifyFile", () => {
+  it("takes a file two agents identify as the one whose sweep folder holds it, unless it leaves it", () => {
+    const host = { env: {}, home: dir, platform: "linux" as const };
+    const agent = (
+      name: string,
+      root: string,
+      leaves?: (head: string) => boolean,
+    ): CaptureAgent => ({
+      name,
+      format: name,
+      encoding: "jsonl",
+      chunkable: true,
+      hooks: [],
+      sweep: [
+        {
+          root: join(dir, root),
+          depths: [1],
+          match: () => true,
+          ...(leaves ? { leaves: (_path: string, head: string) => leaves(head) } : {}),
+        },
+      ],
+      identify: () => ({ session_id: "s1" }),
+    });
+    const agents = [agent("first", "a"), agent("second", "b", (head) => head === "left")];
+    const name = (path: string, head = "") => identifyFile(agents, path, head, host)?.agent.name;
+    expect(name(join(dir, "b", "x", "s.jsonl"))).toBe("second");
+    expect(name(join(dir, "a", "s.jsonl"))).toBe("first");
+    // Outside every sweep folder, or left by the agent whose folder it is: the first.
+    expect(name(join(dir, "c", "s.jsonl"))).toBe("first");
+    expect(name(join(dir, "b", "s.jsonl"), "left")).toBe("first");
+    expect(identifyFile([], join(dir, "b", "s.jsonl"), "", host)).toBeUndefined();
   });
 });
 

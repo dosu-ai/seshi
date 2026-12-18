@@ -1,9 +1,10 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { identifySafely, readHead } from "@seshi/capture";
+import { identifyFile, readHead } from "@seshi/capture";
 import type { CaptureAgent } from "@seshi/kit";
 import type { Upload } from "@seshi/model";
 import { allCaptureAgents } from "../capture-agents";
+import { hostOf } from "../commands/capture-host";
 import type { CommandContext } from "../commands/index";
 import {
   acquireInstanceLock,
@@ -407,17 +408,10 @@ export async function pushFilesToSandbox(
   const prepared: IngestUploadItem[] = [];
   const outcomes: PushOutcome[] = [...skipped];
 
+  const host = hostOf(ctx);
   for (const file of files) {
-    const head = readHead(file);
-    let matched: { agent: CaptureAgent; session_id: string } | undefined;
-    for (const agent of agents) {
-      const info = identifySafely(agent, file, head);
-      if (info) {
-        matched = { agent, session_id: info.session_id };
-        break;
-      }
-    }
-    if (!matched) {
+    const found = identifyFile(agents, file, readHead(file), host);
+    if (!found) {
       outcomes.push({
         path: file,
         session_id: "",
@@ -430,13 +424,14 @@ export async function pushFilesToSandbox(
     if (options.dryRun) {
       outcomes.push({
         path: file,
-        session_id: matched.session_id,
-        format: matched.agent.format,
+        session_id: found.info.session_id,
+        format: found.agent.format,
         status: "stored",
       });
       continue;
     }
-    const { agent, session_id } = matched;
+    const { agent } = found;
+    const { session_id } = found.info;
     prepared.push({
       path: file,
       session_id,

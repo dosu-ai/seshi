@@ -10,6 +10,7 @@ import {
   type TranscriptInfo,
 } from "@seshi/kit";
 import { readText, writePrivateFile } from "./files";
+import { within } from "./rules";
 
 export const HEAD_BYTES = 64 * 1024;
 
@@ -76,6 +77,27 @@ export function identifySafely(
   } catch {
     return null;
   }
+}
+
+/** What a file is, of `agents`, as their sweeps would file it: when more than one identifies it
+ * (pi's and Oh My Pi's share a format), the one whose sweep folder holds it and does not leave it
+ * to another there; else the first. */
+export function identifyFile(
+  agents: readonly CaptureAgent[],
+  path: string,
+  head: string,
+  host: CaptureHost,
+): { agent: CaptureAgent; info: TranscriptInfo } | undefined {
+  const found = agents.flatMap((agent) => {
+    const info = identifySafely(agent, path, head, host);
+    return info ? [{ agent, info }] : [];
+  });
+  if (found.length < 2) return found[0];
+  const holds = (agent: CaptureAgent) =>
+    agent.sweep.some(
+      (at) => within(path, sweepRoot(at, host), host.platform) && !at.leaves?.(path, head, host),
+    );
+  return found.find(({ agent }) => holds(agent)) ?? found[0];
 }
 
 export function sweepRoot(path: SweepPath, host: CaptureHost): string {
