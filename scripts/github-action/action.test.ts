@@ -17,8 +17,8 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { INTEGRATIONS } from "seshi/integrations";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CAPTURE_AGENTS } from "../../apps/seshi/src/capture-agents";
 import { checksumFile, tarGz, zip } from "../release/archive";
 import { CHECKSUMS, TARGETS } from "../release/targets";
 import {
@@ -123,7 +123,8 @@ describe("the action's helpers", () => {
   it("names every agent seshi captures in the agents input", () => {
     const yml = readFileSync(resolve(import.meta.dirname, "../../action.yml"), "utf8");
     const named = /as seshi names them \(([^)]*)\)/.exec(yml)?.[1]?.split(", ");
-    expect(named).toEqual(Object.keys(CAPTURE_AGENTS).sort());
+    const captured = INTEGRATIONS.flatMap((i) => (i.capture ? [i.capture.name] : []));
+    expect(named).toEqual(captured.sort());
   });
 });
 
