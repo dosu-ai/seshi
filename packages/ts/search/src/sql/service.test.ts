@@ -90,9 +90,9 @@ describe("the window (sqlWindow)", () => {
     for (const since of ["2026-01-01T10:00:00", "2026-01-01junk", "7"]) {
       expect(() => sqlWindow({ since }, FIXTURE_NOW)).toThrow(/a time with its offset/);
     }
-    expect(sqlWindow({ since: "2026-01-01T10:00:00+01:00" }, FIXTURE_NOW).since).toBe(
-      Date.parse("2026-01-01T09:00:00Z"),
-    );
+    // A fixed until: from now, the window would pass 400 days.
+    const window = { since: "2026-01-01T10:00:00+01:00", until: "2026-01-02T00:00:00Z" };
+    expect(sqlWindow(window, FIXTURE_NOW).since).toBe(Date.parse("2026-01-01T09:00:00Z"));
   });
 
   it("is never longer than 400 days, and since comes before until", () => {
