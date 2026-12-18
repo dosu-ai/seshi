@@ -384,15 +384,6 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(read(base.GITHUB_PATH as string)).toBe(`${seshi.replace(/\/seshi$/, "")}\n`);
     });
 
-    it("skips sign-in when the installed executable changes between steps", () => {
-      expect(step("main", base).status).toBe(0);
-      const state = stateEnv();
-      writeFileSync(state.STATE_seshi as string, "#!/bin/sh\nexit 0\n");
-      const post = step("post", { ...base, ...state });
-      expect(post.out).toContain("skipping sign-in");
-      expect(read(`${log}.stdin`)).toBe("");
-    });
-
     it("installs and runs seshi with the system's own tools ahead of ones an earlier step put on the PATH", () => {
       const planted = join(dir, "planted");
       mkdirSync(planted);
@@ -647,15 +638,7 @@ describe.skipIf(node === undefined || process.platform === "win32")(
         .split("\n")
         .filter(Boolean)
         .map((line) => line.slice(0, line.indexOf("=")));
-      expect(names).toEqual([
-        "started",
-        "folder",
-        "agents",
-        "seshi",
-        "sha256",
-        "state_home",
-        "server",
-      ]);
+      expect(names).toEqual(["started", "folder", "agents", "seshi", "state_home", "server"]);
       writeFileSync(log, "");
       const { STATE_folder: _, ...state } = stateEnv();
       const post = step("post", { ...base, ...state });

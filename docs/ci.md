@@ -27,16 +27,15 @@ The job signs in with a token kept in the CI's secrets. Limit its permissions an
 - **One person's pipeline**: a device token for them, `seshi tokens create device --owner
   alice@acme.com --expires 365d`. It uploads as Alice and reads only her sessions.
 
-**Use this single-job setup only when you trust every step and the code it runs.**
-A token scoped to `sessions:write` can also list and read every session owned by
-`svc:ci`, including owner-only sessions. Other tokens for that service share the same access.
-Use separate service identities for separate trust boundaries.
+**The job's steps before the upload are trusted with the token.** They run as the same user,
+so one can replace the seshi installed for the upload, set variables or git config it reads, or
+leave a process running that copies the token while the upload is signed in. Signing in only at
+the end keeps the token off disk while they run, nothing more. Don't give the token to a job that
+runs code you don't trust, and rotate it after one that did.
 
-Signing in at the end limits how long the token stays on disk. Earlier steps can still
-change files or leave processes running as the same user. For untrusted code, run the agent
-without the secret and send only the intended transcripts to an isolated upload job on a
-fresh runner. Use trusted tools and configuration there, treat the transcripts as data,
-and never run code from the untrusted job in the upload job.
+A token scoped to `sessions:write` can also list and read every session owned by `svc:ci`,
+owner-only ones included, as can every other token for that service: give each trust boundary a
+service of its own.
 
 In serverless mode, which the action does not take, the [steps for other CI
 systems](#other-ci-systems) run `seshi init --serverless --url <bucket> --owner <name>` instead of
