@@ -35,7 +35,7 @@ const DEVIN_FORMAT_ID = "devin";
 const DEFAULT_API = "https://api.devin.ai";
 
 const DAY = 86_400_000;
-/** A session untouched this long leaves the checkpoint, unless it is excluded: that mark stays. */
+/** Prune scheduling data after this long. Exclusions and repo history must survive a replay. */
 const PRUNE_AFTER_MS = 90 * DAY;
 /** Margin behind the newest activity seen, for clocks that disagree a little. */
 const OVERLAP_MS = 5 * 60_000;
@@ -101,6 +101,9 @@ interface SessionEntry {
   excluded?: string;
   /** The repositories it names (its parent's too), which a child session it starts inherits. */
   repos?: string[];
+  /** Observations before a replay and its parents are settled. They count
+   * for policy but cannot satisfy a child’s need to read its parent. */
+  observed?: string[];
   /** Its parent, once a read names one: settled before the session is read again. */
   parent?: string;
   at: string;
@@ -135,6 +138,8 @@ export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
     if (typeof value.complete === "boolean") entry.complete = value.complete;
     if (typeof value.tries === "number") entry.tries = value.tries;
     if (typeof value.failures === "number") entry.failures = value.failures;
+    if (Array.isArray(value.observed))
+      entry.observed = value.observed.filter((r): r is string => typeof r === "string");
     if (Array.isArray(value.repos)) {
       entry.repos = value.repos.filter((r): r is string => typeof r === "string");
     }
@@ -363,6 +368,19 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             return pending.has(s.sessionId) || entry === undefined || entry.seen !== activity(s);
           })
           .sort((a, b) => Date.parse(activity(a) ?? "") - Date.parse(activity(b) ?? "") || 0);
+        // Every per-session checkpoint must keep the original lower bound until
+        // this listing is drained, even if the next poll starts much later.
+        if (candidates.length > 0) cursor.window ??= since;
+        // Even a running session or one beyond this poll's budget can lose
+        // repositories from its mutable settings before we read its history.
+        for (const s of candidates) {
+          if (!s.repos.length) continue;
+          if (!cursor.sessions[s.sessionId] && !activity(s)) pending.add(s.sessionId);
+          cursor.sessions[s.sessionId] ??= { at: ctx.now().toISOString() };
+          const entry = cursor.sessions[s.sessionId];
+          if (entry.repos) entry.repos = [...new Set([...entry.repos, ...s.repos])];
+          else entry.observed = [...new Set([...(entry.observed ?? []), ...s.repos])];
+        }
         let newest = cursor.window;
         let budget = config.max_sessions;
         let settled = true;
@@ -505,7 +523,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           if (queued.has(parent) && !handled.has(parent)) {
             return behind.has(child) ? { wait: parent } : { first: parent };
           }
-          let repos = known?.repos;
+          let repos = known?.repos && [...new Set([...known.repos, ...(known.observed ?? [])])];
           let above = known?.parent;
           let read = false;
           if (repos !== undefined) {
@@ -574,7 +592,12 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               lookedUp.set(parent, failed);
               return failed;
             }
-            repos = namedRepos(replayed.updates, replayed.session);
+            repos = [
+              ...new Set([
+                ...namedRepos(replayed.updates, replayed.session),
+                ...(known?.observed ?? []),
+              ]),
+            ];
             // Its own repositories settle it before its parent is read.
             const by = ctx.excludedBy?.(matchable(repos));
             if (by !== undefined) return leaveOut(by);
@@ -584,6 +607,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             // goes on from here next poll; it is still read in full once it has activity in
             // the listing.
             const entry: SessionEntry = { ...known, repos, at: ctx.now().toISOString() };
+            delete entry.observed;
             delete entry.failures;
             if (above !== undefined) entry.parent = above;
             else delete entry.parent;
@@ -644,7 +668,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           // Before anything of the session is read: an excluded one never enters seshi. The
           // repositories its last read named, and its parents', count too.
           const excludedBy = ctx.excludedBy?.(
-            matchable([...session.repos, ...(known?.repos ?? [])]),
+            matchable([...session.repos, ...(known?.repos ?? []), ...(known?.observed ?? [])]),
           );
           if (excludedBy !== undefined) {
             await exclude(excludedBy);
@@ -730,6 +754,16 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               tally.read++;
               replay = await (await live()).replay(key);
             }
+            // Settle the child's own exclusions before a parent read can defer it.
+            const own = [...session.repos, ...namedRepos(replay.updates, replay.session)];
+            // A parent read can end this poll. Checkpoint what we already
+            // learned from the child, even when that read has to wait.
+            entry.observed = [...new Set([...own, ...(entry.observed ?? [])])];
+            const denied = ctx.excludedBy?.(matchable(entry.observed));
+            if (denied !== undefined) {
+              await exclude(denied);
+              continue;
+            }
             let inherited: string[] = [];
             const parent = parentOf(replay.updates);
             if (parent !== undefined) {
@@ -738,14 +772,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               if (repos === undefined) continue;
               inherited = repos;
             }
-            // The replay can name repositories the listing did not.
-            const repos = [
-              ...new Set([
-                ...session.repos,
-                ...namedRepos(replay.updates, replay.session),
-                ...inherited,
-              ]),
-            ];
+            // Replacements contain old tool results even after a repo is removed
+            // from Devin's settings. Keep the history for policy, not display.
+            const current = [...own, ...inherited];
+            const repos = [...new Set([...current, ...(entry.repos ?? []), ...entry.observed])];
+            delete entry.observed;
             const excludedNow = ctx.excludedBy?.(matchable(repos));
             if (excludedNow !== undefined) {
               await exclude(excludedNow);
@@ -801,7 +832,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             if (steps.length === 0 || converted.revision === undefined || same) {
               tally.unchanged++;
             } else {
-              const repo = repoOf(repos);
+              const repo = repoOf(current);
               const redactToolCalls = ctx.toolCallsRedactedBy?.(matchable(repos));
               const claims: Claims = { account_ids: { devin: self.user_id } };
               if (self.user_name) claims.name = self.user_name;
@@ -928,7 +959,16 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
       let pruned = false;
       for (const [key, entry] of Object.entries(cursor.sessions)) {
         if (entry.excluded === undefined && Date.parse(entry.at) < now - PRUNE_AFTER_MS) {
-          delete cursor.sessions[key];
+          // A later replay still contains the old output. Keep policy inputs
+          // without treating an old parent as freshly read.
+          const observed = [...new Set([...(entry.repos ?? []), ...(entry.observed ?? [])])];
+          if (observed.length) {
+            cursor.sessions[key] = {
+              at: entry.at,
+              observed,
+              ...(entry.seen ? { seen: entry.seen } : {}),
+            };
+          } else delete cursor.sessions[key];
           pruned = true;
         }
       }

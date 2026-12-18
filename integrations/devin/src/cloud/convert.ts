@@ -178,9 +178,11 @@ export function convertSession(
     if (event) revision = event;
   };
 
+  let stream: { id: unknown; step: Json } | undefined;
   for (const params of updates) {
     const u = isObject(params.update) ? params.update : undefined;
     if (!u) continue;
+    if (u.sessionUpdate !== "agent_message_chunk") stream = undefined;
     switch (u.sessionUpdate) {
       case "user_message_chunk":
       case "user_message": {
@@ -212,7 +214,8 @@ export function convertSession(
       case "agent_message":
       case "agent_message_chunk": {
         own(u);
-        const step = agentStep(u);
+        const step: Json = stream && stream.id === u.messageId ? stream.step : agentStep(u);
+        if (u.sessionUpdate === "agent_message_chunk") stream = { id: u.messageId, step };
         step.message =
           u.sessionUpdate === "agent_message_chunk"
             ? `${String(step.message ?? "")}${textOf(u.content)}`

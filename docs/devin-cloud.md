@@ -72,6 +72,11 @@ created on or set up for, its Repositories setting, and any its events name. A b
 `owner/name` also matches an entry that names it on GitHub, GitLab or Bitbucket. A repository
 Devin does not name, such as one an environment clones on its own, cannot be matched.
 
+The connector keeps repository names in the source checkpoint even after it
+prunes old polling data. A later replay includes earlier tool output, so
+removing a repository from Devin’s settings does not remove it from these
+checks. The displayed repository still comes from the current session.
+
 A child session follows its parent, and the parent its own, up the chain: it is matched by their
 repositories too, and left out when any of them is. Its parent is read first; one this source has
 not read is looked up, and read for its repositories and its own parent only if the member

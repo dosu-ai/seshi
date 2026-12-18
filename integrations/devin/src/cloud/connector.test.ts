@@ -27,6 +27,8 @@ const devinTime = (ms: number) => iso(ms).replace(/\.(\d{3})Z$/, ".$1000+00:00")
 /** Devin's side: `/v3/self`, the ACP endpoint, and the signed downloads. */
 class FakeDevin {
   sessions = new Map<string, FakeSession>();
+  /** Mutable repository settings returned only with the replay. */
+  settings = new Map<string, string[]>();
   self: Json = { principal_type: "pat_user", user_id: "user-1", user_name: "Pat Example" };
   selfStatus = 200;
   contents = new Map<string, string>();
@@ -226,7 +228,10 @@ class FakeDevin {
               jsonrpc: "2.0",
               id: req.id,
               result: {
-                configOptions: [{ configId: "devin_version", currentValue: "devin-2-5" }],
+                configOptions: [
+                  { configId: "devin_version", currentValue: "devin-2-5" },
+                  { configId: "repos", currentValue: this.settings.get(s.id) ?? [] },
+                ],
                 _meta: { "cognition.ai/orgId": s.org, "cognition.ai/sessionOrigin": "cli" },
               },
             },
@@ -649,6 +654,68 @@ describe("devin-cloud source", () => {
     expect(devin.replays).not.toContain("devin-theirs");
   });
 
+  test("keeps the first listing's lower bound across a restart at the read limit", async () => {
+    const devin = new FakeDevin();
+    const ctx = new FakeContext(devin, { ...SOURCE, max_sessions: 1 });
+    const lower = ctx.now - 25 * 3_600_000;
+    devin.add("devin-a", { at: lower + 10000 });
+    devin.add("devin-b", { at: lower + 12000 });
+    expect(await ctx.poll()).toEqual({ more: true });
+    ctx.now += 60_000;
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-a", "devin-b"]);
+  });
+
+  test("remembers a replay's exclusion before waiting on its parent", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: OLD });
+    devin.add("devin-c", { updates: [...childUpdates("p"), ...namingSecret()] });
+    const ctx = new FakeContext(devin, { ...SOURCE, max_sessions: 1 });
+    ctx.exclude = ["acme/secret"];
+    await ctx.poll();
+    expect(ctx.excludedCount).toBe(1);
+    expect(devin.lookups).toEqual([]);
+    ctx.exclude = [];
+    await ctx.poll();
+    await ctx.poll();
+    expect(ctx.submitted).toEqual([]);
+  });
+
+  test("remembers a child's repository across a parent wait and settings change", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: OLD });
+    devin.add("devin-c", {
+      updates: [...childUpdates("p"), ...shellWithOutput("key", "earlier private result")],
+      repos: ["github.com/acme/app"],
+    });
+    devin.settings.set("devin-c", ["github.com/acme/secret"]);
+    const ctx = new FakeContext(devin, { ...SOURCE, max_sessions: 1 });
+    ctx.redact = ["acme/secret"];
+    await ctx.poll();
+    devin.settings.delete("devin-c");
+    devin.touch("devin-c", T0 + 1000);
+    await ctx.poll();
+    await ctx.poll();
+    expect(JSON.stringify(ctx.submitted[0]?.payload)).toContain("earlier private result");
+    expect(ctx.redactions).toEqual(["acme/secret"]);
+    expect(ctx.submitted[0]?.repo).toBe("github.com/acme/app");
+  });
+
+  test("replacing a transcript still redacts outputs from a removed repository", async () => {
+    const devin = new FakeDevin();
+    const session = devin.add("devin-a", {
+      repos: ["github.com/acme/app", "github.com/acme/secret"],
+    });
+    const ctx = new FakeContext(devin);
+    ctx.redact = ["acme/secret"];
+    await ctx.poll();
+    session.repos.pop();
+    devin.touch("devin-a", T0 + 1000);
+    await ctx.poll();
+    expect(ctx.redactions).toEqual(["acme/secret", "acme/secret"]);
+    expect(ctx.submitted[1]?.repo).toBe("github.com/acme/app");
+  });
+
   test("a parent read for its repositories counts toward max_sessions", async () => {
     const devin = new FakeDevin();
     devin.add("devin-p1", { at: OLD });
@@ -658,7 +725,7 @@ describe("devin-cloud source", () => {
     const ctx = new FakeContext(devin, { ...SOURCE, max_sessions: 2 });
     expect(await ctx.poll()).toEqual({ more: true });
     expect(devin.replays).toEqual(["devin-c1", "devin-p1"]);
-    expect(readDevinCloudCursor(ctx.cursor).window).toBeUndefined();
+    expect(readDevinCloudCursor(ctx.cursor).window).toBe(iso(ctx.now - 25 * 3_600_000));
     expect(await ctx.poll()).toEqual({});
     expect(devin.replays).toEqual(["devin-c1", "devin-p1", "devin-c2", "devin-p2"]);
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c1", "devin-c2"]);
@@ -680,7 +747,8 @@ describe("devin-cloud source", () => {
     }
     expect(reads).toEqual([["devin-c1"], ["devin-p1"], ["devin-c1"]]);
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c1"]);
-    expect(windows.map((w) => w !== undefined)).toEqual([false, false, true]);
+    const initial = iso(ctx.now - 25 * 3_600_000);
+    expect(windows).toEqual([initial, initial, iso(T0 - 5 * 60_000)]);
     expect(readDevinCloudCursor(ctx.cursor).pending).toEqual([]);
   });
 
@@ -958,7 +1026,7 @@ describe("devin-cloud source", () => {
       max_sessions: 20,
     });
     expect(await ctx.poll()).toEqual({ more: true });
-    expect(readDevinCloudCursor(ctx.cursor).window).toBeUndefined();
+    expect(readDevinCloudCursor(ctx.cursor).window).toBe(iso(ctx.now - 25 * 3_600_000));
     expect(await ctx.poll()).toEqual({});
     expect(new Set(ctx.submitted.map((e) => e.session_key)).size).toBe(21);
   });
@@ -990,6 +1058,20 @@ describe("devin-cloud source", () => {
     await ctx.poll();
     expect(ctx.submitted[0]?.parent_session_id).toBe("devin-parent1");
     expect(ctx.submitted[0]?.claims?.email).toBeUndefined();
+  });
+
+  test("pruning idle polling state preserves the policy for historical output", async () => {
+    const devin = new FakeDevin();
+    const s = devin.add("devin-a", { repos: ["acme/public", "acme/private"] });
+    const ctx = new FakeContext(devin);
+    ctx.redact = ["acme/private"];
+    await ctx.poll();
+    ctx.now += 91 * 86_400_000;
+    await ctx.poll();
+    s.repos.pop();
+    devin.touch("devin-a", ctx.now);
+    await ctx.poll();
+    expect(ctx.redactions).toEqual(["acme/private", "acme/private"]);
   });
 
   test("entries untouched for 90 days go; an exclusion stays", async () => {

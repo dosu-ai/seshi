@@ -341,6 +341,28 @@ describe("convertSession", () => {
 });
 
 describe("the stored record", () => {
+  test("joins consecutive chunks of the same reply only", () => {
+    const chunk = (text: string, messageId: string) =>
+      ev({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } }, 1);
+    const out = convertSession(
+      "devin-aaaa",
+      [
+        user("Hi", 0),
+        chunk("Hel", "a"),
+        chunk("lo", "a"),
+        chunk("!", "a"),
+        chunk("Next", "b"),
+        ...shell("c1", "make", "out", "0", 2, KEY),
+        chunk("Done", "b"),
+      ],
+      session,
+      new Map(),
+    );
+    const records = normalized(DEVIN_FORMAT, JSON.stringify(out.document)) as unknown as Json[];
+    expect(
+      records.filter((r) => r.role === "assistant" && r.content).map((r) => r.content),
+    ).toEqual(["Hello!", "Next", "Done"]);
+  });
   test("a failed call keeps ok: false, and a cut output keeps its marker", () => {
     const out = convertSession(
       "devin-aaaa",
