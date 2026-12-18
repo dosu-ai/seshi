@@ -1,4 +1,4 @@
-import type { ConnectorContext, Cursor, SubmitOutcome } from "@seshi/kit";
+import type { ConnectorContext, ConnectorFailure, Cursor, SubmitOutcome } from "@seshi/kit";
 import type { Envelope } from "@seshi/model";
 import { describe, expect, test } from "vitest";
 import type { AcpSocket } from "./acp";
@@ -52,6 +52,8 @@ class FakeDevin {
   stall = new Set<string>();
   /** Milliseconds between a replay's updates (0: all at once). */
   replayGapMs = 0;
+  /** Sessions whose replay Devin answers with an error. */
+  broken = new Set<string>();
 
   add(id: string, o: Partial<FakeSession> & { at?: number } = {}): FakeSession {
     const at = devinTime(o.at ?? T0);
@@ -150,6 +152,8 @@ class FakeDevin {
           const s = this.sessions.get(String(p.sessionId)) as FakeSession;
           this.replays.push(s.id);
           if (this.stall.has(s.id)) return;
+          if (this.broken.has(s.id))
+            return answer({ jsonrpc: "2.0", id: req.id, error: { code: -32000, message: "no" } });
           if (this.stray) answer({ jsonrpc: "2.0", method: "session/update", params: this.stray });
           const gap = this.replayGapMs;
           const send = (msg: Json, i: number) =>
@@ -285,6 +289,7 @@ class FakeContext {
   exclude: string[] = [];
   redact: string[] = [];
   excludedCount = 0;
+  failures: ConnectorFailure[] = [];
   now = T0 + 60 * 60_000;
   answers = new Map<string, SubmitOutcome>();
   /** Connector options beside the fake socket. */
@@ -333,6 +338,10 @@ class FakeContext {
       },
       signal: new AbortController().signal,
       now: () => new Date(this.now),
+      fail: async (failure) => {
+        this.failures.push(failure);
+        return "failed";
+      },
       excludedBy: (repos) => match(this.exclude, repos),
       excluded: () => {
         this.excludedCount++;
@@ -829,6 +838,31 @@ describe("devin-cloud source", () => {
     expect(devin.connections).toBe(2);
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-next"]);
     expect(readDevinCloudCursor(ctx.cursor).pending).toEqual(["devin-stuck"]);
+  });
+
+  test("a session whose reads keep failing is let go, then read again on new activity", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-bad", { at: T0 });
+    devin.add("devin-good", { at: T0 + 1000 });
+    devin.broken.add("devin-bad");
+    // One read a poll, which the failing session, the older, takes first.
+    const ctx = new FakeContext(devin, { ...SOURCE, max_sessions: 1 });
+    for (let i = 0; i < 5; i++) expect(await ctx.poll()).toEqual({ more: true });
+    expect(devin.replays).toEqual(Array(5).fill("devin-bad"));
+    expect(ctx.failures.map((f) => [f.code, f.session_key])).toEqual([
+      ["read_failed", "devin-bad"],
+    ]);
+    expect(await ctx.poll()).toEqual({});
+    expect(devin.replays.at(-1)).toBe("devin-good");
+    const cursor = readDevinCloudCursor(ctx.cursor);
+    expect(cursor.pending).toEqual([]);
+    expect(cursor.window).toBe(iso(T0 + 1000 - 5 * 60_000));
+    await ctx.poll();
+    expect(devin.replays).toHaveLength(6);
+    devin.broken.clear();
+    devin.touch("devin-bad", T0 + 90 * 60_000);
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-good", "devin-bad"]);
   });
 
   test("a download over the limit keeps its two ends, and the session is complete", async () => {

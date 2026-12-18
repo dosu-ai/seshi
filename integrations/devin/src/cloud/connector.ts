@@ -40,6 +40,12 @@ const PRUNE_AFTER_MS = 90 * DAY;
 const OVERLAP_MS = 5 * 60_000;
 /** Polls a session missing some output is read again for, before it is kept as it is. */
 const OUTPUT_ATTEMPTS = 5;
+/** Polls in a row a session's read may fail before it is let go until it has new activity: one
+ * that always fails would hold the window, and take each poll's reads first. */
+const READ_ATTEMPTS = 5;
+
+/** The failure recorded for a session let go after `READ_ATTEMPTS` failed reads. */
+export const READ_FAILED = "read_failed";
 
 /** The fields of a `type = "devin-cloud"` source this connector reads (`devinCloudSource` in
  * `@seshi/config`; durations in milliseconds). */
@@ -82,6 +88,8 @@ interface SessionEntry {
   revision?: string;
   complete?: boolean;
   tries?: number;
+  /** Its reads that failed in a row. */
+  failures?: number;
   /** The exclude entry that passed it over: it is never read again. */
   excluded?: string;
   /** The repositories it names (its parent's too), which a child session it starts inherits. */
@@ -119,6 +127,7 @@ export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
     }
     if (typeof value.complete === "boolean") entry.complete = value.complete;
     if (typeof value.tries === "number") entry.tries = value.tries;
+    if (typeof value.failures === "number") entry.failures = value.failures;
     if (Array.isArray(value.repos)) {
       entry.repos = value.repos.filter((r): r is string => typeof r === "string");
     }
@@ -155,6 +164,7 @@ export function rewindDevinCloud(cursor: Cursor | null, since: Date): Cursor {
       delete entry.seen;
       delete entry.revision;
       delete entry.complete;
+      delete entry.failures;
     }
   }
   return current as unknown as Cursor;
@@ -246,6 +256,7 @@ interface Tally {
   excluded: number;
   partial: number;
   errors: number;
+  unread: number;
 }
 
 export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): Connector {
@@ -270,6 +281,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         excluded: 0,
         partial: 0,
         errors: 0,
+        unread: 0,
       };
 
       const self = await devinSelf(config.api_url, config.token, (input, init) =>
@@ -392,7 +404,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             ctx.excluded?.();
             ctx.log.info(`session ${key}: not stored, the org excludes ${by} ([capture] exclude)`);
             // On `entry` itself, which is what the session's handling saves last.
-            for (const field of ["seen", "revision", "complete", "tries"] as const)
+            for (const field of ["seen", "revision", "complete", "tries", "failures"] as const)
               delete entry[field];
             entry.excluded = by;
             cursor.sessions[key] = entry;
@@ -595,13 +607,34 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 entry.complete = true;
               }
             }
+            delete entry.failures;
             const seen = activity(session);
             if (seen) entry.seen = seen;
           } catch (err) {
             if (ctx.signal.aborted || err instanceof DevinAuthError) throw err;
-            tally.errors++;
-            pending.add(key);
-            ctx.log.error(`session ${key}: ${(err as Error).message}; read again next poll`);
+            const why = (err as Error).message;
+            entry.failures = (entry.failures ?? 0) + 1;
+            if (entry.failures < READ_ATTEMPTS) {
+              tally.errors++;
+              pending.add(key);
+              ctx.log.error(`session ${key}: ${why}; read again next poll`);
+            } else {
+              // Let go until its activity moves: it no longer holds the window or the reads.
+              tally.unread++;
+              pending.delete(key);
+              delete entry.failures;
+              const seen = activity(session);
+              if (seen) entry.seen = seen;
+              const message = `session ${key} could not be read in ${READ_ATTEMPTS} polls (${why}); it is read again once it has new activity`;
+              ctx.log.error(message);
+              await ctx.fail?.({
+                code: READ_FAILED,
+                message,
+                session_key: key,
+                idempotency_key: `devin-cloud:${key}@${seen ?? ""}~${READ_FAILED}`,
+                provenance: { cursor: `${key}@${seen ?? ""}` },
+              });
+            }
             // What Devin was still sending would come ahead of the next answer: start over.
             if (err instanceof DevinTimeoutError) {
               client.close();
@@ -672,6 +705,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
       if (tally.excluded)
         parts.push(`${tally.excluded} not read: the org excludes their repository`);
       if (tally.errors) parts.push(`${tally.errors} failed, read again next poll`);
+      if (tally.unread) parts.push(`${tally.unread} let go after failing ${READ_ATTEMPTS} polls`);
       if (more) parts.push("more next poll");
       ctx.log.info(parts.join("; "));
       return more ? { more: true } : {};
