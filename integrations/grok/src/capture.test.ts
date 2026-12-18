@@ -337,7 +337,8 @@ describe("grok's installer", () => {
     });
 
     it("takes the row a disabled one leaves, keeping its settings and comments", async () => {
-      write('[ui.status_line]\n# my row\ntype = "disabled"\nitems = ["cwd"]\n');
+      const before = '[ui.status_line]\n# my row\ntype = "disabled"\nitems = ["cwd"]\n';
+      write(before);
       await grokInstaller.install(context);
       expect(toml(config()).ui?.status_line).toEqual({
         items: ["cwd"],
@@ -347,16 +348,13 @@ describe("grok's installer", () => {
       });
       expect(config()).toContain("# my row");
       await grokInstaller.uninstall(context);
-      expect(toml(config()).ui?.status_line).toEqual({
-        type: "disabled",
-        items: ["cwd"],
-        padding: 0,
-      });
-      expect(config()).toContain("# my row");
+      expect(config()).toBe(before);
+      expect(existsSync(chain())).toBe(false);
     });
 
     it("keeps a disabled row's padding on seshi's line, and puts it back", async () => {
-      write('[ui.status_line]\ntype = "disabled"\npadding = 2\n');
+      const before = '[ui.status_line]\ntype = "disabled"\npadding = 2\n';
+      write(before);
       await grokInstaller.install(context);
       expect(toml(config()).ui?.status_line).toEqual({
         type: "command",
@@ -364,7 +362,36 @@ describe("grok's installer", () => {
         padding: 2,
       });
       await grokInstaller.uninstall(context);
-      expect(toml(config()).ui?.status_line).toEqual({ type: "disabled", padding: 2 });
+      expect(config()).toBe(before);
+    });
+
+    it("keeps a command row with no type, which grok shows none of, and puts it back", async () => {
+      // grok's `type` is `disabled` when not set.
+      const before = '[ui.status_line]\ncommand = "~/.grok/line.sh"\n';
+      write(before);
+      const plan = await grokInstaller.plan?.(context);
+      expect(plan?.files.find((f) => f.path === chain())?.summary).toContain("was off");
+      expect((await grokInstaller.install(context)).changed).toContain(chain());
+      // Not run first, as grok ran none of it.
+      expect(toml(config()).ui?.status_line).toEqual({
+        type: "command",
+        command: OURS,
+        padding: 0,
+      });
+      expect(await grokInstaller.status(context)).toMatchObject({ installed: true, notes: [] });
+      expect((await grokInstaller.install(context)).changed).toEqual([]);
+      await grokInstaller.uninstall(context);
+      expect(config()).toBe(before);
+      expect(existsSync(chain())).toBe(false);
+    });
+
+    it("leaves a disabled row its settings when no row that was off is kept", async () => {
+      // As an install that kept no row leaves it.
+      write(
+        `[ui.status_line]\nitems = ["cwd"]\ntype = "command"\ncommand = "${OURS}"\npadding = 0\n`,
+      );
+      await grokInstaller.uninstall(context);
+      expect(toml(config()).ui?.status_line).toEqual({ type: "disabled", items: ["cwd"] });
     });
 
     it("removes the config.toml it created when nothing else is in it", async () => {
@@ -375,7 +402,7 @@ describe("grok's installer", () => {
       expect(existsSync(configPath(context))).toBe(false);
     });
 
-    it("takes a disabled row that holds nothing else away again", async () => {
+    it("gives back a disabled row that holds nothing else", async () => {
       write('[ui.status_line]\ntype = "disabled"\n');
       await grokInstaller.install(context);
       expect(toml(config()).ui?.status_line).toEqual({
@@ -384,8 +411,7 @@ describe("grok's installer", () => {
         padding: 0,
       });
       await grokInstaller.uninstall(context);
-      // Nothing else was in the file, so it goes too.
-      expect(existsSync(configPath(context))).toBe(false);
+      expect(config()).toBe('[ui.status_line]\ntype = "disabled"\n');
     });
 
     it("still removes its hooks and skill when grok's config can't be read", async () => {
@@ -432,8 +458,7 @@ describe("grok's installer", () => {
       await grokInstaller.uninstall(context);
       expect(config()).toBe(before);
       // A row that goes on uninstall takes only itself and the blank line after it.
-      write(`[ui.status_line]\ntype = "disabled"\n${rest}`);
-      await grokInstaller.install(context);
+      write(`[ui.status_line]\ntype = "command"\ncommand = "${OURS}"\n${rest}`);
       await grokInstaller.uninstall(context);
       expect(config()).toBe(rest.slice(1));
     });
@@ -448,6 +473,9 @@ describe("grok's installer", () => {
         crlf('[ui.status_line]\n# mine\ntype = "command"\ncommand = "x"\n\n[models]\na = 1\n'),
         // Mixed, the file's ending is its last line's.
         `[models]\n${crlf('default = "grok-4.5"\n')}`,
+        // A row that was off comes back.
+        '[models]\na = 1\n\n[ui.status_line]\ntype = "disabled"\n\n[mcp.x]\nb = 2\n',
+        crlf('[models]\na = 1\n\n[ui.status_line]\ntype = "disabled"\n'),
       ]) {
         write(before);
         expect((await grokInstaller.install(context)).changed).toContain(configPath(context));
@@ -461,12 +489,11 @@ describe("grok's installer", () => {
         expect(config()).toBe(before);
       }
       // A row that goes on uninstall takes one blank line with it.
-      write(crlf('[models]\na = 1\n\n[ui.status_line]\ntype = "disabled"\n\n[mcp.x]\nb = 2\n'));
-      await grokInstaller.install(context);
+      const ours = `[ui.status_line]\ntype = "command"\ncommand = "${OURS}"\n`;
+      write(crlf(`[models]\na = 1\n\n${ours}\n[mcp.x]\nb = 2\n`));
       await grokInstaller.uninstall(context);
       expect(config()).toBe(crlf("[models]\na = 1\n\n[mcp.x]\nb = 2\n"));
-      write(crlf('[models]\na = 1\n\n[ui.status_line]\ntype = "disabled"\n'));
-      await grokInstaller.install(context);
+      write(crlf(`[models]\na = 1\n\n${ours}`));
       await grokInstaller.uninstall(context);
       expect(config()).toBe(crlf("[models]\na = 1\n"));
     });

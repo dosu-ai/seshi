@@ -29,6 +29,7 @@ import {
   installedCommandLines,
   installSkill,
   isSeshiHook,
+  isSeshiStatusline,
   jsonText,
   legacyHookPrograms,
   legacyStatusLine,
@@ -41,9 +42,11 @@ import {
   readTextFile,
   removeSkill,
   type StatusLineTarget,
+  savedStatusLine,
   skillStatus,
   statusLineNotes,
   type TranscriptInfo,
+  usesStatusLineChain,
   withHookTable,
   withOurHooks,
   withoutOurHooks,
@@ -426,20 +429,20 @@ export function withStatusLine(text: string, path: string, table: Table | undefi
   return next;
 }
 
-/** grok's status line as the kit's helpers take it: absent when off, as grok reads `disabled`. */
+/** Whether grok shows no row for `line`: its `type` is `disabled` (the default) or a spelling of it. */
+const isOff = (line: Table) => /^(disabled|off|none|hidden)$/.test(String(line.type ?? "disabled"));
+
+/** grok's status line as the kit's helpers take it: absent when off. */
 function statusSettings(path: string): {
   text: string;
   settings: Record<string, unknown>;
-  /** A row that is off: its other settings, kept beside seshi's line. */
+  /** A row that is off, as written. */
   off?: Table;
 } {
   const text = readTextFile(path) ?? "";
   const line = parsedStatusLine(text, path);
-  if (line && !/^(disabled|off|none|hidden)$/.test(String(line.type ?? "disabled"))) {
-    return { text, settings: { statusLine: line } };
-  }
-  const { type: _type, command: _command, ...off } = line ?? {};
-  return { text, settings: {}, ...(Object.keys(off).length > 0 ? { off } : {}) };
+  if (!line) return { text, settings: {} };
+  return isOff(line) ? { text, settings: {}, off: line } : { text, settings: { statusLine: line } };
 }
 
 /** grok's status line, or why seshi can't read it: grok runs on with a config.toml it can't read,
@@ -455,13 +458,12 @@ function readStatus(path: string): { settings: Record<string, unknown>; problem?
   }
 }
 
-/** Settings of seshi's line it did not put there, kept when it goes: grok shows none of them on a
- * disabled row, and `padding = 0` alone is seshi's. */
+/** Settings of seshi's line it did not put there, kept on a disabled row when it goes and no row
+ * that was off is kept to put back: `padding = 0`, grok's default, is seshi's. */
 function leftOver(line: Table): Table | undefined {
-  const { type: _type, command: _command, ...rest } = line;
-  const keys = Object.keys(rest);
-  if (keys.length === 0 || (keys.length === 1 && rest.padding === 0)) return undefined;
-  return { type: "disabled", ...rest };
+  const { type: _type, command: _command, padding, ...rest } = line;
+  const kept = padding === 0 || padding === undefined ? rest : { ...rest, padding };
+  return Object.keys(kept).length > 0 ? { type: "disabled", ...kept } : undefined;
 }
 
 const isBuiltin = (settings: Record<string, unknown>) =>
@@ -471,13 +473,15 @@ const BUILTIN_NOTE =
   "grok's status line is its built-in row, which seshi leaves as it is: set [ui.status_line] type = \"command\" in grok's config.toml, then run seshi capture install grok to show Session Capture";
 
 /** The config with seshi's status line in it (`next`, when that changes it), and someone else's
- * line to keep beside it. A config seshi can't edit leaves only a note, so the hooks and the skill
- * still install. */
+ * line to keep beside it: one seshi's runs first, or a row that was off (`off`), which only
+ * uninstall reads. A config seshi can't edit leaves only a note, so the hooks and the skill still
+ * install. */
 function statusLineConfig(context: InstallContext): {
   path: string;
   target: StatusLineTarget;
   next?: string;
   chain?: Record<string, unknown>;
+  off?: boolean;
   notes: string[];
 } {
   const path = configPath(context);
@@ -485,20 +489,26 @@ function statusLineConfig(context: InstallContext): {
   try {
     const { text, settings, off } = statusSettings(path);
     if (isBuiltin(settings)) return { path, target, notes: [BUILTIN_NOTE] };
-    const attached = attachStatusLine(
-      settings,
-      context.command,
-      target,
-      installedCommandLines(context, skillsDir(context)),
-    );
-    // A row that was off keeps its padding on seshi's.
+    const former = installedCommandLines(context, skillsDir(context));
+    const lines = [commandLine(context.command), ...former];
+    const attached = attachStatusLine(settings, context.command, target, former);
+    // A row that was off keeps its other settings, its padding too, on seshi's.
+    const { type: _type, command: _command, ...rest } = off ?? {};
     const line = {
-      ...off,
+      ...rest,
       ...(settings.statusLine as Table),
-      ...(off?.padding !== undefined ? { padding: off.padding } : {}),
+      ...(rest.padding !== undefined ? { padding: rest.padding } : {}),
     };
     const next = withStatusLine(text, path, line);
-    return { path, target, ...(next !== text ? { next } : {}), ...attached };
+    // grok runs no command on a row that is off, so seshi's doesn't either; uninstall puts it back.
+    const kept = off && !isSeshiStatusline(off.command, lines) ? { statusLine: off } : undefined;
+    return {
+      path,
+      target,
+      ...(next !== text ? { next } : {}),
+      ...attached,
+      ...(kept ? { chain: kept, off: true } : {}),
+    };
   } catch (err) {
     return { path, target, notes: [`${(err as Error).message}; seshi's status line is not added`] };
   }
@@ -530,10 +540,15 @@ function planUninstall(context: InstallContext): { changes: FileChange[]; notes:
   }
   if (read) {
     const { text, settings } = read;
+    const target = statusTarget(context);
     const ours = settings.statusLine as Table | undefined;
-    const status = detachStatusLine(settings, statusTarget(context), context.command, former);
+    const saved = savedStatusLine(target.chain);
+    const status = detachStatusLine(settings, target, context.command, former);
     if (status.touched) {
-      const restored = (settings.statusLine as Table | undefined) ?? (ours && leftOver(ours));
+      // A row that was off, kept by install.
+      const off = saved && !usesStatusLineChain(ours?.command, target) && isOff(saved);
+      const restored =
+        (settings.statusLine as Table | undefined) ?? (off ? saved : ours && leftOver(ours));
       const next = withStatusLine(text, toml, restored);
       // A config.toml that held only seshi's line goes with it.
       changes.push(next.trim() === "" ? { path: toml } : { path: toml, text: next });
@@ -597,7 +612,9 @@ export const grokInstaller: Installer = {
               plannedJson(
                 status.target.chain,
                 status.chain,
-                "your status line, which seshi's runs first",
+                status.off
+                  ? "your status line that was off, which uninstall puts back"
+                  : "your status line, which seshi's runs first",
               ),
             ]
           : []),
