@@ -17,6 +17,8 @@ describe("times", () => {
     expect(parseTime("2026-11-01T10:00:00Z")).toBe(Date.UTC(2026, 10, 1, 10));
     expect(parseTime("2026-11-01T10:00:00.5+02:00")).toBe(Date.UTC(2026, 10, 1, 8, 0, 0, 500));
     expect(parseTime("2026-11-01t23:59z")).toBe(Date.UTC(2026, 10, 1, 23, 59));
+    // Trimmed, as a duration is.
+    expect(parseTime(" 2026-11-01\n")).toBe(Date.UTC(2026, 10, 1));
   });
 
   it("reads nothing else", () => {

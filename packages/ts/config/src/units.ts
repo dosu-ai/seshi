@@ -29,14 +29,16 @@ export function parseDuration(text: string): number | undefined {
 const TIME_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d))?$/;
 
-/** `TIME_PATTERN` as milliseconds, on a day its month has; undefined for anything else. */
+/** `TIME_PATTERN` as milliseconds, on a day its month has, trimmed as `parseDuration` is;
+ * undefined for anything else. */
 export function parseTime(text: string): number | undefined {
-  const day = TIME_PATTERN.exec(text);
+  const trimmed = text.trim();
+  const day = TIME_PATTERN.exec(trimmed);
   if (!day) return undefined;
   const [year, month, date] = [Number(day[1]), Number(day[2]) - 1, Number(day[3])];
   const check = new Date(Date.UTC(year, month, date));
   if (check.getUTCMonth() !== month || check.getUTCDate() !== date) return undefined;
-  const ms = Date.parse(text);
+  const ms = Date.parse(trimmed);
   return Number.isFinite(ms) ? ms : undefined;
 }
 
