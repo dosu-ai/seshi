@@ -12,7 +12,9 @@ no transcript is written there, and the Devin CLI keeps no local copy of a cloud
 
 1. Create a personal access token in Devin (Settings, Devin API, personal access tokens). It acts
    as you, with your permissions, in every organization you are in: give it a short expiry and
-   rotate it. If the tab is missing, an admin turns personal access tokens on for the team.
+   rotate it. The server holds one such token per member, so only the account seshi runs as and
+   the admins who run it should be able to read `seshi.toml` and the environment or file each
+   `token` names. If the tab is missing, an admin turns personal access tokens on for the team.
 2. Find your organization's id (`org-…`, in the Devin web app's settings, or `org_id` from
    `GET https://api.devin.ai/v3/self` with the token).
 3. Add a source to `seshi.toml`, one per member:
