@@ -619,4 +619,4 @@ Set `SESHI_NO_UPLOADER=1` to make hooks write spool files without spawning the b
 - Datadog Trajectory local files.
 - Sweeping release-channel `opencode-<channel>.db` files automatically (2.x plugin handoffs read them; specify `OPENCODE_DB` to sweep one). OpenCode 2.x's `opencode session export` is not an upload format; Seshi distinguishes it from 1.x exports and skips it.
 - OpenCode 2.x forks duplicate their source session's messages, causing shared messages to upload under both sessions.
-- pi forks (Oh My Pi and OpenClaw): session files can be uploaded manually, but extension compatibility from pi's folder is unverified.
+- pi forks (Oh My Pi and OpenClaw): session files can be uploaded manually (Oh My Pi stores them in `~/.omp/agent/sessions`). Oh My Pi loads extensions from `~/.omp/agent/extensions`, not pi's folder; OpenClaw's extension compatibility is unverified.
