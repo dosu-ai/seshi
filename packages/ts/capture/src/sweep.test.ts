@@ -95,6 +95,37 @@ describe("identifyFile", () => {
     expect(name(join(dir, "b", "s.jsonl"), "left")).toBe("first");
     expect(identifyFile([], join(dir, "b", "s.jsonl"), "", host)).toBeUndefined();
   });
+
+  it("asks no agent past one that identifies a file its sweep folder holds, nor one whose doesn't", () => {
+    const host = { env: {}, home: dir, platform: process.platform };
+    const asked: string[] = [];
+    const agent = (name: string, root: string, mine: boolean): CaptureAgent => ({
+      name,
+      format: name,
+      encoding: "jsonl",
+      chunkable: true,
+      hooks: [],
+      sweep: [{ root: join(dir, root), depths: [1], match: () => true }],
+      identify: () => {
+        asked.push(name);
+        return mine ? { session_id: "s1" } : null;
+      },
+    });
+    const agents = [
+      agent("none", "n", false),
+      agent("outside", "o", true),
+      agent("elsewhere", "e", true),
+      agent("holder", "h", true),
+      agent("after", "h", true),
+    ];
+    expect(identifyFile(agents, join(dir, "h", "s.jsonl"), "", host)?.agent.name).toBe("holder");
+    expect(asked).toEqual(["none", "outside", "holder"]);
+    asked.length = 0;
+    expect(identifyFile(agents.slice(3), join(dir, "h", "s.jsonl"), "", host)?.agent.name).toBe(
+      "holder",
+    );
+    expect(asked).toEqual(["holder"]);
+  });
 });
 
 describe("a store's sessions in the sweep", () => {

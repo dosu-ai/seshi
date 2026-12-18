@@ -88,16 +88,20 @@ export function identifyFile(
   head: string,
   host: CaptureHost,
 ): { agent: CaptureAgent; info: TranscriptInfo } | undefined {
-  const found = agents.flatMap((agent) => {
-    const info = identifySafely(agent, path, head, host);
-    return info ? [{ agent, info }] : [];
-  });
-  if (found.length < 2) return found[0];
   const holds = (agent: CaptureAgent) =>
     agent.sweep.some(
       (at) => within(path, sweepRoot(at, host), host.platform) && !at.leaves?.(path, head, host),
     );
-  return found.find(({ agent }) => holds(agent)) ?? found[0];
+  let first: { agent: CaptureAgent; info: TranscriptInfo } | undefined;
+  for (const agent of agents) {
+    // Past the first that identifies it, only one whose sweep folder holds it changes the answer.
+    if (first && !holds(agent)) continue;
+    const info = identifySafely(agent, path, head, host);
+    if (!info) continue;
+    if (first || holds(agent)) return { agent, info };
+    first = { agent, info };
+  }
+  return first;
 }
 
 export function sweepRoot(path: SweepPath, host: CaptureHost): string {
@@ -119,11 +123,12 @@ export function transcriptFiles(
     } catch {
       return;
     }
+    const beside = path.enters ? new Set(entries.map((e) => e.name)) : undefined;
     for (const entry of entries) {
       const rel = relative === "" ? entry.name : `${relative}/${entry.name}`;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (depth < deepest) walk(full, rel, depth + 1);
+        if (depth < deepest && (!beside || path.enters?.(rel, beside))) walk(full, rel, depth + 1);
       } else if (entry.isFile() && path.depths.includes(depth) && path.match(rel)) {
         out.push({ file: full, relative: rel });
       }

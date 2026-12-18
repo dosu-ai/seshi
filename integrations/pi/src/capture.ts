@@ -404,7 +404,7 @@ export const PI_CAPTURE: CaptureAgent = {
   sweep: [
     {
       root: "~/.pi/agent/sessions",
-      resolve: piSessionsDir,
+      resolve: (host) => sessionFolders(host).pi,
       // A folder per working directory, or (a session folder set) the files themselves.
       depths: [1, 2],
       match: (relative) => /^(?:[^/]+\/)?[^/]+_[\w-]+\.jsonl$/.test(relative),
@@ -430,11 +430,16 @@ export const OMP_CAPTURE: CaptureAgent = {
   sweep: [
     {
       root: "~/.omp/agent/sessions",
-      resolve: ompSessionsDir,
+      resolve: (host) => sessionFolders(host).omp,
       // A folder per working directory, or (a session folder set) the files themselves; below a
       // session's file, a folder per generation of its subagents.
       depths: Array.from({ length: OMP_SUBAGENT_GENERATIONS + 2 }, (_, i) => i + 1),
       match: (relative) => /^(?:[^/]+\/)?[^/]+_[\w-]+(?:\/[^/]+)*\.jsonl$/.test(relative),
+      // Below those, only a session's or a subagent's own folder, the one beside its file: not
+      // the rest of what Oh My Pi keeps there.
+      enters: (relative, beside) =>
+        !relative.includes("/") ||
+        beside.has(`${relative.slice(relative.lastIndexOf("/") + 1)}.jsonl`),
     },
   ],
   identify: identifyOmpSession,

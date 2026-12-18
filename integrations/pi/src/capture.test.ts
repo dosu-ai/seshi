@@ -477,6 +477,15 @@ describe("Oh My Pi", () => {
       folder = `${folder}/${id}`;
     }
     expect(path?.depths).not.toContain(`${folder}/x.jsonl`.split("/").length);
+    // Below a project's folder, only into the folder beside a session's or a subagent's file.
+    const enters = (relative: string, ...beside: string[]) =>
+      path?.enters?.(relative, new Set(beside));
+    expect(enters("-repo-app")).toBe(true);
+    expect(enters(`-repo-app/${session}`, `${session}.jsonl`, session)).toBe(true);
+    expect(enters(`-repo-app/${session}/explore-1`, "explore-1.jsonl", "explore-1")).toBe(true);
+    expect(enters(`-repo-app/${session}/artifacts`, "explore-1.jsonl", "artifacts")).toBe(false);
+    expect(enters(`-repo-app/${session}`, session)).toBe(false);
+    expect(enters(`${session}/explore-1`, "explore-1.jsonl")).toBe(true);
     expect(path?.match(`${session}.jsonl`)).toBe(true);
     expect(path?.match(`${session}/explore-1.jsonl`)).toBe(true);
     expect(path?.match("-repo-app/notes.jsonl")).toBe(false);
