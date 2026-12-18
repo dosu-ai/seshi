@@ -786,6 +786,23 @@ describe("seshi capture install --dry-run", () => {
     expect(existsSync(statePath())).toBe(false);
   });
 
+  it("gives a blocked agent whose hooks ran from elsewhere only the reason it is blocked", async () => {
+    foreignPi();
+    mkdirSync(dirname(statePath()), { recursive: true });
+    const now = new Date().toISOString();
+    writeFileSync(
+      statePath(),
+      JSON.stringify({
+        schema: "seshi/capture-state/1",
+        agents: { pi: { installed_at: now, hooks_at: now } },
+        sessions: {},
+      }),
+    );
+    const plan = await planCaptureInstall(context(), { command: COMMAND });
+    expect(plan.agents).toEqual([expect.objectContaining({ agent: "pi", blocked: true })]);
+    expect(plan.agents[0]?.notes).toEqual([expect.stringContaining(piNote())]);
+  });
+
   it("installs the others beside a blocked agent, records only them, and fails as its preview does", async () => {
     foreignPi();
     mkdirSync(at(".claude"));
