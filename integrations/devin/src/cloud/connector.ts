@@ -451,11 +451,12 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           await recordUnread(id, message, entry.seen ?? entry.at);
         };
         /** A parent's read, or the lookup of its owner, failed: counted against it, not the
-         * child that asked. */
+         * child that asked. `retry`: the one more read of a parent let go before. */
         const failedRead = async (
           parent: string,
           child: string,
           err: unknown,
+          retry: boolean,
           failed = `session ${parent} could not be read`,
         ): Promise<Verdict> => {
           if (ctx.signal.aborted || err instanceof DevinAuthError || err instanceof Unreachable) {
@@ -467,8 +468,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           const entry: SessionEntry = { ...cursor.sessions[parent], at: ctx.now().toISOString() };
           entry.failures = (entry.failures ?? 0) + 1;
           cursor.sessions[parent] = entry;
-          // One more read of a parent let go before: let go again at once.
-          const again = entry.unread !== undefined;
+          // One more read of a parent let go before, itself or with the session it waited for:
+          // let go again at once.
+          const again = retry || entry.unread !== undefined;
           if (!again && entry.failures < READ_ATTEMPTS) {
             tally.errors++;
             ctx.log.error(`${failed} (${why}); tried again next poll`);
@@ -547,6 +549,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 parent,
                 child,
                 err,
+                gone !== undefined,
                 `the owner of session ${parent} could not be looked up`,
               );
               lookedUp.set(parent, failed);
@@ -567,7 +570,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               tally.read++;
               replayed = await (await live()).replay(parent);
             } catch (err) {
-              const failed = await failedRead(parent, child, err);
+              const failed = await failedRead(parent, child, err, gone !== undefined);
               lookedUp.set(parent, failed);
               return failed;
             }

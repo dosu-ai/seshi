@@ -1164,6 +1164,27 @@ describe("devin-cloud source", () => {
     expect(devin.replays).not.toContain("devin-q");
   });
 
+  test("a parent let go with the session it waited for is read once more, then let go at once", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", { at: OLD });
+    devin.broken.add("devin-a");
+    devin.add("devin-p", { at: T0, updates: childUpdates("a") });
+    const ctx = new FakeContext(devin);
+    for (let i = 0; i < 5; i++) await ctx.poll();
+    expect(ctx.failures.map((f) => f.session_key)).toEqual(["devin-a"]);
+    // The parent fails too, and a child of it appears.
+    devin.broken.add("devin-p");
+    devin.add("devin-c", { at: T0 + 60 * 60_000, updates: childUpdates("p") });
+    ctx.now = T0 + 61 * 60_000;
+    const before = devin.replays.length;
+    for (let i = 0; i < 3; i++) {
+      await ctx.poll();
+      ctx.now += 10 * 60_000;
+    }
+    expect(devin.replays.slice(before).filter((id) => id === "devin-p")).toHaveLength(1);
+    expect(ctx.failures.at(-1)?.message).toMatch(/could not be read on one more try .*\(devin-c\)/);
+  });
+
   test("a parent with its repositories stored, let go after failed reads, holds back no child", async () => {
     const devin = new FakeDevin();
     devin.add("devin-p", { at: T0, repos: ["github.com/acme/app"] });
