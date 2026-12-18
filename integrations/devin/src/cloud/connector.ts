@@ -162,10 +162,11 @@ export function rewindDevinCloud(cursor: Cursor | null, since: Date): Cursor {
   if (!current.window || Date.parse(current.window) > from) current.window = since.toISOString();
   for (const entry of Object.values(current.sessions)) {
     if (entry.excluded !== undefined) continue;
+    // Any let go: a parent let go before `since` would hold back the children read again.
+    delete entry.unread;
     if (entry.seen !== undefined && Date.parse(entry.seen) < from) continue;
     // Its failed reads too: a parent read only for its repositories has no activity to go by.
     delete entry.failures;
-    delete entry.unread;
     delete entry.seen;
     delete entry.revision;
     delete entry.complete;

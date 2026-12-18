@@ -1020,6 +1020,22 @@ describe("devin-cloud source", () => {
     expect(readDevinCloudCursor(ctx.cursor).pending).toEqual(["devin-c1"]);
   });
 
+  test("a rewind reads a parent let go before the time it goes back to", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: T0 - 30 * 60_000 });
+    devin.broken.add("devin-p");
+    for (let i = 0; i < 2; i++)
+      devin.add(`devin-c${i}`, { at: T0 - 60_000, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    for (let i = 0; i < 5; i++) await ctx.poll();
+    expect(ctx.failures).toHaveLength(1);
+    devin.broken.clear();
+    ctx.cursor = rewindDevinCloud(ctx.cursor, new Date(T0 - 2 * 60_000));
+    await ctx.poll();
+    expect(devin.replays.at(-3)).toBe("devin-p");
+    expect(ctx.submitted.map((e) => e.session_key).sort()).toEqual(["devin-c0", "devin-c1"]);
+  });
+
   test("a rewind reads a parent that was let go, and its children, again", async () => {
     const devin = new FakeDevin();
     devin.add("devin-p", { at: OLD });
