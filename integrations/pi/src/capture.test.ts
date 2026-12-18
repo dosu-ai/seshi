@@ -352,7 +352,7 @@ describe("Oh My Pi", () => {
     expect(sessions({ OMP_PROFILE: "work", PI_CONFIG_DIR: ".o" })).toBe(
       join(home, ".o", "profiles", "work", "agent", "sessions"),
     );
-    // A profile's agent folder, which Oh My Pi hands its hooks as PI_CODING_AGENT_DIR.
+    // A profile's agent folder, which Oh My Pi sets as PI_CODING_AGENT_DIR for what it runs.
     expect(sessions({ OMP_PROFILE: "work", PI_CODING_AGENT_DIR: work })).toBe(
       join(work, "sessions"),
     );
@@ -546,7 +546,7 @@ let input = "";
 process.stdin.on("data", (c) => (input += c));
 process.stdin.on("end", () => {
   const args = process.argv.slice(2);
-  appendFileSync(process.env.FAKE_SESHI_LOG, JSON.stringify({ args, input, inherited: process.env.SESHI_SESSION_ID ?? null, color: process.env.NO_COLOR ?? null, pid: process.pid }) + "\\n");
+  appendFileSync(process.env.FAKE_SESHI_LOG, JSON.stringify({ args, input, inherited: process.env.SESHI_SESSION_ID ?? null, color: process.env.NO_COLOR ?? null, agentDir: process.env.PI_CODING_AGENT_DIR ?? null, pid: process.pid }) + "\\n");
   if (args[0] === "statusline") process.stdout.write("Session Capture ◉\\n");
   if (args[0] === "hook" && args[2] === "Command") process.stdout.write(JSON.stringify({ message: "Session Capture ⏸ · turned off for this session" }) + "\\n");
 });
@@ -557,6 +557,7 @@ process.stdin.on("end", () => {
     input: string;
     inherited: string | null;
     color: string | null;
+    agentDir: string | null;
   }
 
   async function load(app: ExtensionHost = PI_HOST) {
@@ -602,13 +603,19 @@ process.stdin.on("end", () => {
   }
 
   let saved: string | undefined;
+  let savedAgentDir: string | undefined;
+  const agentDir = "/home/dev/agent";
   beforeEach(() => {
     saved = process.env.FAKE_SESHI_LOG;
+    savedAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.SESHI_SESSION_ID = "the-claude-code-session-pi-was-started-in";
+    process.env.PI_CODING_AGENT_DIR = agentDir;
   });
   afterEach(() => {
     if (saved === undefined) delete process.env.FAKE_SESHI_LOG;
     else process.env.FAKE_SESHI_LOG = saved;
+    if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
     delete process.env.SESHI_SESSION_ID;
   });
 
@@ -635,13 +642,16 @@ process.stdin.on("end", () => {
     });
     // A Claude Code shell's SESHI_SESSION_ID names that session, not pi's.
     expect(pi.calls().every((c) => c.inherited === null)).toBe(true);
+    // pi's folder, wherever it was moved, is seshi's to find pi's sessions in.
+    expect(pi.calls().every((c) => c.agentDir === agentDir)).toBe(true);
   });
 
-  it("hands Oh My Pi's session end to seshi hook omp", async () => {
+  it("hands Oh My Pi's session end to seshi hook omp, without its profile's folder", async () => {
     const omp = await load(OMP_HOST);
     process.env.FAKE_SESHI_LOG = omp.log;
     await omp.handlers.get("session_shutdown")?.({}, omp.ctx(forkFile));
     expect(omp.calls().map((c) => c.args)).toEqual([["hook", "omp", "SessionEnd"]]);
+    expect(omp.calls()[0]?.agentDir).toBeNull();
   });
 
   it("does not end the session on /reload, which restarts only the extensions", async () => {

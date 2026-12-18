@@ -2,8 +2,11 @@
  * shell hooks (pi's extension, OpenCode's plugin). It defines `seshi(args, input, options)`, which
  * runs seshi with `input` on stdin and never rejects, and `messages(stdout)`, what seshi asked to
  * tell the person. The file it goes into imports `spawn` from `node:child_process` and defines
- * `SESHI`, the program and its leading arguments. */
-export function bridgeRuntime(): string {
+ * `SESHI`, the program and its leading arguments. `unset`: variables the agent sets for itself,
+ * which seshi is not given either. */
+export function bridgeRuntime(unset: readonly string[] = []): string {
+  const deletes = unset.map((name) => `\n  delete env.${name};`).join("");
+  const own = deletes && `\n  // Set by this agent for itself, not for seshi.${deletes}`;
   return String.raw`const HOOK_TIMEOUT_MS = 10000;
 
 // seshi's own variables, inherited from a shell another agent started (a Claude Code session
@@ -11,7 +14,7 @@ export function bridgeRuntime(): string {
 function environment(extra) {
   const env = { ...process.env, ...extra };
   delete env.SESHI_SESSION_ID;
-  delete env.SESHI_AGENT;
+  delete env.SESHI_AGENT;${own}
   return env;
 }
 

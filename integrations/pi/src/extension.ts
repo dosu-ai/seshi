@@ -21,6 +21,8 @@ export interface ExtensionHost {
   readonly app: string;
   readonly marker: string;
   readonly shutdownMs: number;
+  /** Variables the program sets for itself, which seshi is not given. */
+  readonly ownEnv?: readonly string[];
 }
 
 export const PI_HOST: ExtensionHost = {
@@ -30,12 +32,14 @@ export const PI_HOST: ExtensionHost = {
   shutdownMs: 3000,
 };
 
-/** Oh My Pi gives `session_shutdown` handlers 2 seconds. */
+/** Oh My Pi gives `session_shutdown` handlers 2 seconds. A profile sets `PI_CODING_AGENT_DIR` to
+ * its own agent folder, which seshi, and the uploader it starts, would take for pi's. */
 export const OMP_HOST: ExtensionHost = {
   agent: "omp",
   app: "Oh My Pi",
   marker: OMP_EXTENSION_MARKER,
   shutdownMs: 1500,
+  ownEnv: ["PI_CODING_AGENT_DIR"],
 };
 
 export function piExtension(command: readonly string[], host: ExtensionHost = PI_HOST): string {
@@ -58,7 +62,7 @@ const STATUS_KEY = "seshi";
 // How long quitting ${app} waits for seshi to take the session that ended.
 const SHUTDOWN_TIMEOUT_MS = ${host.shutdownMs};
 
-${bridgeRuntime()}
+${bridgeRuntime(host.ownEnv)}
 
 // The session ${app} is in; undefined when it keeps no session file (--no-session).
 function session(ctx) {
