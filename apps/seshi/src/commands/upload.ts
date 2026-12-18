@@ -96,6 +96,8 @@ interface Candidate {
   activeMs: number;
   /** For a session found in the agent's own store: writes it to `path`, once it is captured. */
   keep?: () => void;
+  /** Named on the command line: `--in` says why it leaves one out, as it doesn't for a find. */
+  named?: true;
 }
 
 export interface Outcome {
@@ -496,7 +498,7 @@ async function upload(
         const info = identifySafely(agent, path, head);
         if (info) {
           const activeMs = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? now.getTime();
-          found = { path, agent, info, activeMs };
+          found = { path, agent, info, activeMs, named: true };
           break;
         }
       }
@@ -554,7 +556,7 @@ async function upload(
   let fromMs: number | undefined;
   let toMs: number | undefined;
   const scans: ScanCache = new Map();
-  for (const { path, agent, info, activeMs, keep } of candidates) {
+  for (const { path, agent, info, activeMs, keep, named } of candidates) {
     const key = sessionKey(agent.name, info.session_id);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -581,15 +583,25 @@ async function upload(
       keep ? undefined : path,
       scans,
     );
-    // Under `--in`, one that can't be read isn't even listed: in CI it may be someone else's.
+    // Under `--in`, one found that can't be read isn't even listed: in CI it may be someone else's.
     if (history.unreadable) {
-      if (!inFolders) {
+      if (!inFolders || named) {
         outcomes.push({ path, key, result: "skipped", reason: "could not be read; try again" });
       }
       continue;
     }
     // A session that names no folder (Grok Build's, which no hook saw) is never in it.
-    if (inFolders && !isIn(history.session, inFolders, host.platform)) continue;
+    if (inFolders && !isIn(history.session, inFolders, host.platform)) {
+      if (named) {
+        const { cwd, folders } = history.session;
+        const reason =
+          cwd || folders?.length
+            ? "not only in the --in folder"
+            : "names no folder, which --in needs";
+        outcomes.push({ path, key, result: "skipped", reason });
+      }
+      continue;
+    }
     if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
     const cwd = history.session.cwd;
     const place = placeOf(cwd);

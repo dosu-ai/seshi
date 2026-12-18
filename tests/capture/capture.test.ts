@@ -2085,6 +2085,24 @@ describe("seshi upload (F8.1)", () => {
     expect(JSON.parse(dashed.out).sessions).toEqual([]);
   });
 
+  it("says so when --in leaves out a transcript named on the command line", async () => {
+    const elsewhere = "4b2e3d4c-5b6a-4789-9abc-def012345678";
+    const other = join(file, "..", `${elsewhere}.jsonl`);
+    writeFileSync(other, HEAD.replaceAll('"cwd":"/repo/app"', '"cwd":"/elsewhere/tool"'));
+    const run = await machine.seshi(["upload", other, file, "--in", "/repo", "--json"]);
+    expect(run.code, run.err).toBe(0);
+    expect(JSON.parse(run.out).sessions).toEqual([
+      {
+        path: other,
+        key: `claude-code:${elsewhere}`,
+        result: "skipped",
+        reason: "not only in the --in folder",
+      },
+      { path: file, key: `claude-code:${SESSION}`, result: "uploaded" },
+    ]);
+    expect(await stored(elsewhere)).toBeNull();
+  });
+
   it("leaves out with --in a Grok Build session, which names no folder", async () => {
     const name = project.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
     const dir = join(machine.dir, ".cursor", "projects", name, "agent-transcripts");
