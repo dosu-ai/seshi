@@ -61,6 +61,8 @@ class FakeDevin {
   initError = false;
   /** Sockets the client closed. */
   closes = 0;
+  /** Sockets after this many never open. */
+  openLimit = Number.POSITIVE_INFINITY;
 
   add(id: string, o: Partial<FakeSession> & { at?: number } = {}): FakeSession {
     const at = devinTime(o.at ?? T0);
@@ -111,7 +113,8 @@ class FakeDevin {
     const answer = (msg: Json) =>
       queueMicrotask(() => emit("message", { data: JSON.stringify(msg) }));
     this.connections++;
-    if (!this.neverOpen) setTimeout(() => emit("open", {}), 0);
+    if (!this.neverOpen && this.connections <= this.openLimit)
+      setTimeout(() => emit("open", {}), 0);
     let silent = false;
     return {
       addEventListener: (type, listener) =>
@@ -951,6 +954,35 @@ describe("devin-cloud source", () => {
       expect(devin.connections).toBe(2);
     },
   );
+
+  test("a closed connection is opened again only for a read", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", { at: T0 });
+    devin.add("devin-b", { at: T0 + 1000, repos: ["github.com/acme/secret"] });
+    devin.add("devin-c", { at: T0 + 2000, status: "running" });
+    devin.cut.set("session/resume devin-a", "close");
+    devin.openLimit = 1;
+    const ctx = new FakeContext(devin);
+    ctx.exclude = ["acme/secret"];
+    ctx.options = { timeoutMs: 30 };
+    await ctx.poll();
+    expect(devin.connections).toBe(1);
+    expect(readDevinCloudCursor(ctx.cursor).sessions["devin-b"]?.excluded).toBe("acme/secret");
+  });
+
+  test("a connection that cannot be opened again ends the poll, charging no session", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", { at: T0 });
+    devin.add("devin-b", { at: T0 + 1000 });
+    devin.cut.set("session/resume devin-a", "close");
+    devin.openLimit = 1;
+    const ctx = new FakeContext(devin);
+    ctx.options = { timeoutMs: 30 };
+    await expect(ctx.poll()).rejects.toThrow(/did not open within 30 ms/);
+    const { sessions } = readDevinCloudCursor(ctx.cursor);
+    expect(sessions["devin-a"]?.failures).toBe(1);
+    expect(sessions["devin-b"]?.failures).toBeUndefined();
+  });
 
   test("a connection whose initialize fails is closed", async () => {
     const devin = new FakeDevin();

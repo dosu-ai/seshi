@@ -234,6 +234,9 @@ export async function readCapped(
   return { text: `${head}\n… [${left} characters left out]\n${tail}`, cut: true };
 }
 
+/** A new connection could not be opened: no session is charged with it, and the poll ends. */
+class Unreachable extends Error {}
+
 export interface DevinCloudConnectorOptions {
   socket?: SocketFactory;
   /** How long one ACP request may go unanswered, or a replay send nothing (default 60 s). */
@@ -296,9 +299,16 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
         });
       let client = await connect();
-      const reconnect = async () => {
-        client.close();
-        client = await connect();
+      /** The connection for the next read: a new one once the last was closed, by either side. */
+      const live = async () => {
+        if (!client.open) {
+          try {
+            client = await connect();
+          } catch (err) {
+            throw new Unreachable((err as Error).message, { cause: err });
+          }
+        }
+        return client;
       };
       const downloadLimit = options.downloadLimit ?? DOWNLOAD_LIMIT;
       const resourceBatch = Math.max(1, options.resourceBatch ?? 100);
@@ -402,7 +412,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             lookedUp.set(parent, { wait: parent });
             budget--;
             tally.read++;
-            const replayed = await client.replay(parent);
+            const replayed = await (await live()).replay(parent);
             repos = namedRepos(replayed.updates, replayed.session);
             // Its own repositories settle it before its parent is read.
             const by = ctx.excludedBy?.(matchable(repos));
@@ -436,8 +446,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         while (queue.length > 0) {
           const session = queue.shift() as ListedSession;
           ctx.signal.throwIfAborted();
-          // Devin may close the connection, in a read or between two: the rest go on a new one.
-          if (!client.open) await reconnect();
           const key = session.sessionId;
           const known = cursor.sessions[key];
           const entry: SessionEntry = known ? { ...known } : { at: ctx.now().toISOString() };
@@ -522,7 +530,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             if (replay === undefined) {
               budget--;
               tally.read++;
-              replay = await client.replay(key);
+              replay = await (await live()).replay(key);
             }
             let inherited: string[] = [];
             const parent = parentOf(replay.updates);
@@ -554,7 +562,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 // In batches, each downloaded before the next is signed: the links expire.
                 for (let b = 0; b < keys.length; b += resourceBatch) {
                   const batch = keys.slice(b, b + resourceBatch);
-                  const urls = await client.resourceUrls(key, batch);
+                  const urls = await (await live()).resourceUrls(key, batch);
                   for (let i = 0; i < urls.length; i += DOWNLOADS_AT_ONCE) {
                     await Promise.all(
                       urls.slice(i, i + DOWNLOADS_AT_ONCE).map(async ({ url, headers }, j) => {
@@ -570,12 +578,12 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                   }
                 }
               } catch (err) {
-                if (ctx.signal.aborted) throw err;
+                if (ctx.signal.aborted || err instanceof Unreachable) throw err;
                 ctx.log.warn(
                   `session ${key}: its full outputs could not be read: ${(err as Error).message}`,
                 );
                 // As after a replay that stalled.
-                if (err instanceof DevinTimeoutError) await reconnect();
+                if (err instanceof DevinTimeoutError) client.close();
               }
             }
             const converted = convertSession(key, replay.updates, replay.session, contents, {
@@ -659,7 +667,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             const seen = activity(session);
             if (seen) entry.seen = seen;
           } catch (err) {
-            if (ctx.signal.aborted || err instanceof DevinAuthError) throw err;
+            if (ctx.signal.aborted || err instanceof DevinAuthError || err instanceof Unreachable) {
+              throw err;
+            }
             const why = (err as Error).message;
             entry.failures = (entry.failures ?? 0) + 1;
             if (entry.failures < READ_ATTEMPTS) {
@@ -684,7 +694,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               });
             }
             // What Devin was still sending would come ahead of the next answer: start over.
-            if (err instanceof DevinTimeoutError) await reconnect();
+            if (err instanceof DevinTimeoutError) client.close();
           } finally {
             if (!later) {
               handled.add(key);
