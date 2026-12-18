@@ -170,6 +170,19 @@ describe("pi's session files", () => {
     expect(identifyPiSession("x.jsonl", "not json")).toBeNull();
     expect(identifyPiSession("x.json", readFileSync(parentFile, "utf8"))).toBeNull();
     expect(sessionIdOfFile(parentFile)).toBe(PARENT);
+    // A parent named by a file written on Windows, read anywhere; a subagent's task name is none.
+    const windows = `C:\\Users\\me\\.pi\\agent\\sessions\\--C--app--\\2026-11-17T09-00-00-000Z_${PARENT}.jsonl`;
+    expect(sessionIdOfFile(windows)).toBe(PARENT);
+    expect(
+      sessionIdOfFile(`C:\\s\\2026-11-17T09-00-00-000Z_${PARENT}\\audit_auth.jsonl`),
+    ).toBeUndefined();
+    const fork = JSON.stringify({
+      type: "session",
+      id: FORK,
+      cwd: "/repo/app",
+      parentSession: windows,
+    });
+    expect(identifyPiSession(forkFile, `${fork}\n`)).toMatchObject({ parent_session_id: PARENT });
   });
 
   it("leave Oh My Pi's in .omp to omp, and take its titled ones elsewhere, as Oh My Pi hands them over", () => {

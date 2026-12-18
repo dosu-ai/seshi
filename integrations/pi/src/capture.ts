@@ -18,7 +18,7 @@
  * it in turn. */
 
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import {
   CAPTURE_COMMAND,
   type CaptureAgent,
@@ -119,9 +119,11 @@ function ompDataDir(host: CaptureHost): string {
 }
 
 /** The session id in a session file's name, `<timestamp>_<id>.jsonl`. Only that shape: an Oh My
- * Pi subagent's file is named for a task the model named, which may hold `_` too. */
+ * Pi subagent's file is named for a task the model named, which may hold `_` too. The name is
+ * after either separator, as a header written on Windows names its parent's file with `\`. */
 export function sessionIdOfFile(path: string): string | undefined {
-  return /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z_([\w-]+)\.jsonl$/.exec(basename(path))?.[1];
+  const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+  return /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z_([\w-]+)\.jsonl$/.exec(name)?.[1];
 }
 
 function capture(agent: string, payload: unknown, final: boolean): HookCapture {
