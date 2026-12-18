@@ -10,7 +10,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -177,8 +176,9 @@ const HERE = import.meta.dirname;
 const enc = (s: string) => new TextEncoder().encode(s);
 
 /** Records each call's arguments, PATH, a login's stdin, the SESHI_, INPUT_ and config folder
- * variables it saw, and the CLI config and git link an upload saw. An upload runs git by name,
- * as seshi does. With FAKE_OLD, its upload's usage is that of a seshi from before --in. */
+ * variables it saw, and the CLI config, files and git link an upload saw. A login saves the
+ * token in the config folder, as seshi does. An upload runs git by name, as seshi does. With
+ * FAKE_OLD, its upload's usage is that of a seshi from before --in. */
 const STAND_IN = `#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 echo "$PATH" >> "$FAKE_LOG.path"
@@ -189,11 +189,12 @@ if [ "$*" = "upload --help" ]; then
 fi
 case "$1" in
   --version) echo "seshi 1.2.3" ;;
-  login) cat > "$FAKE_LOG.stdin"; [ -z "$FAKE_LOGIN_EXIT" ] || { echo saved > "$XDG_CONFIG_HOME/token"; exit "$FAKE_LOGIN_EXIT"; } ;;
+  login) cat > "$FAKE_LOG.stdin"; cp "$FAKE_LOG.stdin" "$XDG_CONFIG_HOME/seshi/signed-in"; exit "\${FAKE_LOGIN_EXIT:-0}" ;;
   logout) exit "\${FAKE_LOGOUT_EXIT:-0}" ;;
   upload)
     { cat "$XDG_CONFIG_HOME/seshi/config.toml" 2>/dev/null || echo "no config"; } >> "$FAKE_LOG.config"
     [ ! -L "$XDG_CONFIG_HOME/git" ] || echo "git linked to $(readlink "$XDG_CONFIG_HOME/git")" >> "$FAKE_LOG.config"
+    ls -A "$XDG_CONFIG_HOME/seshi" >> "$FAKE_LOG.files"
     git --version > /dev/null 2>&1
     exit "\${FAKE_UPLOAD_EXIT:-0}" ;;
 esac
@@ -256,6 +257,16 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       return { status: r.status, out: `${r.stdout}${r.stderr}` };
     }
     const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+    /** The files under `folder` that hold the token. */
+    function holdingToken(folder: string): string[] {
+      return readdirSync(folder, { recursive: true, encoding: "utf8" }).filter((name) => {
+        const path = join(folder, name);
+        return lstatSync(path).isFile() && read(path).includes("seshi_abc_s3cret");
+      });
+    }
+    /** The config folders the action has left under RUNNER_TEMP. */
+    const configsLeft = () =>
+      readdirSync(base.RUNNER_TEMP as string).filter((name) => name.startsWith("seshi-config-"));
     /** GitHub gives post the state main saved, as STATE_<name>. */
     function stateEnv(): Record<string, string> {
       const out: Record<string, string> = {};
@@ -266,24 +277,22 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       return out;
     }
 
-    it("installs the action's release, signs in, then uploads each agent and signs out", () => {
+    it("installs the action's release; at the end signs in, uploads each agent and signs out", () => {
       const main = step("main", base);
       expect(main.status).toBe(0);
       expect(main.out).toContain("::add-mask::seshi_abc_s3cret");
       expect(main.out).not.toContain("::warning");
       const state = stateEnv();
       const bin = (state.STATE_seshi as string).replace(/\/seshi$/, "");
-      const config = state.STATE_config as string;
-      // Folders of this use's own, under RUNNER_TEMP.
+      // A folder of this use's own, under RUNNER_TEMP.
       expect(bin.startsWith(join(dir, "tmp", "seshi-bin-"))).toBe(true);
-      expect(config.startsWith(join(dir, "tmp", "seshi-config-"))).toBe(true);
-      expect(read(log)).toBe(
-        "--version\nupload --help\nlogin --server https://seshi.acme.com --token -\n",
-      );
-      expect(read(`${log}.stdin`)).toBe("seshi_abc_s3cret");
-      // seshi saw the job's config folder, the keychain off and the run's label, and none of the
-      // action's inputs.
-      expect(read(`${log}.env`)).toContain(`XDG_CONFIG_HOME=${config}`);
+      // Not signed in while the job's steps run: no token anywhere a later step could read.
+      expect(read(log)).toBe("--version\nupload --help\n");
+      expect(holdingToken(dir)).toEqual([]);
+      expect(configsLeft()).toEqual([]);
+      // seshi saw a config folder of the action's own, the keychain off and the run's label, and
+      // none of the action's inputs.
+      expect(read(`${log}.env`)).toContain(`XDG_CONFIG_HOME=${join(dir, "tmp", "seshi-config-")}`);
       expect(read(`${log}.env`)).toContain("SESHI_KEYCHAIN=false");
       expect(read(`${log}.env`)).toContain(
         "SESHI_LABELS__RUN=https://github.com/acme/app/actions/runs/42",
@@ -304,17 +313,34 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       });
 
       writeFileSync(log, "");
+      writeFileSync(`${log}.env`, "");
       const post = step("post", { ...base, ...state });
       expect(post.status).toBe(0);
+      expect(post.out).toContain("::add-mask::seshi_abc_s3cret");
+      expect(post.out).not.toContain("::warning");
       const work = base.GITHUB_WORKSPACE as string;
       const lines = read(log).trimEnd().split("\n");
       // From the very moment the action started.
       const since = new Date(Number(state.STATE_started)).toISOString();
       expect(lines).toEqual([
+        "login --server https://seshi.acme.com --token -",
         `upload --since=${since} --in=${work} --agent=codex`,
         `upload --since=${since} --in=${work} --agent=claude-code`,
         "logout --server https://seshi.acme.com",
       ]);
+      expect(read(`${log}.stdin`)).toBe("seshi_abc_s3cret");
+      // All in one config folder of its own, gone with the token once it signed out.
+      const configs = new Set(
+        read(`${log}.env`)
+          .split("\n")
+          .filter((line) => line.startsWith("XDG_CONFIG_HOME=")),
+      );
+      expect(configs.size).toBe(1);
+      expect(
+        [...configs][0]?.startsWith(`XDG_CONFIG_HOME=${join(dir, "tmp", "seshi-config-")}`),
+      ).toBe(true);
+      expect(configsLeft()).toEqual([]);
+      expect(holdingToken(join(dir, "tmp"))).toEqual([]);
     });
 
     it("uploads only from the folder input when one is given, as given", () => {
@@ -371,8 +397,8 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       const main = step("main", job);
       expect(main.status).toBe(0);
       expect(main.out).not.toContain("::warning");
-      expect(read(`${log}.stdin`)).toBe("seshi_abc_s3cret");
       expect(step("post", { ...job, ...stateEnv() }).status).toBe(0);
+      expect(read(`${log}.stdin`)).toBe("seshi_abc_s3cret");
       expect(read(`${planted}.log`)).toBe("");
       // Installing (its --version), checking, signing in, uploading and signing out; the job's
       // PATH still follows, for a runner whose tools are elsewhere.
@@ -381,7 +407,7 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(new Set(paths)).toEqual(new Set([`${system.join(":")}:${job.PATH}`]));
     });
 
-    it("signs in to nothing with a seshi from before upload --in, and says to set version", () => {
+    it("uploads nothing with a seshi from before upload --in, and says to set version", () => {
       const main = step("main", { ...base, FAKE_OLD: "1" });
       expect(main.status).toBe(0);
       expect(main.out).toContain("::warning title=seshi::the seshi installed is too old");
@@ -391,44 +417,58 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(read(base.GITHUB_PATH as string)).toBe("");
     });
 
-    it("links git's config into the job's config folder", () => {
+    it("links git's config into the config folder it uploads from", () => {
       const git = join(dir, "home/.config/git");
       mkdirSync(git, { recursive: true });
       writeFileSync(join(git, "config"), "[url]\n");
-      expect(step("main", base).status).toBe(0);
-      const linked = join(stateEnv().STATE_config as string, "git");
-      expect(lstatSync(linked).isSymbolicLink()).toBe(true);
-      expect(readlinkSync(linked)).toBe(git);
+      const one = { ...base, INPUT_AGENTS: "" };
+      expect(step("main", one).status).toBe(0);
+      expect(step("post", { ...one, ...stateEnv() }).status).toBe(0);
+      expect(read(`${log}.config`)).toBe(`no config\ngit linked to ${git}\n`);
     });
 
     it("gives each use of the action folders of its own", () => {
-      expect(step("main", base).status).toBe(0);
+      const one = { ...base, INPUT_AGENTS: "" };
+      expect(step("main", one).status).toBe(0);
       const first = stateEnv();
       writeFileSync(base.GITHUB_STATE as string, "");
-      expect(step("main", base).status).toBe(0);
+      expect(step("main", one).status).toBe(0);
       const second = stateEnv();
-      expect(second.STATE_config).not.toBe(first.STATE_config);
       expect(second.STATE_seshi).not.toBe(first.STATE_seshi);
-      // The first use signing out leaves the second signed in: its sign-in is in its own folder.
-      expect(read(`${log}.env`)).toContain(`XDG_CONFIG_HOME=${second.STATE_config}`);
+      expect(second.STATE_state_home).not.toBe(first.STATE_state_home);
+      // Each end step signs in, uploads and signs out in a config folder of its own.
+      const configs = (state: Record<string, string>) => {
+        writeFileSync(`${log}.env`, "");
+        expect(step("post", { ...one, ...state }).status).toBe(0);
+        return new Set(
+          read(`${log}.env`)
+            .split("\n")
+            .filter((line) => line.startsWith("XDG_CONFIG_HOME=")),
+        );
+      };
+      const [a, b] = [configs(first), configs(second)];
+      expect(a.size).toBe(1);
+      expect(b.size).toBe(1);
+      expect([...a][0]).not.toBe([...b][0]);
     });
 
-    it("carries the runner's own seshi settings into the job's folder, and only those", () => {
+    it("carries the runner's own seshi settings into the folder it uploads from, and only those", () => {
       const own = join(dir, "home/.config/seshi");
       mkdirSync(own, { recursive: true });
       writeFileSync(join(own, "config.toml"), '[labels]\nteam = "platform"\n');
       writeFileSync(join(own, "credentials.json"), "{}");
-      expect(step("main", base).status).toBe(0);
-      const copy = join(stateEnv().STATE_config as string, "seshi");
-      expect(read(join(copy, "config.toml"))).toBe('[labels]\nteam = "platform"\n');
-      expect(existsSync(join(copy, "credentials.json"))).toBe(false);
+      const one = { ...base, INPUT_AGENTS: "" };
+      expect(step("main", one).status).toBe(0);
+      expect(step("post", { ...one, ...stateEnv() }).status).toBe(0);
+      expect(read(`${log}.config`)).toBe('[labels]\nteam = "platform"\n');
+      // Its own sign-in, and the runner's settings; not the runner's sign-in.
+      expect(read(`${log}.files`)).toBe("config.toml\nsigned-in\n");
     });
 
     it("links git's config at the end when a step made it after the start", () => {
       const one = { ...base, INPUT_AGENTS: "" };
       expect(step("main", one).status).toBe(0);
       const state = stateEnv();
-      expect(existsSync(join(state.STATE_config as string, "git"))).toBe(false);
       mkdirSync(join(dir, "home/.config/git"), { recursive: true });
       expect(step("post", { ...one, ...state }).status).toBe(0);
       expect(read(`${log}.config`)).toBe(
@@ -459,37 +499,6 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(read(`${log}.config`)).toBe("no config\n");
     });
 
-    it("changes, uploads from and signs out of no config folder but its own", () => {
-      mkdirSync(join(dir, "home/.config/seshi"), { recursive: true });
-      writeFileSync(join(dir, "home/.config/seshi/config.toml"), "[labels]\n");
-      mkdirSync(join(dir, "home/.config/git"));
-      expect(step("main", base).status).toBe(0);
-      const elsewhere = join(dir, "elsewhere");
-      mkdirSync(join(elsewhere, "seshi"), { recursive: true });
-      writeFileSync(log, "");
-      const post = step("post", { ...base, ...stateEnv(), STATE_config: elsewhere });
-      expect(post.status).toBe(0);
-      expect(post.out).toContain("was given a config folder not its own");
-      expect(post.out).toContain("signs nothing out");
-      // No seshi command ran at all.
-      expect(read(log)).toBe("");
-      expect(readdirSync(elsewhere)).toEqual(["seshi"]);
-      expect(readdirSync(join(elsewhere, "seshi"))).toEqual([]);
-    });
-
-    it("uploads nothing, and still signs out, when git's link can't be replaced", () => {
-      expect(step("main", base).status).toBe(0);
-      const state = stateEnv();
-      // Not a link it can replace.
-      mkdirSync(join(state.STATE_config as string, "git"));
-      mkdirSync(join(dir, "home/.config/git"), { recursive: true });
-      writeFileSync(log, "");
-      const post = step("post", { ...base, ...state });
-      expect(post.status).toBe(0);
-      expect(post.out).toContain("could not link git's config for seshi");
-      expect(read(log)).toBe("logout --server https://seshi.acme.com\n");
-    });
-
     it("uploads by the runner's seshi config as it is when the job ends", () => {
       const own = join(dir, "home/.config/seshi");
       mkdirSync(own, { recursive: true });
@@ -514,15 +523,17 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(read(`${log}.config`)).toBe(`no config\ngit linked to ${git}\n`);
     });
 
-    it("uploads nothing, and still signs out, when it can't copy the runner's config again", () => {
+    it("uploads nothing, and signs in to nothing, when it can't copy the runner's config at the end", () => {
       expect(step("main", base).status).toBe(0);
       // Not a file it can copy.
       mkdirSync(join(dir, "home/.config/seshi/config.toml"), { recursive: true });
       writeFileSync(log, "");
       const post = step("post", { ...base, ...stateEnv() });
       expect(post.status).toBe(0);
-      expect(post.out).toContain("could not copy the runner's seshi config again");
-      expect(read(log)).toBe("logout --server https://seshi.acme.com\n");
+      expect(post.out).toContain("could not copy the runner's seshi config");
+      expect(post.out).toContain("so it uploads nothing");
+      expect(read(log)).toBe("");
+      expect(configsLeft()).toEqual([]);
     });
 
     it("signs in, uploads and signs out with its own server and sign-in, whatever SESHI_SERVER and SESHI_TOKEN the job set", () => {
@@ -578,8 +589,8 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       const main = step("main", base);
       expect(main.status).toBe(0);
       expect(main.out).toContain("::warning title=seshi::seshi already captures sessions");
-      // It still signs in: the warning is for whoever runs the runner.
-      expect(read(log)).toContain("login --server");
+      // It still goes on: the warning is for whoever runs the runner.
+      expect(Object.keys(stateEnv())).toContain("STATE_server");
       // An earlier use's state folder in this job, with its hooks' state, is not the account's.
       const earlier = join(dir, "tmp", "seshi-state-x");
       mkdirSync(join(earlier, "seshi"), { recursive: true });
@@ -608,48 +619,51 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(read(log)).toBe("");
     });
 
-    it("uploads nothing, and still signs out, when the folder to upload from was lost", () => {
+    it("uploads nothing, and signs in to nothing, when the folder to upload from was lost", () => {
       expect(step("main", base).status).toBe(0);
       // Saved folder first and server last, so a write cut short loses the server instead.
       const names = read(base.GITHUB_STATE as string)
         .split("\n")
         .filter(Boolean)
         .map((line) => line.slice(0, line.indexOf("=")));
-      expect(names).toEqual([
-        "started",
-        "folder",
-        "agents",
-        "seshi",
-        "config",
-        "state_home",
-        "server",
-      ]);
+      expect(names).toEqual(["started", "folder", "agents", "seshi", "state_home", "server"]);
       writeFileSync(log, "");
       const { STATE_folder: _, ...state } = stateEnv();
       const post = step("post", { ...base, ...state });
       expect(post.status).toBe(0);
       expect(post.out).toContain("lost the folder to upload from");
-      expect(read(log)).not.toContain("upload");
-      expect(read(log)).toContain("logout --server https://seshi.acme.com");
+      expect(read(log)).toBe("");
     });
 
-    it("deletes its config folder, token and all, when signing in fails partway", () => {
-      const main = step("main", { ...base, FAKE_LOGIN_EXIT: "1" });
-      expect(main.status).toBe(0);
-      expect(main.out).toContain("did not sign in");
-      const tmp = readdirSync(base.RUNNER_TEMP as string);
-      expect(tmp.filter((name) => name.startsWith("seshi-config-"))).toEqual([]);
-      expect(read(base.GITHUB_STATE as string)).not.toContain("config=");
+    it("uploads nothing when the end step has no token", () => {
+      expect(step("main", base).status).toBe(0);
+      writeFileSync(log, "");
+      const post = step("post", { ...base, ...stateEnv(), INPUT_TOKEN: "" });
+      expect(post.status).toBe(0);
+      expect(post.out).toContain("had no token when the job ended");
+      expect(read(log)).toBe("");
+    });
+
+    it("signs out and deletes its config folder, token and all, when signing in fails partway", () => {
+      expect(step("main", base).status).toBe(0);
+      writeFileSync(log, "");
+      const post = step("post", { ...base, ...stateEnv(), FAKE_LOGIN_EXIT: "1" });
+      expect(post.status).toBe(0);
+      expect(post.out).toContain("did not sign in");
+      expect(read(log)).toBe(
+        "login --server https://seshi.acme.com --token -\nlogout --server https://seshi.acme.com\n",
+      );
+      expect(configsLeft()).toEqual([]);
+      expect(holdingToken(join(dir, "tmp"))).toEqual([]);
     });
 
     it("deletes its config folder even when signing out fails", () => {
       expect(step("main", base).status).toBe(0);
-      const state = stateEnv();
-      expect(existsSync(state.STATE_config as string)).toBe(true);
-      const post = step("post", { ...base, ...state, FAKE_LOGOUT_EXIT: "1" });
+      const post = step("post", { ...base, ...stateEnv(), FAKE_LOGOUT_EXIT: "1" });
       expect(post.status).toBe(0);
       expect(read(log)).toContain("logout --server https://seshi.acme.com");
-      expect(existsSync(state.STATE_config as string)).toBe(false);
+      expect(configsLeft()).toEqual([]);
+      expect(holdingToken(join(dir, "tmp"))).toEqual([]);
     });
 
     it("warns, and still signs out, when an upload fails", () => {
@@ -660,6 +674,7 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(post.out).toContain("::warning title=seshi::seshi upload --since");
       expect(post.out).toContain("exited 7");
       expect(read(log)).toContain("logout --server https://seshi.acme.com");
+      expect(configsLeft()).toEqual([]);
     });
   },
 );

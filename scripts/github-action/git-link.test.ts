@@ -1,9 +1,9 @@
-/** The action when git's config cannot be linked into its config folder, as it starts or as it
- * ends: it uploads nothing, since seshi would then miss git's rewrites of remote URLs, which
- * repository exclusions match. A file of its own: `symlinkSync` is made to fail, and `spawnSync`
- * to record calls, for the whole file. */
+/** The action when git's config cannot be linked into the config folder its end step uploads
+ * from: it signs in to nothing and uploads nothing, since seshi would then miss git's rewrites of
+ * remote URLs, which repository exclusions match. A file of its own: `symlinkSync` is made to
+ * fail, and `spawnSync` to record calls, for the whole file. */
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -61,19 +61,18 @@ function said(step: () => void): string[] {
   return lines;
 }
 
-it("uploads nothing when git's config cannot be linked", () => {
+it("installs and checks seshi without git's config, which only the end step links", () => {
   mkdirSync(join(dir, "home", ".config", "git"), { recursive: true });
   const lines = said(() => main(env));
-  expect(
-    lines.some((l) => l.includes("::warning") && l.includes("git's config could not be linked")),
-  ).toBe(true);
-  // Nothing installed or signed in: no command ran, and the step that signs out has nothing to do.
-  expect(spawned).toEqual([]);
-  expect(readFileSync(join(dir, "state"), "utf8")).toMatch(/^started=\d+\n$/);
-  expect(readFileSync(join(dir, "path"), "utf8")).toBe("");
+  expect(lines.some((l) => l.includes("::warning"))).toBe(false);
+  expect(spawned.map((call) => call.slice(1).join(" "))).toEqual([
+    expect.stringContaining("install.sh"),
+    "upload --help",
+  ]);
+  expect(readFileSync(join(dir, "state"), "utf8")).toContain("server=https://seshi.acme.com\n");
 });
 
-it("uploads nothing, and still signs out, when git's config made after the start cannot be linked", () => {
+it("signs in to nothing and uploads nothing when git's config can't be linked at the end", () => {
   said(() => main(env));
   // GitHub gives the end step what the start saved, as STATE_<name>.
   const state: Record<string, string> = {};
@@ -88,5 +87,6 @@ it("uploads nothing, and still signs out, when git's config made after the start
   expect(
     lines.some((l) => l.includes("::warning") && l.includes("could not link git's config")),
   ).toBe(true);
-  expect(spawned.map((call) => call[1])).toEqual(["logout"]);
+  expect(spawned).toEqual([]);
+  expect(readdirSync(join(dir, "tmp")).filter((n) => n.startsWith("seshi-config-"))).toEqual([]);
 });

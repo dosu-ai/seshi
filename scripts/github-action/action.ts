@@ -1,7 +1,8 @@
 /** seshi's GitHub Action (`action.yml` at the repository root): as the job starts it installs
- * seshi and signs in; when the job ends, a failed one too, it uploads the sessions of the agents
- * the job ran and signs out. Node runs this file as it is (node24 strips the types), so it uses
- * Node's own modules only. Nothing here fails the job: a problem is a warning. */
+ * seshi; when the job ends, a failed one too, it signs in, uploads the sessions of the agents the
+ * job ran and signs out, so no step of the job finds the token on disk. Node runs this file as it
+ * is (node24 strips the types), so it uses Node's own modules only. Nothing here fails the job: a
+ * problem is a warning. */
 
 import { spawnSync } from "node:child_process";
 import {
@@ -17,7 +18,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 type Env = Record<string, string | undefined>;
 
@@ -194,30 +195,24 @@ function linkGit(env: Env, dir: string): void {
   if (has) symlinkSync(git, link);
 }
 
-/** A CLI config folder of this use's own, so its sign-in neither replaces nor is signed out by
- * another seshi on the runner. It holds a copy of the runner's CLI config and a link to git's. */
-function jobConfig(env: Env): string {
-  const dir = ownFolder(env, "seshi-config");
-  mkdirSync(join(dir, "seshi"));
-  copyConfig(env, dir);
+/** Fills a CLI config folder of this use's own (`ownFolder`), so its sign-in neither replaces
+ * nor is signed out by another seshi on the runner: a copy of the runner's CLI config and, for
+ * an upload, a link to git's. */
+function fillConfig(env: Env, dir: string, git: boolean): void {
+  mkdirSync(join(dir, "seshi"), { recursive: true });
+  try {
+    copyConfig(env, dir);
+  } catch (error) {
+    throw new Error(`could not copy the runner's seshi config: ${(error as Error).message}`);
+  }
+  if (!git) return;
   try {
     linkGit(env, dir);
   } catch (error) {
     // Without it seshi misses its rewrites of remote URLs, which repository exclusions match:
     // upload nothing rather than miss one.
-    throw new Error(`git's config could not be linked for seshi: ${(error as Error).message}`);
+    throw new Error(`could not link git's config for seshi: ${(error as Error).message}`);
   }
-  return dir;
-}
-
-/** Whether a saved config folder is one this action made (`ownFolder`), so it may be changed. */
-function ownConfig(config: string): boolean {
-  return basename(config).startsWith("seshi-config-");
-}
-
-/** Deletes this use's own config folder and the token in it. */
-function dropConfig(config: string): void {
-  if (ownConfig(config)) rmSync(config, { recursive: true, force: true });
 }
 
 /** The job's environment for seshi, without the action's inputs (the token is one) or SESHI_TOKEN
@@ -310,7 +305,6 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
       warn(`no ${server ? "token" : "server"}: this job's sessions are not uploaded`);
       return;
     }
-    // Checked before signing in, so the end step can always sign out.
     checkedServer(server);
     const agents = agentNames(input(env, "agents"));
     const bad = agents.find((agent) => !/^[a-z0-9][a-z0-9-]*$/.test(agent));
@@ -321,34 +315,34 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     const baseUrl = input(env, "base-url");
     const mirror = baseUrl ? checkedMirror(baseUrl) : undefined;
     const version = releaseVersion(input(env, "version"), env.GITHUB_ACTION_REF);
-    const link = runLink(env);
-    const config = jobConfig(env);
-    const child = seshiEnv(env, { config, state }, server, link);
-    // Always a seshi of its own, never one on the PATH: that may be an earlier step's, and it would
-    // be handed the token.
+    // Always a seshi of its own, never one on the PATH: that may be an earlier step's, and the end
+    // step hands it the token.
     const bin = ownFolder(env, "seshi-bin");
-    const args = [join(ROOT, "scripts/install/install.sh"), "--dir", bin, "--no-modify-path"];
-    if (version) args.push("--version", version);
-    if (mirror) args.push("--base-url", mirror);
-    if (run("/bin/sh", args, child, { timeoutMs: TIME_LIMITS_MS.install }) !== 0) {
-      warn("seshi did not install: this job's sessions are not uploaded");
-      return;
+    const link = runLink(env);
+    // Installed and checked with the runner's seshi settings, in a config folder that holds no
+    // sign-in and is gone before the next step.
+    const config = ownFolder(env, "seshi-config");
+    let problem: string | undefined;
+    try {
+      fillConfig(env, config, false);
+      const child = seshiEnv(env, { config, state }, server, link);
+      const args = [join(ROOT, "scripts/install/install.sh"), "--dir", bin, "--no-modify-path"];
+      if (version) args.push("--version", version);
+      if (mirror) args.push("--base-url", mirror);
+      if (run("/bin/sh", args, child, { timeoutMs: TIME_LIMITS_MS.install }) !== 0) {
+        problem = "seshi did not install";
+      } else if (!uploadsIn(join(bin, "seshi"), child)) {
+        problem =
+          "the seshi installed is too old for this action (its upload takes no --in): set the action's version input to a newer release";
+      }
+    } finally {
+      rmSync(config, { recursive: true, force: true });
     }
-    const seshi = join(bin, "seshi");
-    if (!uploadsIn(seshi, child)) {
-      warn(
-        "the seshi installed is too old for this action (its upload takes no --in): set the action's version input to a newer release. This job's sessions are not uploaded",
-      );
+    if (problem) {
+      warn(`${problem}. This job's sessions are not uploaded`);
       return;
     }
     if (env.GITHUB_PATH) appendFileSync(env.GITHUB_PATH, `${bin}\n`);
-    const login = ["login", "--server", server, "--token", "-"];
-    if (run(seshi, login, child, { timeoutMs: TIME_LIMITS_MS.login, stdin: token }) !== 0) {
-      // A sign-in that failed partway may have saved the token, and no end step signs out.
-      dropConfig(config);
-      warn("seshi did not sign in: this job's sessions are not uploaded");
-      return;
-    }
     // Hooks in later steps label what they capture too.
     if (link) setIn(env.GITHUB_ENV, "SESHI_LABELS__RUN", link);
     // The folder first and the server last: a write cut short leaves the end step no server to
@@ -356,8 +350,7 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     setAllIn(env.GITHUB_STATE, {
       folder,
       agents: agents.join(","),
-      seshi,
-      config,
+      seshi: join(bin, "seshi"),
       state_home: state,
       server,
     });
@@ -368,52 +361,59 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
 
 export function post(env: Env = process.env, clock: () => number = Date.now): void {
   try {
-    const { STATE_seshi: seshi, STATE_config: config, STATE_server: server } = env;
+    const { STATE_seshi: seshi, STATE_server: server } = env;
     const state = env.STATE_state_home;
-    if (!seshi || !config || !state || !server) return;
-    if (!ownConfig(config)) {
-      // The action's token is never in such a folder, and signing it out could sign out the
-      // runner's own seshi.
-      warn(
-        `seshi's action was given a config folder not its own (${config}), so it uploads nothing and signs nothing out`,
-      );
-      return;
-    }
-    const child = seshiEnv(env, { config, state }, server, runLink(env));
-    const since = sinceFor(Number(env.STATE_started) || clock());
-    const agents = agentNames(env.STATE_agents ?? "");
+    if (!seshi || !state || !server) return;
     const folder = env.STATE_folder;
     // Without its folder, an upload would take every session since the action started.
-    let skip = folder ? undefined : "lost the folder to upload from";
-    if (!skip) {
-      // Again: a step may have changed the runner's config since (`seshi capture off --path`
-      // writes it), or made git's.
-      try {
-        copyConfig(env, config);
-      } catch (error) {
-        skip = `could not copy the runner's seshi config again: ${(error as Error).message}`;
-      }
-      if (!skip) {
-        try {
-          linkGit(env, config);
-        } catch (error) {
-          skip = `could not link git's config for seshi: ${(error as Error).message}`;
-        }
-      }
+    if (!folder) {
+      warn("seshi's action lost the folder to upload from, so it uploads nothing");
+      return;
     }
-    if (!folder || skip) {
-      warn(`seshi's action ${skip}, so it uploads nothing`);
-    } else {
+    // GitHub gives the end step the inputs too.
+    const token = input(env, "token");
+    if (!token) {
+      warn("seshi's action had no token when the job ended, so it uploads nothing");
+      return;
+    }
+    console.log(`::add-mask::${escapeMessage(token)}`);
+    const since = sinceFor(Number(env.STATE_started) || clock());
+    const agents = agentNames(env.STATE_agents ?? "");
+    const config = ownFolder(env, "seshi-config");
+    const child = seshiEnv(env, { config, state }, server, runLink(env));
+    let tried = false;
+    try {
+      // The runner's settings and git's config as they are now: a step may have changed them
+      // (`seshi capture off --path` writes the runner's config) or made git's.
+      try {
+        fillConfig(env, config, true);
+      } catch (error) {
+        warn(`seshi's action ${(error as Error).message}, so it uploads nothing`);
+        return;
+      }
+      // Tried at all, a sign-in may have saved the token: signed out of below.
+      tried = true;
+      const login = ["login", "--server", server, "--token", "-"];
+      if (run(seshi, login, child, { timeoutMs: TIME_LIMITS_MS.login, stdin: token }) !== 0) {
+        warn("seshi did not sign in: this job's sessions are not uploaded");
+        return;
+      }
       for (const agent of agents.length ? agents : [undefined]) {
         const args = uploadArgs(since, folder, agent);
         const status = run(seshi, args, child, { timeoutMs: TIME_LIMITS_MS.upload });
         if (status !== 0) warn(`seshi ${args.join(" ")} exited ${status}`);
       }
+    } finally {
+      // RUNNER_TEMP is emptied after the job, but leave no token behind should it not be, nor
+      // should signing out fail or anything above throw.
+      try {
+        if (tried) {
+          run(seshi, ["logout", "--server", server], child, { timeoutMs: TIME_LIMITS_MS.logout });
+        }
+      } finally {
+        rmSync(config, { recursive: true, force: true });
+      }
     }
-    // RUNNER_TEMP is emptied after the job, but leave no token behind should it not be, nor
-    // should signing out fail.
-    run(seshi, ["logout", "--server", server], child, { timeoutMs: TIME_LIMITS_MS.logout });
-    dropConfig(config);
   } catch (error) {
     warn(`seshi's action: ${(error as Error).message}`);
   }
