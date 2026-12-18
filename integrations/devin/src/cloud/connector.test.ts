@@ -271,13 +271,11 @@ const shellWithOutput = (key: string, preview: string): Json[] => [
   ),
 ];
 
+const SOURCE: Json = { token: "cog_test", org_id: "org-1", api_url: "https://devin.test" };
 /** A source that downloads full outputs (`full_output = true`). */
-const FULL_OUTPUT: Json = {
-  token: "cog_test",
-  org_id: "org-1",
-  api_url: "https://devin.test",
-  full_output: true,
-};
+const FULL_OUTPUT: Json = { ...SOURCE, full_output: true };
+/** Untouched for days: outside the first poll's lookback, so not listed. */
+const OLD = T0 - 3 * 86_400_000;
 
 class FakeContext {
   submitted: Envelope[] = [];
@@ -294,7 +292,7 @@ class FakeContext {
 
   constructor(
     readonly devin: FakeDevin,
-    readonly config: Json = { token: "cog_test", org_id: "org-1", api_url: "https://devin.test" },
+    readonly config: Json = SOURCE,
   ) {}
 
   context(): ConnectorContext {
@@ -563,6 +561,110 @@ describe("devin-cloud source", () => {
     expect(devin.lookups.sort()).toEqual(["devin-parent1", "devin-theirs"]);
     // Another member's session is never opened.
     expect(devin.replays).not.toContain("devin-theirs");
+  });
+
+  test("a parent read for its repositories counts toward max_sessions", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p1", { at: OLD });
+    devin.add("devin-p2", { at: OLD });
+    devin.add("devin-c1", { at: T0, updates: childUpdates("p1") });
+    devin.add("devin-c2", { at: T0 + 1000, updates: childUpdates("p2") });
+    const ctx = new FakeContext(devin, { ...SOURCE, max_sessions: 2 });
+    expect(await ctx.poll()).toEqual({ more: true });
+    expect(devin.replays).toEqual(["devin-c1", "devin-p1"]);
+    expect(readDevinCloudCursor(ctx.cursor).window).toBeUndefined();
+    expect(await ctx.poll()).toEqual({});
+    expect(devin.replays).toEqual(["devin-c1", "devin-p1", "devin-c2", "devin-p2"]);
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c1", "devin-c2"]);
+    expect(readDevinCloudCursor(ctx.cursor).window).toBeDefined();
+  });
+
+  test("with one read a poll, a child's unread parent is read before the child again", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p1", { at: OLD });
+    devin.add("devin-c1", { at: T0, updates: childUpdates("p1") });
+    const ctx = new FakeContext(devin, { ...SOURCE, max_sessions: 1 });
+    const reads: string[][] = [];
+    const windows: (string | undefined)[] = [];
+    for (let i = 0; i < 3; i++) {
+      const before = devin.replays.length;
+      await ctx.poll();
+      reads.push(devin.replays.slice(before));
+      windows.push(readDevinCloudCursor(ctx.cursor).window);
+    }
+    expect(reads).toEqual([["devin-c1"], ["devin-p1"], ["devin-c1"]]);
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c1"]);
+    expect(windows.map((w) => w !== undefined)).toEqual([false, false, true]);
+    expect(readDevinCloudCursor(ctx.cursor).pending).toEqual([]);
+  });
+
+  test("a child waiting on an unread parent is left out with it, unread", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p1", {
+      at: OLD,
+      updates: [
+        user("Go.", 0),
+        ev(
+          {
+            sessionUpdate: "agent_message",
+            messageId: "m",
+            content: [{ type: "text", text: "ok" }],
+          },
+          1,
+          { "cognition.ai/repo": "acme/secret" },
+        ),
+      ],
+    });
+    devin.add("devin-c1", { at: T0, updates: childUpdates("p1") });
+    const ctx = new FakeContext(devin, { ...SOURCE, max_sessions: 1 });
+    ctx.exclude = ["github.com/acme/secret"];
+    await ctx.poll();
+    expect(devin.replays).toEqual(["devin-c1"]);
+    await ctx.poll();
+    expect(devin.replays).toEqual(["devin-c1", "devin-p1"]);
+    expect(ctx.submitted).toEqual([]);
+    expect(ctx.excludedCount).toBe(2);
+    expect(readDevinCloudCursor(ctx.cursor).sessions["devin-c1"]?.excluded).toBe(
+      "github.com/acme/secret",
+    );
+    await ctx.poll();
+    expect(devin.replays).toHaveLength(2);
+  });
+
+  test("children listed before their parent are all stored, more than a poll reads", async () => {
+    const devin = new FakeDevin();
+    for (let i = 0; i < 3; i++)
+      devin.add(`devin-c${i}`, { at: T0 + i * 1000, updates: childUpdates("p1") });
+    devin.add("devin-p1", { at: T0 + 10_000 });
+    const ctx = new FakeContext(devin, { ...SOURCE, max_sessions: 2 });
+    expect(await ctx.poll()).toEqual({ more: true });
+    expect(devin.replays).toEqual(["devin-c0", "devin-p1"]);
+    expect(await ctx.poll()).toEqual({});
+    expect(devin.replays).toHaveLength(4);
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual([
+      "devin-p1",
+      "devin-c0",
+      "devin-c1",
+      "devin-c2",
+    ]);
+  });
+
+  test("an unread parent is read once a poll, even when its read fails", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p1", { at: OLD });
+    devin.add("devin-c1", { at: T0, updates: childUpdates("p1") });
+    devin.add("devin-c2", { at: T0 + 1000, updates: childUpdates("p1") });
+    devin.stall.add("devin-p1");
+    const ctx = new FakeContext(devin);
+    ctx.options = { timeoutMs: 30 };
+    await ctx.poll();
+    expect(devin.replays).toEqual(["devin-c1", "devin-p1", "devin-c2"]);
+    expect(ctx.submitted).toEqual([]);
+    expect(readDevinCloudCursor(ctx.cursor).pending.sort()).toEqual(["devin-c1", "devin-c2"]);
+    devin.stall.clear();
+    await ctx.poll();
+    expect(devin.replays.slice(3)).toEqual(["devin-p1", "devin-c1", "devin-c2"]);
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c1", "devin-c2"]);
   });
 
   test("a session to read again that is no longer listed is let go", async () => {

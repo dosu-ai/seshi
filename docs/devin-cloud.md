@@ -66,7 +66,8 @@ Devin does not name, such as one an environment clones on its own, cannot be mat
 
 A child session follows its parent: it is matched by the parent's repositories too, and left
 out when the parent is. Its parent is read first; one this source has not read is looked up, and
-read for its repositories only if the member started it.
+read for its repositories only if the member started it. That read counts toward
+`max_sessions`.
 
 A session whose repository `[capture] exclude` names is not stored, and stays out for good, even
 after the entry is removed: Devin replays a whole session, so reading it later would bring back
