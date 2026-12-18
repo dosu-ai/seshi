@@ -3248,9 +3248,14 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
       const id = "ses_removed";
       const doc = session(id, Date.now() - DAY);
       writeOpencodeDb(database(), [doc]);
-      const stop = () =>
+      // A later turn's export has more in it: the same call moments later is a copy of the hook.
+      const stop = (more: OpencodeExport["messages"] = []) =>
         machine.seshi(["hook", "opencode", "Stop"], {
-          stdin: JSON.stringify({ session_id: id, cwd: project, export: doc }),
+          stdin: JSON.stringify({
+            session_id: id,
+            cwd: project,
+            export: { ...doc, messages: [...doc.messages, ...more] },
+          }),
         });
       expect((await stop()).code).toBe(0);
       expect(existsSync(copy(id))).toBe(true);
@@ -3258,7 +3263,7 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
       machine.cliConfig(
         `server = "${server.url}"\nuser = "${OWNER}"\n[capture]\nexclude = [${JSON.stringify(project)}]\n`,
       );
-      expect((await stop()).code).toBe(0);
+      expect((await stop([turn(Date.now())])).code).toBe(0);
       expect(existsSync(copy(id))).toBe(false);
       await daemon();
       expect(state().sessions[`opencode:${id}`]?.excluded?.entry).toBe(project);
@@ -3285,9 +3290,14 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
     const key = `opencode:${id}`;
     const doc = session(id, Date.now() - DAY);
     writeOpencodeDb(database(), [doc]);
-    const stop = () =>
+    // A later turn's export has more in it: the same call moments later is a copy of the hook.
+    const stop = (more: OpencodeExport["messages"] = []) =>
       machine.seshi(["hook", "opencode", "Stop"], {
-        stdin: JSON.stringify({ session_id: id, cwd: project, export: doc }),
+        stdin: JSON.stringify({
+          session_id: id,
+          cwd: project,
+          export: { ...doc, messages: [...doc.messages, ...more] },
+        }),
       });
     expect((await stop()).code).toBe(0);
     expect((await daemon()).summary.uploaded).toBe(1);
@@ -3296,7 +3306,7 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
     st.sessions[key].excluded = { at: "2026-01-01T00:00:00Z", message: "excluded" };
     st.sessions[key].first_seen = "2026-01-01T00:00:00Z";
     writeFileSync(join(stateDir(), "state.json"), JSON.stringify(st), { mode: 0o600 });
-    expect((await stop()).code).toBe(0);
+    expect((await stop([turn(Date.now())])).code).toBe(0);
     expect(existsSync(copy(id))).toBe(false);
     await daemon();
     expect(state().sessions[key]).toMatchObject({ excluded: { message: "excluded" } });
