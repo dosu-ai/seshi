@@ -258,6 +258,7 @@
     "packages/ts/pipeline": {
       "name": "@seshi/pipeline",
       "dependencies": {
+        "@seshi/config": "workspace:*",
         "@seshi/formats": "workspace:*",
         "@seshi/model": "workspace:*",
         "@seshi/redact": "workspace:*",

@@ -1186,11 +1186,12 @@ export function createApp(instance: Instance) {
     if (url.searchParams.has("owner")) {
       throw new HttpError(400, "bad_query", "owner: this feed is every owner's; use /v1/changes");
     }
+    const since = timeParam(url, "since");
     return fromSearch((search) =>
       search.changes(
         {
           after: url.searchParams.get("after") ?? undefined,
-          since: url.searchParams.get("since") ?? undefined,
+          ...(since !== undefined ? { since } : {}),
           limit: intParam(url, "limit", FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT),
         },
         { signal: request.signal },

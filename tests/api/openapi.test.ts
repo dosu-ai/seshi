@@ -1907,6 +1907,11 @@ describe("every owner's change feed", () => {
       (await call("GET", `/v1/changes/all?after=${encodeURIComponent(cursor)}`, as)).status,
     ).toBe(200);
     expect((await call("GET", "/v1/changes/all?since=2020-01-01T00:00:00Z", as)).status).toBe(200);
+    // Read as /v1/changes reads it.
+    expect((await call("GET", "/v1/changes/all?since=2020-01-01", as)).status).toBe(200);
+    expect((await call("GET", "/v1/changes/all?since=7", as)).body).toMatchObject({
+      error: { code: "bad_query", message: "since is not a date or a time with its offset" },
+    });
     for (const bad of ["after=nope", "since=yesterday", "limit=0", "owner=acme"]) {
       expect((await call("GET", `/v1/changes/all?${bad}`, as)).status, bad).toBe(400);
     }
