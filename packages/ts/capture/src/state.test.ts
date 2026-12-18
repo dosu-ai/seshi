@@ -375,6 +375,12 @@ describe("forgetting skipped backfills' records of chats gone from a store", () 
     const uploaded = { ...record("retracting", "t1"), sent: true, secret: "test-secret" };
     state.sessions["fake:retracting"] = uploaded;
     state.sessions["other:gone"] = { ...record("gone", "t1"), agent: "other" };
+    // Kept out by the exclude list: a listing that misses it (seshi's copy newer than the store)
+    // must not let a later run judge it as new.
+    state.sessions["fake:excluded"] = {
+      ...record("excluded", "t1"),
+      excluded: { at: "t1", message: "the org excludes acme/app", entry: "acme/app" },
+    };
     const before = backfillSkips(state);
     // Meanwhile another run records a chat it found, and one again.
     state.sessions["fake:new"] = record("new", "t2");
@@ -384,6 +390,7 @@ describe("forgetting skipped backfills' records of chats gone from a store", () 
     forgetBackfillsGone(state, before, new Map([["fake", new Set(["there"])]]));
     expect(Object.keys(state.sessions).sort()).toEqual([
       "fake:again",
+      "fake:excluded",
       "fake:new",
       "fake:retracting",
       "fake:there",

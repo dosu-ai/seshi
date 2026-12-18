@@ -406,7 +406,8 @@ export function backfillSkips(state: CaptureState): Map<string, string> {
 }
 
 /** Forget each of `before` whose agent's store `inStore` lists without it. One made again since
- * stays: the listing may predate it. */
+ * stays: the listing may predate it. So does an excluded one, as the sweep keeps it: forgotten, a
+ * later run would judge it as new, and the listing leaves out a chat whose copy here is newer. */
 export function forgetBackfillsGone(
   state: CaptureState,
   before: ReadonlyMap<string, string>,
@@ -415,7 +416,7 @@ export function forgetBackfillsGone(
   for (const [key, at] of before) {
     const session = state.sessions[key];
     if (!session || session.path !== undefined || session.backfill_skipped !== at) continue;
-    if (session.retract === "pending") continue;
+    if (session.retract === "pending" || session.excluded !== undefined) continue;
     if (inStore.get(session.agent)?.has(session.session_id) === false) delete state.sessions[key];
   }
 }
