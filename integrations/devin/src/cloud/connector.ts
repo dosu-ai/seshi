@@ -93,7 +93,8 @@ interface SessionEntry {
   /** Why it was let go after `READ_ATTEMPTS` failed reads: not read again, nor as a parent
    * with no repositories stored, until its activity moves. */
   unread?: string;
-  /** The session whose read it waits for: its parent, or one further up. */
+  /** The session whose read it waits for: its parent, or one further up. Kept when it is let
+   * go with that one. */
   waits?: string;
   /** The exclude entry that passed it over: it is never read again. */
   excluded?: string;
@@ -392,7 +393,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             const e = cursor.sessions[k] as SessionEntry;
             tally.unread++;
             pending.delete(k);
-            delete e.waits;
             seenNow(k, e);
             e.at = ctx.now().toISOString();
             released.add(k);
@@ -469,6 +469,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           } else {
             // Let go, and what its children need of it, its repositories, was never stored.
             if (known?.unread !== undefined) return { unread: parent };
+            // Let go with the session it waited for, still so: not read in its place.
+            const waited = known?.waits !== undefined ? cursor.sessions[known.waits] : undefined;
+            if (waited?.unread !== undefined && waited.repos === undefined) {
+              return { unread: known?.waits as string };
+            }
             // Read this poll and failed: the child waits for it.
             if (handled.has(parent)) return { wait: parent };
             const earlier = lookedUp.get(parent);
@@ -632,6 +637,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               // Let go with it, until its own activity moves.
               tally.unread++;
               pending.delete(key);
+              entry.waits = verdict.unread;
               const seen = activity(session);
               if (seen) entry.seen = seen;
               ctx.log.info(
