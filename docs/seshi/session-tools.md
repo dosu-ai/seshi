@@ -534,8 +534,8 @@ The API builds each query's views from the caller, never from the statement:
 
 1. `caller(request, "sql")` gives the principal; `viewerFor` gives `everything` (admin, service)
    or the owners the caller is (`aliases.storedAs`), as for search.
-2. `since` and `until` are parsed by the API (ISO dates or durations like `7d`) into two
-   instants.
+2. `since` and `until` are parsed by the API (a date, a time with its offset, or an age like
+   `7d`) into two instants.
 3. `sqlViews(engine, viewer, window, tables)` writes the three views. Owner names are checked
    against the owner pattern, then quoted with the existing `sqlString`; instants are written as
    literals in the engine's form; table locations come from the active generation in `meta` (or
@@ -889,8 +889,8 @@ claude mcp add seshi -- seshi mcp
   "owner":  {"type": "string"}, "agent": {"type": "string"}, "repo": {"type": "string"},
   "branch": {"type": "string"}, "model": {"type": "string"},
   "labels": {"type": "object", "additionalProperties": {"type": "string"}},
-  "since":  {"type": "string", "default": "7d", "description": "ISO date or duration (7d, 24h)"},
-  "until":  {"type": "string"},
+  "since":  {"type": "string", "description": "a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d, 24h); by default the 7 days before until, or before now"},
+  "until":  {"type": "string", "description": "a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d, 24h)"},
   "limit":  {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
   "after":  {"type": "string", "description": "the cursor from the last page"}}}
 ```
@@ -921,8 +921,8 @@ claude mcp add seshi -- seshi mcp
   "owner":   {"type": "string"}, "agent": {"type": "string"}, "repo": {"type": "string"},
   "branch":  {"type": "string"}, "model": {"type": "string"},
   "labels":  {"type": "object", "additionalProperties": {"type": "string"}},
-  "since":   {"type": "string", "description": "ISO date or duration (7d, 24h)"},
-  "until":   {"type": "string"},
+  "since":   {"type": "string", "description": "a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d, 24h)"},
+  "until":   {"type": "string", "description": "a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d, 24h)"},
   "sort":    {"enum": ["relevance", "recent"], "default": "relevance"},
   "limit":   {"type": "integer", "minimum": 1, "maximum": 20, "default": 10},
   "matches": {"type": "integer", "minimum": 1, "maximum": 5, "default": 3}}}
@@ -933,8 +933,8 @@ claude mcp add seshi -- seshi mcp
 ```json
 {"type": "object", "required": ["sql"], "properties": {
   "sql":      {"type": "string", "maxLength": 16384, "description": "one SELECT over sessions, events and llm_calls"},
-  "since":    {"type": "string", "default": "30d"},
-  "until":    {"type": "string"},
+  "since":    {"type": "string", "description": "a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (30d, 12h): the views hold the sessions overlapping since → until; 30 days by default, at most 400"},
+  "until":    {"type": "string", "description": "a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (30d, 12h); now by default"},
   "max_rows": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 200}}}
 ```
 
