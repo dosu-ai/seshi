@@ -377,9 +377,7 @@ function whenArg(value: string | undefined, name: string): string | undefined {
   if (value === undefined) return undefined;
   const at = timeOrAge(value, new Date());
   if (at === undefined) {
-    throw new UsageError(
-      `--${name} must be a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d, 12h)`,
-    );
+    throw new UsageError(`--${name} must be a time (2026-11-01, RFC 3339) or an age (7d, 12h)`);
   }
   return at;
 }

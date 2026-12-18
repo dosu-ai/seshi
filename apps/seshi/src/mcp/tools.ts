@@ -325,11 +325,7 @@ function problemOf(name: string, value: unknown, schema: JsonSchema): string | u
 function when(value: unknown, name: string, now: Date): string | undefined {
   if (value === undefined || value === null) return undefined;
   const at = timeOrAge(value as string, now);
-  if (at === undefined) {
-    throw new BadArguments(
-      `${name} must be a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d)`,
-    );
-  }
+  if (at === undefined) throw new BadArguments(`${name} must be an ISO date or a duration (7d)`);
   return at;
 }
 

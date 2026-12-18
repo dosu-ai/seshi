@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { capturePaths, readState } from "@seshi/capture";
 import { HttpSeshi, ServerError } from "@seshi/client";
-import { findServerConfig, parseDuration, parseTime } from "@seshi/config";
+import { findServerConfig, parseDuration } from "@seshi/config";
 import type { Instance } from "@seshi/instance";
 import {
   type EventRole,
@@ -93,10 +93,10 @@ class UsageProblem extends Error {}
 export function timeArg(value: string, name: string, now: Date): string {
   const ago = parseDuration(value);
   if (ago !== undefined) return new Date(now.getTime() - ago).toISOString();
-  const ms = parseTime(value);
-  if (ms === undefined) {
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) {
     throw new UsageProblem(
-      `--${name} must be a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d, 12h)`,
+      `--${name} must be a time (2026-11-01, an RFC 3339 time) or an age (7d, 12h)`,
     );
   }
   return new Date(ms).toISOString();

@@ -119,7 +119,7 @@ At startup, `seshi mcp` builds the `sql` tool description (~4,500 characters) dy
 | Parameter | Description |
 |---|---|
 | `sql` | Read-only `SELECT` statement (maximum 16 KiB). |
-| `since`, `until` | A date, an RFC 3339 timestamp with its offset, or a relative duration (for example, `2026-11-01`, `2026-11-01T10:00:00Z`, `30d`, `12h`). Views include sessions overlapping this window (default: last 30 days; maximum: 400 days). |
+| `since`, `until` | ISO 8601 timestamp or relative duration (for example, `30d`, `12h`). Views include sessions overlapping this window (default: last 30 days; maximum: 400 days). |
 | `max_rows` | Maximum rows returned (default: `200`; maximum: `1000`). |
 
 ### Output and truncation
