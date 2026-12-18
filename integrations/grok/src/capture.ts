@@ -93,24 +93,15 @@ const SHARED = claudeStyleHooks({
 
 const ID = /^[\w.-]+$/;
 
-/** Whether the session's `summary.json` says it is a subagent's. */
-function isSubagent(folder: string): boolean {
-  try {
-    const summary: unknown = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
-    return isObject(summary) && summary.session_kind === "subagent";
-  } catch {
-    return false;
-  }
-}
-
-/** Whether a subagent folder's `meta.json` names `id` as the session the subagent ran in (a
- * resumed subagent runs in a session other than its own id). */
-function runsIn(folder: string, id: string): boolean {
+/** A resumed subagent can run in a different session from its own ID. */
+function resumedIn(folder: string): string | undefined {
   try {
     const meta: unknown = JSON.parse(readFileSync(join(folder, "meta.json"), "utf8"));
-    return isObject(meta) && meta.child_session_id === id;
+    return isObject(meta) && typeof meta.child_session_id === "string"
+      ? meta.child_session_id
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -123,37 +114,68 @@ function sessionsIn(group: string): string[] {
   }
 }
 
-/** The session in `group` whose folder holds `subagents/<id>/`, or, with `resumed`, one with a
- * subagent record that names `id` as where it ran. */
-function startedIn(group: string, id: string, resumed: boolean): string | undefined {
-  const sessions = sessionsIn(group).filter((session) => session !== id);
-  const named = sessions.find((session) => existsSync(join(group, session, "subagents", id)));
-  if (named || !resumed) return named;
-  return sessions.find((session) =>
-    sessionsIn(join(group, session, "subagents")).some((subagent) =>
-      runsIn(join(group, session, "subagents", subagent), id),
-    ),
-  );
+type Parents = Map<string, { parent: string; group: string; resumed: boolean }[]>;
+
+/** A parent can record its child before the child has a summary, including
+ * a resumed child or one filed in a different working directory's group. */
+function indexParents(root: string, singleGroup?: string): Parents {
+  const parents: Parents = new Map();
+  for (const group of singleGroup ? [singleGroup] : sessionsIn(root)) {
+    // Keep a manual export's index limited to recognizable session groups.
+    if (
+      !singleGroup &&
+      basename(root) !== "sessions" &&
+      groupFolder(join(root, group)) === undefined
+    )
+      continue;
+    const folder = join(root, group);
+    for (const parent of sessionsIn(folder)) {
+      if (!ID.test(parent)) continue;
+      const children = join(folder, parent, "subagents");
+      const add = (id: string, resumed: boolean) => {
+        if (id === parent) return;
+        const matches = parents.get(id) ?? [];
+        matches.push({ parent, group, resumed });
+        parents.set(id, matches);
+      };
+      for (const child of sessionsIn(children)) {
+        add(child, false);
+        const resumed = resumedIn(join(children, child));
+        if (resumed && resumed !== child) add(resumed, true);
+      }
+    }
+  }
+  return parents;
 }
 
-/** The session that started `id`: the one beside it whose folder holds `subagents/<id>/`, or, for
- * a subagent's session only, one with a subagent record that names `id` as where it ran. A
- * subagent that ran in another folder is filed in that folder's group, so a subagent's parent is
- * looked for in every group. */
-export function parentOf(log: string, id: string): string | undefined {
-  if (!ID.test(id)) return undefined;
-  const group = dirname(dirname(log));
-  const named = startedIn(group, id, false);
-  if (named || !isSubagent(join(group, id))) return named;
-  const root = dirname(group);
-  const others = sessionsIn(root)
-    .filter((other) => other !== basename(group))
-    .map((other) => join(root, other));
+// A sweep identifies files synchronously. Share one index during that walk
+// and discard it before another turn can observe new parent records.
+const walks = new Map<string, Parents>();
+function parentsDuringWalk(root: string): Parents {
+  const existing = walks.get(root);
+  if (existing) return existing;
+  const parents = indexParents(root);
+  walks.set(root, parents);
+  queueMicrotask(() => walks.delete(root));
+  return parents;
+}
+
+export function parentOf(log: string, id: string, walking = false): string | undefined {
+  if (!ID.test(id) || id === "." || id === "..") return undefined;
+  const folder = dirname(dirname(log));
+  const root = dirname(folder);
+  const grouped = basename(root) === "sessions" || groupFolder(folder) !== undefined;
+  const parents = !grouped
+    ? indexParents(root, basename(folder))
+    : walking
+      ? parentsDuringWalk(root)
+      : indexParents(root);
+  const matches = parents.get(id);
+  if (!matches) return undefined;
   for (const resumed of [false, true]) {
-    for (const where of resumed ? [group, ...others] : others) {
-      const parent = startedIn(where, id, resumed);
-      if (parent) return parent;
-    }
+    const same = matches.find((m) => m.resumed === resumed && m.group === basename(folder));
+    const found = same ?? matches.find((m) => m.resumed === resumed);
+    if (found) return found.parent;
   }
   return undefined;
 }
@@ -218,7 +240,7 @@ export function identifyGrokLog(path: string, head: string): TranscriptInfo | nu
   const { session, micros } = firstUpdate(head);
   if (session !== id) return null;
   const cwd = groupFolder(dirname(dirname(path)));
-  const parent = parentOf(path, id);
+  const parent = parentOf(path, id, true);
   return {
     session_id: id,
     ...(cwd ? { cwd } : {}),

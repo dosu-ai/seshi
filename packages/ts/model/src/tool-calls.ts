@@ -4,6 +4,19 @@
 
 export const TOOL_CALL_MARKER = "[redacted:tool-call]";
 
+export const GROK_NOTE_OPEN = "<system-reminder>";
+
+/** Tool output may quote even a whole line containing a closing tag. Only
+ * the text before the first note in the block is unambiguously the user's. */
+export function redactGrokNotes(text: string): string {
+  const at = text.indexOf(GROK_NOTE_OPEN);
+  if (at < 0) return text;
+  const prefix = text.slice(0, at);
+  return prefix.trim()
+    ? `${prefix}${GROK_NOTE_OPEN}${TOOL_CALL_MARKER}`
+    : `${GROK_NOTE_OPEN}\n${TOOL_CALL_MARKER}`;
+}
+
 type Json = Record<string, unknown>;
 
 const NOTHING: ReadonlySet<string> = new Set();

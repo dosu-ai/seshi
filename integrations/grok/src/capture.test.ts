@@ -79,6 +79,23 @@ describe("grok's hooks", () => {
     });
   });
 
+  it("keeps a parent link in a manually exported group", () => {
+    const group = join(home, "exports", GROUP);
+    const child = join(group, SUBAGENT, "updates.jsonl");
+    mkdirSync(join(group, SESSION, "subagents", SUBAGENT), { recursive: true });
+    mkdirSync(join(group, SUBAGENT), { recursive: true });
+    writeFileSync(child, first(SUBAGENT));
+    expect(identifyGrokLog(child, first(SUBAGENT))?.parent_session_id).toBe(SESSION);
+    const other = join(
+      home,
+      "exports",
+      encodeURIComponent("/repo/other"),
+      SUBAGENT,
+      "updates.jsonl",
+    );
+    expect(identifyGrokLog(other, first(SUBAGENT))?.parent_session_id).toBe(SESSION);
+  });
+
   it("links a subagent's session to the one whose folder records it", () => {
     const payload = { ...base(SUBAGENT, "SubagentStop"), transcript_path: log(SUBAGENT) };
     expect(parse("SubagentStop", payload)).toEqual({
@@ -110,8 +127,8 @@ describe("a resumed subagent", () => {
       }),
     );
     const payload = { ...base(resumed, "SubagentStop"), transcript_path: log(resumed) };
-    // Only a session that says it is a subagent's is looked for in its siblings' records.
-    expect(parse("SubagentStop", payload).captures[0]?.parent_session_id).toBeUndefined();
+    expect(parse("SubagentStop", payload).captures[0]?.parent_session_id).toBe(SESSION);
+    expect(identifyGrokLog(log(resumed), first(resumed))?.parent_session_id).toBe(SESSION);
     writeFileSync(summary, JSON.stringify({ session_kind: "subagent" }));
     expect(parse("SubagentStop", payload).captures[0]?.parent_session_id).toBe(SESSION);
   });
@@ -128,8 +145,10 @@ describe("a subagent that ran in another folder", () => {
       recursive: true,
     });
     const payload = { ...base(id, "SubagentStop"), cwd: folder };
-    // Only a session that says it is a subagent's is looked for in other groups.
-    expect(parse("SubagentStop", payload).captures[0]?.parent_session_id).toBeUndefined();
+    expect(parse("SubagentStop", payload).captures[0]?.parent_session_id).toBe(SESSION);
+    expect(identifyGrokLog(join(dir, "updates.jsonl"), first(id))?.parent_session_id).toBe(SESSION);
+    writeFileSync(join(dir, "summary.json"), "{");
+    expect(parse("SubagentStop", payload).captures[0]?.parent_session_id).toBe(SESSION);
     writeFileSync(join(dir, "summary.json"), JSON.stringify({ session_kind: "subagent" }));
     expect(parse("SubagentStop", payload).captures[0]).toMatchObject({
       transcript_path: join(dir, "updates.jsonl"),

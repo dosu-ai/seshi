@@ -68,12 +68,12 @@ describe("grok's redact_tool_calls pass", () => {
     expect(out).toContain("<system-reminder>");
   });
 
-  it("blanks a note to the model later in the person's text, keeping the text around it", () => {
+  it("blanks a note to the model later in the person's text, keeping only the prefix", () => {
     const text =
       "Fix the build.\n<system-reminder>\nThe task printed: hunter2\n</system-reminder>\nThanks.";
     expect(said(redactGrokToolCalls(prompt({ type: "text", text })))).toEqual({
       type: "text",
-      text: "Fix the build.\n<system-reminder>[redacted:tool-call]</system-reminder>\nThanks.",
+      text: "Fix the build.\n<system-reminder>[redacted:tool-call]",
     });
   });
 
@@ -81,16 +81,17 @@ describe("grok's redact_tool_calls pass", () => {
     // A note's tool output (a grep hit) can quote the tag that closes it.
     const quoted = 'src.ts: const close = "</system-reminder>"; SECRET=hunter2';
     const note = `<system-reminder>\nTask output:\n${quoted}\n</system-reminder>`;
-    const blanked = "<system-reminder>[redacted:tool-call]</system-reminder>";
+    const blanked = "<system-reminder>[redacted:tool-call]";
     for (const [text, kept] of [
       [note, "<system-reminder>\n[redacted:tool-call]"],
-      [`Look.\n${note}\nThanks.`, `Look.\n${blanked}\nThanks.`],
+      [`Look.\n${note}\nThanks.`, `Look.\n${blanked}`],
       // A note after the last one grok closed is blanked to the end.
-      [
-        `Look.\n${note}\nThanks.\n<system-reminder>\nSECRET=hunter2`,
-        `Look.\n${blanked}\nThanks.\n<system-reminder>[redacted:tool-call]`,
-      ],
+      [`Look.\n${note}\nThanks.\n<system-reminder>\nSECRET=hunter2`, `Look.\n${blanked}`],
       ["Look.\n<system-reminder>\nSECRET=hunter2", "Look.\n<system-reminder>[redacted:tool-call]"],
+      [
+        "Look.\n<system-reminder>\nquoted:\n</system-reminder>\nSECRET=hunter2",
+        `Look.\n${blanked}`,
+      ],
       // Left open, a note's quoted closing tag is not where it ends.
       [
         "Look.\n<system-reminder>\nTask output: grep: '</system-reminder>' SECRET=hunter2",
@@ -145,7 +146,7 @@ describe("grok's redact_tool_calls pass", () => {
 
   it("blanks a note in a prompt that is a string or a wrapped block too", () => {
     const text = "Look.\n<system-reminder>\nSECRET=hunter2\n</system-reminder>";
-    const kept = "Look.\n<system-reminder>[redacted:tool-call]</system-reminder>";
+    const kept = "Look.\n<system-reminder>[redacted:tool-call]";
     expect(said(redactGrokToolCalls(prompt(text)))).toBe(kept);
     expect(
       said(redactGrokToolCalls(prompt({ type: "content", content: { type: "text", text } }))),

@@ -279,6 +279,34 @@ describe("grok's log", () => {
     expect(users.map((r) => "synthetic" in r)).toEqual([true, true, true]);
   });
 
+  it("labels synthetic prompts without an event id on full and incremental reads", () => {
+    const log =
+      [true, false, false]
+        .map((syntheticPrompt, i) =>
+          JSON.stringify({
+            timestamp_us: 1797294700000000 + i,
+            method: "session/update",
+            params: {
+              sessionId: SESSION,
+              update: {
+                sessionUpdate: i === 2 ? "agent_message_chunk" : "user_message_chunk",
+                content: {
+                  type: "text",
+                  text: syntheticPrompt ? "Background task output" : "My prompt",
+                },
+                _meta: { syntheticPrompt },
+              },
+            },
+          }),
+        )
+        .join("\n") + "\n";
+    for (const result of [records(log), records(log, { offset: 100, session_id: SESSION })]) {
+      const users = result.filter((r) => r.role === "user");
+      expect(users.map((r) => "synthetic" in r)).toEqual([true, false]);
+      expect(users.map(text)).toEqual(["Background task output", "My prompt"]);
+    }
+  });
+
   it("is detected by its lines", () => {
     const row = JSON.parse(LINES[0] ?? "{}");
     expect(GROK_FORMAT.detect?.record?.(row)).toBe(true);

@@ -103,13 +103,13 @@ function lineId(row: Json): string | undefined {
 
 export function grokAsClaude(transcript: string): Injected {
   const labels = new Map<string, RecordLabels>();
-  const lines = transcript.split("\n").map((line) => claudeLine(line, labels));
+  const lines = transcript.split("\n").map((line, index) => claudeLine(line, labels, index));
   return { transcript: lines.join("\n"), labels };
 }
 
 /** One line as Claude Code's, padded to the line's own length; blank when it holds no part of the
  * conversation (a hook's run, a tool still running, a turn's end). */
-function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
+function claudeLine(line: string, labels: Map<string, RecordLabels>, index: number): string {
   if (!line.includes('"sessionUpdate"')) return line;
   let row: unknown;
   try {
@@ -126,7 +126,7 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
     const used = Buffer.byteLength(text, "utf8");
     return used <= size ? text + " ".repeat(size - used) : text;
   };
-  const uuid = lineId(row);
+  let uuid = lineId(row);
   const timestamp = timeOf(row);
   const message = (role: "user" | "assistant", content: unknown) => ({
     type: role,
@@ -142,7 +142,12 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
       // grok's own prompts and notes to the model (a subagent finished, a task's output) come as
       // the user's. A person's prompt it opens with a note is labelled too, so the server's
       // redact_tool_calls blanks it whole, as the laptop's pass does.
-      if (uuid && (isNote(text) || isSynthetic(update._meta))) labels.set(uuid, SYNTHETIC);
+      if (isNote(text) || isSynthetic(update._meta)) {
+        // The labels apply to this normalization batch. Some updates have
+        // no event ID, but their generated text must still be labelled.
+        if (!uuid) uuid = `grok-synthetic-${index}`;
+        labels.set(uuid, SYNTHETIC);
+      }
       return fit(message("user", text));
     }
     case "agent_message_chunk": {
