@@ -101,6 +101,8 @@ interface SessionEntry {
   excluded?: string;
   /** The repositories it names (its parent's too), which a child session it starts inherits. */
   repos?: string[];
+  /** The repository it is shown with: the first it names now, else its parent's. */
+  repo?: string;
   /** Observations before a replay and its parents are settled. They count
    * for policy but cannot satisfy a child’s need to read its parent. */
   observed?: string[];
@@ -134,7 +136,15 @@ export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
   for (const [id, value] of Object.entries(raw.sessions)) {
     if (!isObject(value) || typeof value.at !== "string") throw problem(`session ${id}`);
     const entry: SessionEntry = { at: value.at };
-    for (const key of ["seen", "revision", "excluded", "parent", "unread", "waits"] as const) {
+    for (const key of [
+      "seen",
+      "revision",
+      "excluded",
+      "parent",
+      "unread",
+      "waits",
+      "repo",
+    ] as const) {
       if (typeof value[key] === "string") entry[key] = value[key] as string;
     }
     if (typeof value.complete === "boolean") entry.complete = value.complete;
@@ -396,12 +406,15 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         const held = new Map<string, Replay>();
         /** Children put behind their parent this poll: once is enough. */
         const behind = new Set<string>();
+        /** What a child takes from its parents: their repositories, and the one it is shown
+         * with when it names none. */
+        type Inherited = { repos: string[]; repo?: string };
         /** `first`: that session is listed and still to be handled this poll. `wait`: that one
          * failed this poll. `spent`: that one is still to be read, and this poll has no reads
          * left. `unread`: that one was let go after `READ_ATTEMPTS` failed reads. */
         type Verdict =
           | { excluded: string }
-          | { repos: string[] }
+          | Inherited
           | { first: string }
           | { wait: string }
           | { spent: string }
@@ -520,6 +533,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             return behind.has(child) ? { wait: parent } : { first: parent };
           }
           let repos = known?.repos && [...new Set([...known.repos, ...(known.observed ?? [])])];
+          let repo = known?.repo;
           let above = known?.parent;
           let read = false;
           if (repos !== undefined) {
@@ -591,7 +605,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               lookedUp.set(parent, failed);
               return failed;
             }
-            repos = [...new Set([...namedRepos(replayed.updates, replayed.session), ...observed])];
+            const named = namedRepos(replayed.updates, replayed.session);
+            repos = [...new Set([...named, ...observed])];
+            repo = repoOf(named);
             // Its own repositories settle it before its parent is read.
             const by = ctx.excludedBy?.(matchable(repos));
             if (by !== undefined) return leaveOut(by);
@@ -603,23 +619,31 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             const entry: SessionEntry = { ...known, repos, at: ctx.now().toISOString() };
             delete entry.observed;
             delete entry.failures;
+            if (repo) entry.repo = repo;
+            else delete entry.repo;
             if (above !== undefined) entry.parent = above;
             else delete entry.parent;
             cursor.sessions[parent] = entry;
           }
-          let verdict: Verdict = { repos };
+          let verdict: Verdict = { repos, repo };
           if (above !== undefined) {
             const inherited = await parentVerdict(above, child, moved, new Set([...trail, parent]));
             verdict =
               "repos" in inherited
-                ? { repos: [...new Set([...repos, ...inherited.repos])] }
+                ? {
+                    repos: [...new Set([...repos, ...inherited.repos])],
+                    repo: repo ?? inherited.repo,
+                  }
                 : inherited;
           }
           // Each intermediate parent may later be the only link a new
           // child can name. Keep the resolved policy even after its own
           // parent link is pruned or no longer readable.
           const resolved = cursor.sessions[parent];
-          if (resolved && "repos" in verdict) resolved.repos = verdict.repos;
+          if (resolved && "repos" in verdict) {
+            resolved.repos = verdict.repos;
+            if (verdict.repo) resolved.repo = verdict.repo;
+          }
           if (read && ("excluded" in verdict || "repos" in verdict)) {
             const by =
               "excluded" in verdict ? verdict.excluded : ctx.excludedBy?.(matchable(verdict.repos));
@@ -692,7 +716,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           let later = false;
           /** What the session inherits from its parent, or undefined when it is not stored now:
            * it goes behind its parent, waits for it, or is left out with it. */
-          const follow = async (parent: string): Promise<string[] | undefined> => {
+          const follow = async (parent: string): Promise<Inherited | undefined> => {
             const verdict = await parentVerdict(parent, key, moved);
             if ("first" in verdict) {
               // That ancestor next, then this session again.
@@ -737,7 +761,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               }
               return undefined;
             }
-            return verdict.repos;
+            return verdict;
           };
           try {
             // A child seen before has its parent settled before it is read again.
@@ -765,18 +789,18 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               await exclude(denied);
               continue;
             }
-            let inherited: string[] = [];
+            let inherited: Inherited = { repos: [] };
             const parent = parentOf(replay.updates);
             if (parent !== undefined) {
               entry.parent = parent;
-              const repos = await follow(parent);
-              if (repos === undefined) continue;
-              inherited = repos;
+              const verdict = await follow(parent);
+              if (verdict === undefined) continue;
+              inherited = verdict;
             }
             // Replacements contain old tool results even after a repo is removed
             // from Devin's settings. Keep the history for policy, not display.
             const repos = [
-              ...new Set([...own, ...inherited, ...(entry.repos ?? []), ...entry.observed]),
+              ...new Set([...own, ...inherited.repos, ...(entry.repos ?? []), ...entry.observed]),
             ];
             delete entry.observed;
             const excludedNow = ctx.excludedBy?.(matchable(repos));
@@ -785,6 +809,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               continue;
             }
             entry.repos = repos;
+            const repo = repoOf(own) ?? inherited.repo;
+            if (repo) entry.repo = repo;
+            else delete entry.repo;
             const keys = config.full_output ? linkedKeys(replay.updates) : [];
             const contents = new Map<string, string>();
             const oversized = new Set<string>();
@@ -834,7 +861,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             if (steps.length === 0 || converted.revision === undefined || same) {
               tally.unchanged++;
             } else {
-              const repo = repoOf(own);
               const redactToolCalls = ctx.toolCallsRedactedBy?.(matchable(repos));
               const claims: Claims = { account_ids: { devin: self.user_id } };
               if (self.user_name) claims.name = self.user_name;

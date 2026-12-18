@@ -641,6 +641,33 @@ describe("devin-cloud source", () => {
     expect(devin.replays).toEqual(["devin-child", "devin-parent1"]);
   });
 
+  test("a child that names no repository is shown with its parent's, not an archived one", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-g", { at: OLD });
+    devin.settings.set("devin-g", ["acme/app"]);
+    devin.add("devin-p", { at: OLD, updates: childUpdates("g") });
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    const q = devin.add("devin-q", { at: T0 + 1000, repos: ["acme/api"] });
+    devin.add("devin-d", { at: T0 + 2000, updates: childUpdates("q") });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => [e.session_key, e.repo, e.project])).toEqual([
+      ["devin-c", "github.com/acme/app", "app"],
+      ["devin-q", "github.com/acme/api", "api"],
+      ["devin-d", "github.com/acme/api", "api"],
+    ]);
+    // Pruned, q's repository counts for redaction, but q no longer names it.
+    ctx.now += 91 * 86_400_000;
+    await ctx.poll();
+    q.repos = [];
+    ctx.redact = ["acme/api"];
+    devin.add("devin-e", { at: ctx.now, updates: childUpdates("q") });
+    await ctx.poll();
+    expect(ctx.submitted.at(-1)?.session_key).toBe("devin-e");
+    expect(ctx.submitted.at(-1)?.repo).toBeUndefined();
+    expect(ctx.redactions.at(-1)).toBe("acme/api");
+  });
+
   test("an unlisted parent is read for its repositories only when it is the member's", async () => {
     const devin = new FakeDevin();
     // Untouched for days: outside the first poll's lookback, so not listed.
