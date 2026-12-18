@@ -62,8 +62,9 @@ sign-in, which nothing in the job can stop; the action warns when it finds seshi
   signs in only in its end step, in a config folder of its own that it deletes after, so it
   leaves any other seshi sign-in on the runner alone. The installer and seshi find the system's
   own tools (`/usr/bin`, `/bin`) ahead of the job's `PATH`: on a self-hosted Mac without the
-  Command Line Tools, that `git` is Apple's stub, so sessions carry no git name or email. `server` takes an https URL (plain http
-  only to this machine), and `base-url`, a mirror of seshi's releases, an https or `file:` one.
+  Command Line Tools, that `git` is Apple's stub, so sessions carry no git name or email.
+  `server` takes an https URL (plain http only to this machine), and `base-url`, a mirror of
+  seshi's releases, an https or `file:` one.
 - Pinned to a commit or a branch, set `version` too: the latest release can be older than the
   action, and a seshi too old for it (one whose `seshi upload` takes no `--in`) uploads nothing,
   with a warning.
@@ -108,7 +109,7 @@ Install seshi first ([install.md](install.md)). `seshi upload --since` finds the
 the background uploader's sweep does ([capture.md](capture.md#uploading-by-hand)) and sends them
 through the same rules; `--in` keeps it to the sessions that worked only in the job's checkout, so a
 runner's other sessions (another runner's, a person's own) stay out, and a session takes its
-repository from the checkout. Let the step not fail the job. Pass `--since` the time the job
+repository from the checkout. Don't let the step fail the job. Pass `--since` the time the job
 started, not an age: it goes by when a session started, so an age shorter than the job misses its
 first sessions, and on a runner that outlives jobs a longer one sends earlier jobs' sessions too.
 GitLab gives the time as `$CI_JOB_STARTED_AT`; elsewhere, write `date -u +%Y-%m-%dT%H:%M:%SZ` to a
