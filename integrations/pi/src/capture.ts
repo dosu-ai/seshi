@@ -14,7 +14,8 @@
  *
  * Oh My Pi (`omp`), a fork of pi, keeps pi's extension API and session format in `~/.omp/agent`.
  * Its session files start with a fixed-width `type: "title"` line, and a subagent's is
- * `<parent session file without .jsonl>/<agent id>.jsonl`. */
+ * `<parent session file without .jsonl>/<agent id>.jsonl`, its own subagents' in a folder beside
+ * it in turn. */
 
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
@@ -371,6 +372,10 @@ export const PI_CAPTURE: CaptureAgent = {
   redactToolCalls: redactPiToolCalls,
 };
 
+/** How many generations of subagents below a session the sweep looks: Oh My Pi itself walks no
+ * more than 8 folders up from a subagent's file to its session. */
+const OMP_SUBAGENT_GENERATIONS = 8;
+
 export const OMP_CAPTURE: CaptureAgent = {
   name: OMP,
   format: OMP,
@@ -381,11 +386,10 @@ export const OMP_CAPTURE: CaptureAgent = {
     {
       root: "~/.omp/agent/sessions",
       resolve: ompSessionsDir,
-      // A folder per working directory, or (a session folder set) the files themselves; a
-      // subagent's file in its parent's folder, two deep at most.
-      depths: [1, 2, 3, 4],
-      match: (relative) =>
-        /^(?:[^/]+\/)?[^/]+_[\w-]+(?:\.jsonl|\/(?:[^/]+\/)?[^/]+\.jsonl)$/.test(relative),
+      // A folder per working directory, or (a session folder set) the files themselves; below a
+      // session's file, a folder per generation of its subagents.
+      depths: Array.from({ length: OMP_SUBAGENT_GENERATIONS + 2 }, (_, i) => i + 1),
+      match: (relative) => /^(?:[^/]+\/)?[^/]+_[\w-]+(?:\/[^/]+)*\.jsonl$/.test(relative),
     },
   ],
   identify: identifyOmpSession,

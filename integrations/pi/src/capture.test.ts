@@ -433,8 +433,17 @@ describe("Oh My Pi", () => {
     const session = `2026-12-15T20-43-50-950Z_${FORK}`;
     expect(path?.match(`-repo-app/${session}.jsonl`)).toBe(true);
     expect(path?.match(`-repo-app/${session}/explore-1.jsonl`)).toBe(true);
-    expect(path?.match(`-repo-app/${session}/explore-1/read-2.jsonl`)).toBe(true);
-    expect(path?.match(`-repo-app/${session}/a/b/c.jsonl`)).toBe(false);
+    // Each generation of subagents a folder further down, eight of them, as Oh My Pi names them.
+    let folder = `-repo-app/${session}`;
+    let id = "";
+    for (let generation = 1; generation <= 8; generation++) {
+      id = id ? `${id}.read-${generation}` : "explore-1";
+      const file = `${folder}/${id}.jsonl`;
+      expect(path?.match(file)).toBe(true);
+      expect(path?.depths).toContain(file.split("/").length);
+      folder = `${folder}/${id}`;
+    }
+    expect(path?.depths).not.toContain(`${folder}/x.jsonl`.split("/").length);
     expect(path?.match(`${session}.jsonl`)).toBe(true);
     expect(path?.match(`${session}/explore-1.jsonl`)).toBe(true);
     expect(path?.match("-repo-app/notes.jsonl")).toBe(false);
