@@ -173,7 +173,7 @@ export interface DecideInput {
  * the platform does: case-insensitively on Windows. */
 export function within(folder: string, base: string, platform: NodeJS.Platform): boolean {
   const norm = (p: string) => {
-    const trimmed = p.length > 1 ? p.replace(platform === "win32" ? /[\\/]+$/ : /\/+$/, "") : p;
+    const trimmed = p.length > 1 ? p.replace(/[\\/]+$/, "") : p;
     return platform === "win32" ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
   };
   const f = norm(folder);

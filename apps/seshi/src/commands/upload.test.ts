@@ -39,6 +39,10 @@ describe("upload --in", () => {
     expect(isIn({ cwd: "/repo/app/../lib" }, ["/repo"], "linux", asRecorded)).toBe(false);
     expect(isIn({ cwd: "/repo/./app/" }, ["/repo"], "linux", asRecorded)).toBe(true);
     expect(isIn({ cwd: "/repository" }, ["/repo"], "linux", asRecorded)).toBe(false);
+    // On Linux and macOS, `repo\` is a folder beside /repo, not /repo.
+    expect(isIn({ cwd: "/repo\\" }, ["/repo"], "linux", asRecorded)).toBe(false);
+    expect(isIn({ cwd: "/repo\\/" }, ["/repo"], "linux", asRecorded)).toBe(false);
+    expect(isIn({ cwd: "/repo/app\\" }, ["/repo"], "linux", asRecorded)).toBe(true);
     expect(isIn({ cwd: "/other" }, ["/repo", "/other"], "linux", asRecorded)).toBe(true);
   });
 

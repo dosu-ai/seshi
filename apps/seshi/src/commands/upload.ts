@@ -361,7 +361,12 @@ export function isIn(
   real: (folder: string) => string | undefined = realOf,
 ): boolean {
   const normalize = platform === "win32" ? win32.normalize : posix.normalize;
-  const inside = (f: string) => folders.some((base) => within(f, base, platform));
+  // On Linux and macOS a folder's name can end in `\`, which `within` drops as a rule's typo:
+  // such a folder is in one of `folders` only when its parent is.
+  const inside = (f: string): boolean =>
+    platform !== "win32" && /\\\/*$/.test(f)
+      ? inside(posix.dirname(f))
+      : folders.some((base) => within(f, base, platform));
   const own = [session.cwd, ...(session.folders ?? [])].filter((f): f is string => !!f);
   return (
     own.length > 0 &&
