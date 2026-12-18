@@ -10,7 +10,7 @@ import {
   openStore,
   type Store,
 } from "@seshi/store";
-import { openAccount } from "../account/account";
+import { inspectAccount, openAccount } from "../account/account";
 import { EXIT } from "../cli/exit";
 import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
 import { printable, type Style, styleFor } from "../cli/style";
@@ -69,7 +69,7 @@ function serverlessHere(ctx: CommandContext, values: CheckValues): boolean {
   const found = findServerConfig({ env: ctx.env, cwd: process.cwd(), exists: existsSync });
   if (found.path !== undefined) return false;
   cwdConfigHint(ctx, undefined);
-  return isServerless(openAccount(ctx).cli);
+  return isServerless(inspectAccount(ctx).cli);
 }
 
 async function check(ctx: CommandContext, json: boolean, args: string[]): Promise<number> {
@@ -83,7 +83,7 @@ async function check(ctx: CommandContext, json: boolean, args: string[]): Promis
   }
   let store: Store;
   if (serverlessHere(ctx, values)) {
-    const account = openAccount(ctx);
+    const account = await openAccount(ctx);
     ({ store } = await openServerlessStore({
       cli: account.cli,
       env: ctx.env,

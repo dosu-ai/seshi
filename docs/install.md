@@ -155,9 +155,9 @@ Then run `seshi managed install` to configure per-user reconciliation. See [Flee
 
 ## Credentials on headless machines
 
-`seshi login` stores credentials in the OS keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service) and falls back to `credentials.json` (mode `0600`) when no keychain is available ([Signing in](cli.md#signing-in)).
+`seshi login` stores credentials in `credentials.json` (plaintext, mode `0600`) by default ([Signing in](cli.md#signing-in)). Set `keychain = true` in your CLI config or export `SESHI_KEYCHAIN=true` to use the OS keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service) with `credentials.json` as fallback.
 
-On CI runners or headless containers where the keychain prompts or hangs instead of returning an error, disable keychain access explicitly by setting `keychain = false` in your CLI config or exporting `SESHI_KEYCHAIN=false`.
+On CI runners or headless containers where the keychain must never be touched, set `keychain = false` or export `SESHI_KEYCHAIN=false` to skip even the [one-time migration](config.md#credential-storage) of old keychain credentials.
 
 ## Uninstalling
 

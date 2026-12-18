@@ -870,7 +870,7 @@ claude mcp add seshi -- seshi mcp
   `apps/seshi`. It is the first MCP dependency in the repo.
 - **Auth.** The command opens the CLI's account (`openAccount`) and the same backend
   `seshi search` uses over HTTP (`openBackend(ctx, account, {server, purpose: "mcp"})`, then
-  `HttpSeshi`): the login profile's server and keychain credential, with token refresh as the
+  `HttpSeshi`): the login profile's server and stored credential, with token refresh as the
   CLI does. `--token` or `SESHI_TOKEN` (CI, Cursor Cloud) builds `HttpSeshi` directly. On a
   serverless profile it uses the serverless backend for `read_session` and `search`, and a
   local SQLite worker over the laptop's index for `sql` (T11). Nothing goes to stdout but

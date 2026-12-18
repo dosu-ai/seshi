@@ -534,7 +534,7 @@ The CLI stores user configuration at `~/.config/seshi/config.toml` (`$XDG_CONFIG
 server = "https://seshi.acme.internal"   # SESHI_SERVER
 user = "alice@acme.com"                  # SESHI_USER: username sent with the org key
 theme = "auto"                           # SESHI_THEME: auto, dark, or light
-keychain = true                          # SESHI_KEYCHAIN: false stores credentials in credentials.json
+# keychain = false                       # SESHI_KEYCHAIN: true opts in to the OS keychain
 
 [capture]
 enabled = true                           # SESHI_CAPTURE__ENABLED: global capture switch
@@ -607,7 +607,7 @@ Both the server and CLI config loaders skip internal runtime variables rather th
 
 - `SESHI_SESSION_ID`, `SESHI_AGENT`, `SESHI_NO_UPLOADER`: Capture runtime variables (Claude Code sets the first two for commands in captured sessions so `/session-capture` can identify the active session).
 - `SESHI_CONFIG`, `SESHI_MANAGED_CONFIG`, `SESHI_NO_SYSTEM_CONFIG` (`=1` skips `/etc/seshi/seshi.toml`, used by `seshi local`), `SESHI_LOCAL_DIR`, `SESHI_LOCAL_INSTANCE`.
-- `SESHI_TOKEN`: Ignored by the CLI for remote servers (which require keychain/login, except `seshi mcp`) and honored only when `SESHI_SERVER` points to a matching loopback URL (configured via `eval "$(seshi local env)"`).
+- `SESHI_TOKEN`: Ignored by the CLI for remote servers (which require stored login credentials, except `seshi mcp`) and honored only when `SESHI_SERVER` points to a matching loopback URL (configured via `eval "$(seshi local env)"`).
 
 ### Managed configuration (fleet rollout)
 
@@ -627,12 +627,14 @@ IT administrators can deploy organization-wide CLI defaults via a managed config
 
 On macOS and Linux, Seshi loads `managed.toml` only when owned by `root` (or the current user) and not writable by group or others, aborting with an error if the file exists but cannot be read. On Windows, Seshi does not check ACLs at read time; `seshi managed install` configures the directory as Administrators-owned and read-only for standard users. See [fleet.md](fleet.md).
 
-### Keychain and credential storage
+### Credential storage
 
-`seshi login --server <url>` writes `server` (and `--user` writes `user`) to `config.toml` while preserving all other entries. Credentials are never written to `config.toml`: they are stored in the OS keychain, or in `credentials.json` (mode `0600`) alongside the non-secret `logins.json` when no keychain is available ([cli.md](cli.md#signing-in)).
+`seshi login --server <url>` writes `server` (and `--user` writes `user`) to `config.toml` while preserving all other entries. Secrets are stored in a separate **plaintext** `credentials.json` beside `config.toml` by default, written with mode `0600` (owner read/write; on Windows, user-profile permissions apply). Protect backups accordingly. Keep `logins.json` private as well: the [login metadata](cli.md#signing-in) can include an IdP's client secret. Seshi withholds tool results that read either file under the `seshi` folder when redacting transcripts.
 
-- **Headless / CI environments:** Set `keychain = false` (`SESHI_KEYCHAIN=false`) to bypass the OS keychain and always use `credentials.json`. Run `seshi logout` before switching, because logins saved in the keychain cannot be read with `keychain = false` (commands warn until removed).
-- **macOS keychain prompt:** The first time a Seshi binary accesses a keychain item, macOS prompts *"seshi wants to use your confidential information stored in 'seshi'"*. Select **Always Allow** (clicking **Allow** authorizes only a single read). A running process caches read credentials for up to 15 minutes (or until `logins.json` changes). Because release binaries are ad-hoc signed, macOS prompts once again after upgrading Seshi; set `keychain = false` to avoid keychain prompts entirely.
+- **OS keychain opt-in:** Set `keychain = true` in `config.toml` or `SESHI_KEYCHAIN=true` to use the OS keychain instead, with `credentials.json` as fallback when the keychain cannot store a secret. Enabling it does not move existing file credentials into the keychain: sign in or set the key again to store it there. An existing file value takes precedence over a stale keychain copy. Renewing a sign-in with the keychain enabled can store the new session and refresh tokens there; returning to the default moves those tokens back to the file without replacing the device token. On macOS, each ad-hoc signed release can prompt again for each item; a running uploader caches reads for up to 15 minutes or until `logins.json` changes.
+- **Upgrading from keychain storage:** When `keychain` is unset, the CLI or uploader tries once to migrate each old keychain login—including split logins where only some secrets were in the keychain and a recorded session or device token is missing from the file. Bucket and review keys have no login record, so Seshi checks for each by name when first needed. macOS may prompt for access during migration. Seshi waits up to 3 seconds for keychain operations per account opening, keeps existing file values, and removes only entries it copied after syncing the credentials file, any updated login metadata, and their parent directory to disk (keeping originals if durability cannot be confirmed).
+- **Disabling keychain access completely:** Set explicit `keychain = false` or `SESHI_KEYCHAIN=false` on headless machines or CI runners to skip even this migration check. With keychain access disabled, `seshi logout` removes the login and its file credentials, cannot delete old keychain entries, and warns on stderr when entries may remain; log out with `SESHI_KEYCHAIN=true` before switching if you want Seshi to remove them without migrating.
+- **Recovery:** If reading a keychain entry is denied or times out, Seshi warns once and leaves the originals in place (if the uploader ran first, check its log). Run `seshi login`, `seshi init --serverless`, or `seshi review key set <provider>` again, or unlock the keychain and remove `keychain-migration.json` beside `config.toml` to retry pending moves (`keychain-migration.json` records attempts, not credentials). Keep `keychain-slots.json`: it maps names to new keychain entries so a delayed deletion cannot remove a replacement. If cleanup failed, inspect the `seshi` service in the OS keychain and remove only obsolete entries.
 
 ### Serverless mode
 
@@ -661,7 +663,7 @@ scope = "visible"
 | `owner` | `user`, else OS username | Owner directory (`owners/<owner>/`). Lowercased; names that cannot be used as directory names are hashed to `h-…`. Printed by `seshi whoami`. |
 | `config` | none | Path to a local server config (`seshi.toml`; supports `~`) layered over the bucket's shared `config/seshi.toml`. If it defines `[store].credentials`, those credentials are used for bucket access. |
 
-Bucket keys are stored in the keychain (or `credentials.json` when `keychain = false`) by `seshi init --serverless`; if absent, standard provider environment variables (`AWS_*`, `S3_*`, `R2_*`, `AZURE_STORAGE_*`, or GCP ADC) apply ([serverless.md](serverless.md#credentials)).
+Bucket keys are stored with the [CLI credentials](#credential-storage) (`credentials.json` by default, or the OS keychain if enabled) by `seshi init --serverless`; if absent, standard provider environment variables (`AWS_*`, `S3_*`, `R2_*`, `AZURE_STORAGE_*`, or GCP ADC) apply ([serverless.md](serverless.md#credentials)).
 
 Server settings in serverless mode merge in ascending order: built-in defaults < bucket `config/seshi.toml` < local `serverless.config` < `SESHI_*` env < `--set`. `[[sources]]` (including OTLP), `[auth]`, `[server]`, and `[worker]` are ignored in all layers.
 
