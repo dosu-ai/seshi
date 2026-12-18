@@ -13,7 +13,7 @@ import {
   reshape,
   TOOL_CALL_MARKER,
 } from "@seshi/kit";
-import { isNote, NOTE_OPEN, noteEnd } from "./notes";
+import { isNote, isSynthetic, NOTE_OPEN, noteEnd } from "./notes";
 
 /** grok's description of a tool, which names it and says nothing of its input. */
 const TOOL_META: RecordShape = {
@@ -29,22 +29,23 @@ const toolMeta = (value: unknown) => reshape(value, TOOL_META);
 const ended = (value: unknown) =>
   reshape(value, { keep: ["type", "exit_code", "timed_out", "truncated", "signal"] });
 
-/** A prompt's text without grok's notes to the model, which quote what tools returned. A note can
- * quote its own closing tag (a grep hit), so this fails closed: a text that is a note keeps only
- * its opening tag, which marks it grok's, and a note later on is blanked to the end, or up to the
- * last closing tag that stands on a line of its own. */
+/** A person's text without grok's notes to the model, which quote what tools returned: from the
+ * first note's opening tag to where the last one ends (`noteEnd`), or to the end. */
 function withoutNotes(text: string): string {
-  if (isNote(text)) return `${NOTE_OPEN}\n${TOOL_CALL_MARKER}`;
   const start = text.indexOf(NOTE_OPEN);
   if (start < 0) return text;
   const end = noteEnd(text, start);
   return `${text.slice(0, start)}${NOTE_OPEN}${TOOL_CALL_MARKER}${end < 0 ? "" : text.slice(end)}`;
 }
 
-/** A prompt's content less what was read for it: grok's notes to the model, and the contents of a
- * file attached to it, which keeps only which file it was. */
-const said = (content: unknown): unknown => {
-  if (Array.isArray(content)) return content.map(said);
+/** The text of a prompt grok wrote itself, blanked whole; a note keeps its opening tag. */
+const grokText = (text: string) =>
+  isNote(text) ? `${NOTE_OPEN}\n${TOOL_CALL_MARKER}` : blankUnknown(text);
+
+/** A prompt's content less what was read for it: grok's notes to the model (all of a prompt grok
+ * wrote itself), and the contents of a file attached to it, which keeps only which file it was. */
+const said = (content: unknown, own: boolean): unknown => {
+  if (Array.isArray(content)) return content.map((block) => said(block, own));
   if (!isJsonObject(content)) return content;
   if (content.type === "resource") {
     return reshape(content, {
@@ -52,13 +53,16 @@ const said = (content: unknown): unknown => {
       walk: { resource: (resource) => reshape(resource, { keep: ["uri", "mimeType"] }) },
     });
   }
-  return typeof content.text === "string"
-    ? { ...content, text: withoutNotes(content.text) }
-    : content;
+  if (typeof content.text !== "string") return content;
+  return { ...content, text: own ? grokText(content.text) : withoutNotes(content.text) };
+};
+
+const prompt = (value: Record<string, unknown>): RecordShape => {
+  const own = isSynthetic(value._meta);
+  return { keep: ["sessionUpdate", "_meta"], walk: { content: (c) => said(c, own) } };
 };
 
 const UPDATES: Readonly<Record<string, RecordShape>> = {
-  user_message_chunk: { keep: ["sessionUpdate", "_meta"], walk: { content: said } },
   agent_message_chunk: { keep: ["sessionUpdate", "content", "_meta"] },
   agent_thought_chunk: { keep: ["sessionUpdate", "content", "_meta"] },
   // A call's title can say what it does to what (`Execute \`ls\``); its name is in `_meta`.
@@ -102,9 +106,11 @@ const UPDATES: Readonly<Record<string, RecordShape>> = {
 function update(value: unknown): unknown {
   const kind = isJsonObject(value) ? value.sessionUpdate : undefined;
   const shape =
-    typeof kind === "string" && Object.hasOwn(UPDATES, kind)
-      ? (UPDATES[kind] as RecordShape)
-      : { keep: ["sessionUpdate"] };
+    kind === "user_message_chunk" && isJsonObject(value)
+      ? prompt(value)
+      : typeof kind === "string" && Object.hasOwn(UPDATES, kind)
+        ? (UPDATES[kind] as RecordShape)
+        : { keep: ["sessionUpdate"] };
   return reshape(value, shape);
 }
 

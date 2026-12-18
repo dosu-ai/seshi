@@ -49,11 +49,14 @@ describe("grok's redact_tool_calls pass", () => {
     ]);
   });
 
-  const prompt = (content: unknown) =>
+  const prompt = (content: unknown, meta?: Record<string, unknown>) =>
     `${JSON.stringify({
       timestamp_us: 1_797_294_300_000_000,
       method: "session/update",
-      params: { sessionId: "s1", update: { sessionUpdate: "user_message_chunk", content } },
+      params: {
+        sessionId: "s1",
+        update: { sessionUpdate: "user_message_chunk", content, ...(meta ? { _meta: meta } : {}) },
+      },
     })}\n`;
   const said = (out: string) => JSON.parse(out).params.update.content;
 
@@ -78,29 +81,47 @@ describe("grok's redact_tool_calls pass", () => {
     // A note's tool output (a grep hit) can quote the tag that closes it.
     const quoted = 'src.ts: const close = "</system-reminder>"; SECRET=hunter2';
     const note = `<system-reminder>\nTask output:\n${quoted}\n</system-reminder>`;
+    const blanked = "<system-reminder>[redacted:tool-call]</system-reminder>";
     for (const [text, kept] of [
-      [note, "<system-reminder>\n[redacted:tool-call]"],
-      [
-        `Look.\n${note}\nThanks.`,
-        "Look.\n<system-reminder>[redacted:tool-call]</system-reminder>\nThanks.",
-      ],
+      [note, blanked],
+      [`Look.\n${note}\nThanks.`, `Look.\n${blanked}\nThanks.`],
       ["Look.\n<system-reminder>\nSECRET=hunter2", "Look.\n<system-reminder>[redacted:tool-call]"],
       // Left open, a note's quoted closing tag is not where it ends.
       [
         "Look.\n<system-reminder>\nTask output: grep: '</system-reminder>' SECRET=hunter2",
         "Look.\n<system-reminder>[redacted:tool-call]",
       ],
-      // A note after blank space opens the text all the same.
-      [`\n${note}\nThanks.`, "<system-reminder>\n[redacted:tool-call]"],
+      // A quoted closing tag on a line of its own, then grok's at the end of a line.
+      [
+        "Look. <system-reminder>cat:\n</system-reminder>\nSECRET=hunter2 </system-reminder>\nThanks.",
+        `Look. ${blanked}\nThanks.`,
+      ],
+      // A person's prompt grok opens with a note keeps what follows it.
+      [`\n${note}\nThanks.`, `\n${blanked}\nThanks.`],
       [
         "\n<system-reminder>\ngrep: '</system-reminder>' SECRET=hunter2",
-        "<system-reminder>\n[redacted:tool-call]",
+        "\n<system-reminder>[redacted:tool-call]",
       ],
     ]) {
       expect(said(redactGrokToolCalls(prompt({ type: "text", text })))).toEqual({
         type: "text",
         text: kept,
       });
+    }
+  });
+
+  it("blanks a prompt grok flags as its own, a note or not", () => {
+    const meta = { modelId: "m", promptIndex: 1, hideFromScrollback: true, syntheticPrompt: true };
+    for (const [text, kept] of [
+      ["Background command finished: SECRET=hunter2", "[redacted:tool-call]"],
+      [
+        "<system-reminder>\nout\n</system-reminder>\nSECRET=hunter2",
+        "<system-reminder>\n[redacted:tool-call]",
+      ],
+    ]) {
+      const out = redactGrokToolCalls(prompt([{ type: "text", text }], meta));
+      expect(said(out)).toEqual([{ type: "text", text: kept }]);
+      expect(JSON.parse(out).params.update._meta).toEqual(meta);
     }
   });
 

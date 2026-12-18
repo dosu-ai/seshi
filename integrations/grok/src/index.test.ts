@@ -255,6 +255,30 @@ describe("grok's log", () => {
     expect(users.map((r) => "synthetic" in r)).toEqual([true]);
   });
 
+  it("labels a prompt grok flags as its own, and not a person's it opens with a note", () => {
+    const chunk = (sessionUpdate: string, text: string, at: number, meta = {}) =>
+      JSON.stringify({
+        timestamp_us: (1797294700 + at) * 1_000_000,
+        method: "session/update",
+        params: {
+          sessionId: SESSION,
+          update: { sessionUpdate, content: { type: "text", text }, _meta: meta },
+          _meta: { eventId: `${SESSION}-${at}` },
+        },
+      });
+    const prompt = (text: string, at: number, meta = {}) =>
+      chunk("user_message_chunk", text, at, { modelId: "m", promptIndex: at, ...meta });
+    const note = "<system-reminder>\nA background task finished.\n</system-reminder>";
+    const log = [
+      prompt("Background command finished.", 0, { syntheticPrompt: true }),
+      prompt(`${note}\nFix the build.`, 1),
+      prompt(note, 2),
+      chunk("agent_message_chunk", "Ok.", 3),
+    ];
+    const users = records(`${log.join("\n")}\n`).filter((r) => r.role === "user");
+    expect(users.map((r) => "synthetic" in r)).toEqual([true, false, true]);
+  });
+
   it("is detected by its lines", () => {
     const row = JSON.parse(LINES[0] ?? "{}");
     expect(GROK_FORMAT.detect?.record?.(row)).toBe(true);
