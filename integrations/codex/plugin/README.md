@@ -14,8 +14,9 @@ codex plugin add seshi@seshi
 ```
 
 Then trust its hooks in `/hooks` (Settings > Hooks in the desktop app), and again after an update
-changes them; untrusted hooks don't run. `seshi` must be on your shell's PATH, and from the first
-release that ships this plugin or later: an older one runs the hooks but captures nothing.
+changes them; untrusted hooks don't run. `seshi` must be on your shell's PATH, in a release that
+includes the Codex plugin or a later one: compare `seshi --version` with the
+[changelog](../../../CHANGELOG.md). An older one runs the hooks but captures nothing.
 
 For an org, declare the same hooks under `[hooks]` in Codex's `requirements.toml` instead, which
 Codex trusts without review, and set `[features] hooks = true` there so a user's own settings
