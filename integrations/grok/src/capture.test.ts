@@ -135,6 +135,48 @@ describe("a resumed subagent", () => {
 });
 
 describe("a subagent that ran in another folder", () => {
+  it("refreshes a batch when a parent registers a child during an earlier send", async () => {
+    const id = "child";
+    const child = join(
+      home,
+      ".grok",
+      "sessions",
+      encodeURIComponent("/other"),
+      id,
+      "updates.jsonl",
+    );
+    if (!GROK_CAPTURE.identifyBatch) throw new Error("missing batch identifier");
+    writeFileSync(join(home, ".grok", "sessions", GROUP, ".DS_Store"), "");
+    const children = join(home, ".grok", "sessions", GROUP, SESSION, "subagents");
+    mkdirSync(children, { recursive: true });
+    writeFileSync(join(children, "unrelated"), "");
+    const identify = GROK_CAPTURE.identifyBatch();
+    expect(identify(child, first(id))?.parent_session_id).toBeUndefined();
+    mkdirSync(join(home, ".grok", "sessions", GROUP, SESSION, "subagents", id), {
+      recursive: true,
+    });
+    await Promise.resolve();
+    expect(identify(child, first(id))?.parent_session_id).toBe(SESSION);
+    const resumed = "resumed";
+    const other = join(
+      home,
+      ".grok",
+      "sessions",
+      encodeURIComponent("/other"),
+      resumed,
+      "updates.jsonl",
+    );
+    expect(identify(other, first(resumed))?.parent_session_id).toBeUndefined();
+    writeFileSync(
+      join(home, ".grok", "sessions", GROUP, SESSION, "subagents", id, "meta.json"),
+      JSON.stringify({ child_session_id: resumed }),
+    );
+    await Promise.resolve();
+    expect(identify(other, first(resumed))?.parent_session_id).toBe(SESSION);
+    expect(GROK_CAPTURE.identifyBatch()(child, first(id))?.parent_session_id).toBe(SESSION);
+    expect(identifyGrokLog(child, first(id))?.parent_session_id).toBe(SESSION);
+  });
+
   it("is linked to the session whose folder records it, in another group", () => {
     const folder = "/Users/dev/code/app-worktree";
     const id = "01a00000-0000-7000-8000-000000000004";

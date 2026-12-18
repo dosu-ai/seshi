@@ -113,6 +113,7 @@ export {
 } from "./status";
 export {
   type FoundTranscript,
+  forScan,
   HEAD_BYTES,
   identifySafely,
   readHead,

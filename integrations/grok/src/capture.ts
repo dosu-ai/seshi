@@ -4,7 +4,7 @@
  * own, under the folder it ran in, and its parent's folder holds `subagents/<id>/`. Loaded by
  * `seshi hook`, so it imports only `@seshi/kit` and `node:` (X3.3). */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, win32 } from "node:path";
 import {
   applyFileChanges,
@@ -108,7 +108,9 @@ function resumedIn(folder: string): string | undefined {
 /** The sessions in a group folder, or none when it can't be read. */
 function sessionsIn(group: string): string[] {
   try {
-    return readdirSync(group);
+    return readdirSync(group, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+      .map((entry) => entry.name);
   } catch {
     return [];
   }
@@ -118,8 +120,14 @@ type Parents = Map<string, { parent: string; group: string; resumed: boolean }[]
 
 /** A parent can record its child before the child has a summary, including
  * a resumed child or one filed in a different working directory's group. */
-function indexParents(root: string, singleGroup?: string): Parents {
+function indexParents(root: string, singleGroup?: string) {
   const parents: Parents = new Map();
+  const stamps = new Map<string, string | undefined>();
+  const track = (path: string) => {
+    stamps.set(path, stamp(path));
+    return path;
+  };
+  if (!singleGroup) track(root);
   for (const group of singleGroup ? [singleGroup] : sessionsIn(root)) {
     // Keep a manual export's index limited to recognizable session groups.
     if (
@@ -128,10 +136,10 @@ function indexParents(root: string, singleGroup?: string): Parents {
       groupFolder(join(root, group)) === undefined
     )
       continue;
-    const folder = join(root, group);
+    const folder = track(join(root, group));
     for (const parent of sessionsIn(folder)) {
       if (!ID.test(parent)) continue;
-      const children = join(folder, parent, "subagents");
+      const children = track(join(folder, parent, "subagents"));
       const add = (id: string, resumed: boolean) => {
         if (id === parent) return;
         const matches = parents.get(id) ?? [];
@@ -140,37 +148,56 @@ function indexParents(root: string, singleGroup?: string): Parents {
       };
       for (const child of sessionsIn(children)) {
         add(child, false);
+        track(join(children, child, "meta.json"));
         const resumed = resumedIn(join(children, child));
         if (resumed && resumed !== child) add(resumed, true);
       }
     }
   }
-  return parents;
+  return { parents, stamps, checked: false };
 }
 
-// A sweep identifies files synchronously. Share one index during that walk
-// and discard it before another turn can observe new parent records.
-const walks = new Map<string, Parents>();
-function parentsDuringWalk(root: string): Parents {
-  const existing = walks.get(root);
-  if (existing) return existing;
-  const parents = indexParents(root);
-  walks.set(root, parents);
-  queueMicrotask(() => walks.delete(root));
-  return parents;
+// A new subagent directory or rewritten resume metadata can appear while
+// another session is being uploaded. Reuse only an unchanged directory tree.
+function stamp(path: string) {
+  try {
+    const s = statSync(path, { throwIfNoEntry: false });
+    return s && `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`;
+  } catch (error) {
+    // Bun can report a file in place of a directory even with throwIfNoEntry disabled.
+    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
+    throw error;
+  }
+}
+type ParentIndex = ReturnType<typeof indexParents>;
+type ParentIndexes = Map<string, ParentIndex>;
+function changed(index: ParentIndex) {
+  if (index.checked) return false;
+  for (const [path, was] of index.stamps) {
+    if (was === undefined ? existsSync(path) : stamp(path) !== was) return true;
+  }
+  return false;
 }
 
-export function parentOf(log: string, id: string, walking = false): string | undefined {
+export function parentOf(log: string, id: string, indexes?: ParentIndexes): string | undefined {
   if (!ID.test(id) || id === "." || id === "..") return undefined;
   const folder = dirname(dirname(log));
   const root = dirname(folder);
   const grouped = basename(root) === "sessions" || groupFolder(folder) !== undefined;
-  const parents = !grouped
-    ? indexParents(root, basename(folder))
-    : walking
-      ? parentsDuringWalk(root)
-      : indexParents(root);
-  const matches = parents.get(id);
+  const key = grouped ? `root:${root}` : `group:${folder}`;
+  let index = indexes?.get(key);
+  if (!index || changed(index)) {
+    index = indexParents(root, grouped ? undefined : basename(folder));
+    indexes?.set(key, index);
+  }
+  if (indexes && !index.checked) {
+    index.checked = true;
+    const current = index;
+    queueMicrotask(() => {
+      current.checked = false;
+    });
+  }
+  const matches = index.parents.get(id);
   if (!matches) return undefined;
   for (const resumed of [false, true]) {
     const same = matches.find((m) => m.resumed === resumed && m.group === basename(folder));
@@ -180,10 +207,14 @@ export function parentOf(log: string, id: string, walking = false): string | und
   return undefined;
 }
 
-function withLogAndParent(capture: HookCapture, host: CaptureHost): HookCapture {
+function withLogAndParent(
+  capture: HookCapture,
+  host: CaptureHost,
+  indexes: ParentIndexes,
+): HookCapture {
   const log = capture.transcript_path ?? locateGrokLog(capture.session_id, host);
   if (!log) return capture;
-  const parent = capture.parent_session_id ?? parentOf(log, capture.session_id);
+  const parent = capture.parent_session_id ?? parentOf(log, capture.session_id, indexes);
   return {
     ...capture,
     transcript_path: log,
@@ -195,7 +226,8 @@ export const GROK_HOOKS: readonly HookHandler[] = SHARED.map((handler) => ({
   ...handler,
   parse(payload, host) {
     const result = handler.parse(payload, host);
-    return { ...result, captures: result.captures.map((c) => withLogAndParent(c, host)) };
+    const indexes: ParentIndexes = new Map();
+    return { ...result, captures: result.captures.map((c) => withLogAndParent(c, host, indexes)) };
   },
 }));
 
@@ -234,13 +266,17 @@ function firstUpdate(head: string): { session?: unknown; micros?: unknown } {
 }
 
 /** Which session a grok log is: its folder's name, which its first update names too. */
-export function identifyGrokLog(path: string, head: string): TranscriptInfo | null {
+export function identifyGrokLog(
+  path: string,
+  head: string,
+  indexes?: ParentIndexes,
+): TranscriptInfo | null {
   if (basename(path) !== "updates.jsonl") return null;
   const id = basename(dirname(path));
   const { session, micros } = firstUpdate(head);
   if (session !== id) return null;
   const cwd = groupFolder(dirname(dirname(path)));
-  const parent = parentOf(path, id, true);
+  const parent = parentOf(path, id, indexes);
   return {
     session_id: id,
     ...(cwd ? { cwd } : {}),
@@ -757,6 +793,10 @@ export const GROK_CAPTURE: CaptureAgent = {
     },
   ],
   identify: identifyGrokLog,
+  identifyBatch() {
+    const indexes: ParentIndexes = new Map();
+    return (path, head) => identifyGrokLog(path, head, indexes);
+  },
   locate: locateGrokLog,
   installer: grokInstaller,
   redactToolCalls: redactGrokToolCalls,
