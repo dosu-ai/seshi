@@ -20,7 +20,7 @@ inputs:
     required: false
     default: ""
   version:
-    description: The seshi release to install, X.Y.Z. By default the one this action's tag names; with neither (the action pinned to a commit or branch), a seshi already on the PATH, else the latest
+    description: The seshi release to install, X.Y.Z. By default the one this action's tag names, else (the action pinned to a commit or branch) the latest
     required: false
     default: ""
   base-url:

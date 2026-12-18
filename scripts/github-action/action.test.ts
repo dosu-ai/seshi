@@ -68,16 +68,15 @@ describe("the action's helpers", () => {
 
   it("uploads one agent, or every agent, from a folder", () => {
     expect(agentNames(" codex, claude-code\ncursor ")).toEqual(["codex", "claude-code", "cursor"]);
-    expect(uploadArgs("6m", "/w/app")).toEqual(["upload", "--since", "6m", "--in", "/w/app"]);
+    expect(uploadArgs("6m", "/w/app")).toEqual(["upload", "--since=6m", "--in=/w/app"]);
     expect(uploadArgs("6m", "/w/app", "codex")).toEqual([
       "upload",
-      "--since",
-      "6m",
-      "--in",
-      "/w/app",
-      "--agent",
-      "codex",
+      "--since=6m",
+      "--in=/w/app",
+      "--agent=codex",
     ]);
+    // Joined to its option, a folder that starts with `-` is not read as an option.
+    expect(uploadArgs("6m", "-w")).toEqual(["upload", "--since=6m", "--in=-w"]);
   });
 
   it("takes only an https server, or http to this machine, with no spaces or control characters", () => {
@@ -169,8 +168,9 @@ case "$1" in
 esac
 `;
 
-function writeRelease(root: string, version: string): void {
-  const folder = join(root, `releases/download/v${version}`);
+/** A release under `<root>/releases`, as its tag's (`download/v<version>`) or as the latest. */
+function writeRelease(root: string, version: string, latest = false): void {
+  const folder = join(root, latest ? "releases/latest/download" : `releases/download/v${version}`);
   mkdirSync(folder, { recursive: true });
   const files = new Map<string, Uint8Array>();
   for (const target of TARGETS) {
@@ -278,8 +278,8 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       // From the very moment the action started.
       const since = new Date(Number(state.STATE_started)).toISOString();
       expect(lines).toEqual([
-        `upload --since ${since} --in ${work} --agent codex`,
-        `upload --since ${since} --in ${work} --agent claude-code`,
+        `upload --since=${since} --in=${work} --agent=codex`,
+        `upload --since=${since} --in=${work} --agent=claude-code`,
         "logout --server https://seshi.acme.com",
       ]);
     });
@@ -292,7 +292,7 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(stateEnv().STATE_folder).toBe(folder);
       writeFileSync(log, "");
       expect(step("post", { ...one, ...stateEnv() }).status).toBe(0);
-      expect(read(log)).toContain(` --in ${folder}\n`);
+      expect(read(log)).toContain(` --in=${folder}\n`);
     });
 
     function ownSeshi(): string {
@@ -308,7 +308,8 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(stateEnv().STATE_seshi?.startsWith(join(dir, "tmp", "seshi-bin-"))).toBe(true);
     });
 
-    it("uses a seshi on the PATH when pinned to a commit with no version", () => {
+    it("installs the latest release, not a seshi on the PATH, when pinned to a commit with no version", () => {
+      writeRelease(join(dir, "site"), "1.2.3", true);
       const own = ownSeshi();
       const main = step("main", {
         ...base,
@@ -316,9 +317,29 @@ describe.skipIf(node === undefined || process.platform === "win32")(
         GITHUB_ACTION_REF: "0123456789abcdef0123456789abcdef01234567",
       });
       expect(main.status).toBe(0);
-      expect(read(log)).toBe("login --server https://seshi.acme.com --token -\n");
-      expect(read(base.GITHUB_PATH as string)).toBe("");
-      expect(stateEnv().STATE_seshi).toBe(join(own, "seshi"));
+      expect(main.out).not.toContain("::warning");
+      const seshi = stateEnv().STATE_seshi as string;
+      expect(seshi.startsWith(join(dir, "tmp", "seshi-bin-"))).toBe(true);
+      expect(read(base.GITHUB_PATH as string)).toBe(`${seshi.replace(/\/seshi$/, "")}\n`);
+    });
+
+    it("installs with the system's own tools, not ones an earlier step put on the PATH", () => {
+      const planted = join(dir, "planted");
+      mkdirSync(planted);
+      for (const name of ["sh", "curl", "wget", "tar", "sha256sum", "shasum", "mktemp", "seshi"]) {
+        writeFileSync(
+          join(planted, name),
+          `#!/bin/sh\necho ${name} >> "${planted}.log"\nexit 1\n`,
+          {
+            mode: 0o755,
+          },
+        );
+      }
+      const main = step("main", { ...base, PATH: `${planted}:/usr/bin:/bin` });
+      expect(main.status).toBe(0);
+      expect(main.out).not.toContain("::warning");
+      expect(read(`${planted}.log`)).toBe("");
+      expect(read(`${log}.stdin`)).toBe("seshi_abc_s3cret");
     });
 
     it("links git's config into the job's config folder", () => {
@@ -352,6 +373,16 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       const copy = join(stateEnv().STATE_config as string, "seshi");
       expect(read(join(copy, "config.toml"))).toBe('[labels]\nteam = "platform"\n');
       expect(existsSync(join(copy, "credentials.json"))).toBe(false);
+    });
+
+    it("links git's config at the end when a step made it after the start", () => {
+      const one = { ...base, INPUT_AGENTS: "" };
+      expect(step("main", one).status).toBe(0);
+      const state = stateEnv();
+      expect(existsSync(join(state.STATE_config as string, "git"))).toBe(false);
+      mkdirSync(join(dir, "home/.config/git"), { recursive: true });
+      expect(step("post", { ...one, ...state }).status).toBe(0);
+      expect(read(`${log}.config`)).toBe("no config\ngit linked\n");
     });
 
     it("uploads by the runner's seshi config as it is when the job ends", () => {

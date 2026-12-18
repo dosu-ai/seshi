@@ -2079,6 +2079,10 @@ describe("seshi upload (F8.1)", () => {
     // Where `..` after a folder name leads depends on links its text can't show.
     const climbing = ["upload", "--since", "3650d", "--in", "/repo/app/../lib"];
     expect((await machine.seshi(climbing)).code).toBe(2);
+    // Joined to its option, as the GitHub Action passes it, a folder may start with `-`.
+    const dashed = await machine.seshi(["upload", "--since=3650d", "--in=-repo", "--json"]);
+    expect(dashed.code, dashed.err).toBe(0);
+    expect(JSON.parse(dashed.out).sessions).toEqual([]);
   });
 
   it("leaves out with --in a Grok Build session, which names no folder", async () => {

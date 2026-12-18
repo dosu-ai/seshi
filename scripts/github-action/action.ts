@@ -5,23 +5,26 @@
 
 import { spawnSync } from "node:child_process";
 import {
-  accessSync,
   appendFileSync,
-  constants,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
   symlinkSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 type Env = Record<string, string | undefined>;
 
 /** The action's own checkout: `install.sh` is in it. */
 const ROOT = resolve(import.meta.dirname, "../..");
+
+/** The PATH install.sh runs with: an earlier step can put a folder of its own first on the job's
+ * (through GITHUB_PATH), with a `curl` or `tar` that would swap in another binary. */
+const SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /** An input as GitHub passes it: `INPUT_<NAME>`, upper-cased, spaces as `_`; trimmed unless
  * `trim` is false. */
@@ -37,7 +40,7 @@ export function runLink(env: Env): string | undefined {
 }
 
 /** The release to install: the `version` input, else the release the action's own ref names
- * (`uses: dosu-ai/seshi@v1.2.3`), else none (a seshi on the PATH, or the latest). */
+ * (`uses: dosu-ai/seshi@v1.2.3`), else none (the latest). */
 export function releaseVersion(version: string, actionRef: string | undefined): string | undefined {
   if (version) {
     const bare = version.replace(/^v/, "");
@@ -68,9 +71,10 @@ export function agentNames(text: string): string[] {
 }
 
 /** A `seshi upload` of the sessions in `folder` only, for one agent or every agent: a self-hosted
- * runner's other sessions (another runner's, a person's own) stay out. */
+ * runner's other sessions (another runner's, a person's own) stay out. Each value is joined to
+ * its option, so one that starts with `-` isn't read as an option. */
 export function uploadArgs(since: string, folder: string, agent?: string): string[] {
-  return ["upload", "--since", since, "--in", folder, ...(agent ? ["--agent", agent] : [])];
+  return ["upload", `--since=${since}`, `--in=${folder}`, ...(agent ? [`--agent=${agent}`] : [])];
 }
 
 /** https, or http to this machine (or, with `file`, `file:`), with no spaces or control
@@ -167,22 +171,27 @@ function copyConfig(env: Env, dir: string): void {
   else rmSync(to, { force: true });
 }
 
+/** Links the runner's git config into this use's config folder, when it has one not linked yet:
+ * seshi reads git's config there too. */
+function linkGit(env: Env, dir: string): void {
+  const git = join(runnerConfig(env), "git");
+  if (existsSync(git) && !lstatSync(join(dir, "git"), { throwIfNoEntry: false })) {
+    symlinkSync(git, join(dir, "git"));
+  }
+}
+
 /** A CLI config folder of this use's own, so its sign-in neither replaces nor is signed out by
- * another seshi on the runner. It holds a copy of the runner's CLI config and a link to git's
- * config, which seshi reads from here too. */
+ * another seshi on the runner. It holds a copy of the runner's CLI config and a link to git's. */
 function jobConfig(env: Env): string {
   const dir = ownFolder(env, "seshi-config");
-  const own = runnerConfig(env);
   mkdirSync(join(dir, "seshi"));
   copyConfig(env, dir);
-  if (existsSync(join(own, "git"))) {
-    try {
-      symlinkSync(join(own, "git"), join(dir, "git"));
-    } catch (error) {
-      // Without it seshi misses its rewrites of remote URLs, which repository exclusions match:
-      // upload nothing rather than miss one.
-      throw new Error(`git's config could not be linked for seshi: ${(error as Error).message}`);
-    }
+  try {
+    linkGit(env, dir);
+  } catch (error) {
+    // Without it seshi misses its rewrites of remote URLs, which repository exclusions match:
+    // upload nothing rather than miss one.
+    throw new Error(`git's config could not be linked for seshi: ${(error as Error).message}`);
   }
   return dir;
 }
@@ -213,18 +222,6 @@ function seshiEnv(
   out.SESHI_KEYCHAIN = "false";
   if (link) out.SESHI_LABELS__RUN = link;
   return out;
-}
-
-function onPath(env: Env, name: string): string | undefined {
-  for (const dir of (env.PATH ?? "").split(delimiter)) {
-    if (!dir) continue;
-    const path = join(dir, name);
-    try {
-      accessSync(path, constants.X_OK);
-      return path;
-    } catch {}
-  }
-  return undefined;
 }
 
 /** Runs a command to its end, or for `timeoutMs` at most; a warning says which, and it returns
@@ -290,22 +287,22 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     const baseUrl = input(env, "base-url");
     const mirror = baseUrl ? checkedMirror(baseUrl) : undefined;
     const version = releaseVersion(input(env, "version"), env.GITHUB_ACTION_REF);
-    let seshi = version ? undefined : onPath(env, "seshi");
     const link = runLink(env);
     const config = jobConfig(env);
     const child = seshiEnv(env, { config, state }, server, link);
-    if (!seshi) {
-      const dir = ownFolder(env, "seshi-bin");
-      const args = [join(ROOT, "scripts/install/install.sh"), "--dir", dir, "--no-modify-path"];
-      if (version) args.push("--version", version);
-      if (mirror) args.push("--base-url", mirror);
-      if (run("sh", args, child, { timeoutMs: TIME_LIMITS_MS.install }) !== 0) {
-        warn("seshi did not install: this job's sessions are not uploaded");
-        return;
-      }
-      seshi = join(dir, "seshi");
-      if (env.GITHUB_PATH) appendFileSync(env.GITHUB_PATH, `${dir}\n`);
+    // Always a seshi of its own, never one on the PATH: that may be an earlier step's, and it would
+    // be handed the token.
+    const bin = ownFolder(env, "seshi-bin");
+    const args = [join(ROOT, "scripts/install/install.sh"), "--dir", bin, "--no-modify-path"];
+    if (version) args.push("--version", version);
+    if (mirror) args.push("--base-url", mirror);
+    const installEnv = { ...child, PATH: SYSTEM_PATH };
+    if (run("/bin/sh", args, installEnv, { timeoutMs: TIME_LIMITS_MS.install }) !== 0) {
+      warn("seshi did not install: this job's sessions are not uploaded");
+      return;
     }
+    const seshi = join(bin, "seshi");
+    if (env.GITHUB_PATH) appendFileSync(env.GITHUB_PATH, `${bin}\n`);
     const login = ["login", "--server", server, "--token", "-"];
     if (run(seshi, login, child, { timeoutMs: TIME_LIMITS_MS.login, stdin: token }) !== 0) {
       // A sign-in that failed partway may have saved the token, and no end step signs out.
@@ -342,11 +339,19 @@ export function post(env: Env = process.env, clock: () => number = Date.now): vo
     // Without its folder, an upload would take every session since the action started.
     let skip = folder ? undefined : "lost the folder to upload from";
     if (folder) {
-      // Again: a step may have changed it since (`seshi capture off --path` writes the runner's).
+      // Again: a step may have changed the runner's config since (`seshi capture off --path`
+      // writes it), or made git's.
       try {
         copyConfig(env, config);
       } catch (error) {
         skip = `could not copy the runner's seshi config again: ${(error as Error).message}`;
+      }
+      if (!skip) {
+        try {
+          linkGit(env, config);
+        } catch (error) {
+          skip = `could not link git's config for seshi: ${(error as Error).message}`;
+        }
       }
     }
     if (!folder || skip) {

@@ -27,9 +27,9 @@ The job signs in with a token kept in the CI's secrets. Give it no more than wri
 - **One person's pipeline**: a device token for them, `seshi tokens create device --owner
   alice@acme.com --expires 365d`. It uploads as Alice and reads only her sessions.
 
-While the job runs, the token sits in a file, so a later step that runs code you don't trust as
-the same user could copy it. A service token that only writes limits a copy to uploading as
-`svc:ci`; rotate it after such a job.
+While the job runs, the token sits in a file, so a step that runs code you don't trust as the
+same user, before the action or after it, could copy it. A service token that only writes limits
+a copy to uploading as `svc:ci`; rotate it after such a job.
 
 In serverless mode, which the action does not take, the [steps for other CI
 systems](#other-ci-systems) run `seshi init --serverless --url <bucket> --owner <name>` instead of
@@ -57,7 +57,7 @@ account finds the job's sessions in the agents' folders by itself and sends them
 sign-in, which nothing in the job can stop; the action warns when it finds seshi's state there.
 
 - It installs the seshi release its tag names (`version` picks another; with neither, as when
-  the action is pinned to a commit, a seshi already on the runner's `PATH`, else the latest) and
+  the action is pinned to a commit, the latest), never using a seshi already on the runner, and
   signs in, in a config folder of its own for each use, so it leaves any other seshi sign-in on
   the runner alone. `server` takes an https URL (plain http only to this machine), and
   `base-url`, a mirror of seshi's releases, an https or `file:` one.
