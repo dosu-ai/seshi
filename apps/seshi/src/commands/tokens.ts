@@ -128,7 +128,7 @@ async function create(
     ...(values.service ? { service: values.service } : {}),
     ...(values.scope?.length ? { scopes: values.scope as Scope[] } : {}),
     ...(values.visibility ? { visibility: values.visibility as "org" | "owner" } : {}),
-    ...(values.expires ? { expires_at: expiresAt(values.expires, new Date()) } : {}),
+    ...(values.expires !== undefined ? { expires_at: expiresAt(values.expires, new Date()) } : {}),
     ...(values.label ? { label: values.label } : {}),
   };
   const issued = await backend.createToken(request);

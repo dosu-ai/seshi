@@ -52,12 +52,8 @@ export async function readFeed(
   options: ReadChangesOptions = {},
 ): Promise<AllChangesPage | null> {
   const limit = Math.min(options.limit ?? FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT);
-  const after =
-    options.after !== undefined
-      ? decodeFeedCursor(options.after)
-      : options.since !== undefined
-        ? sincePosition(options.since)
-        : undefined;
+  const since = options.since ? sincePosition(options.since) : undefined;
+  const after = options.after !== undefined ? decodeFeedCursor(options.after) : since;
   const page = await index.feed(after, limit);
   if (page === null) return null;
   const last = page.entries.at(-1);

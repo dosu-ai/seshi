@@ -545,6 +545,12 @@ describe("seshi tokens", () => {
 
   it("refuses what makes no sense", async () => {
     expect((await machine.seshi(["tokens"])).code).toBe(2);
+    for (const flags of [["--expires", ""], ["--expires="], ["--expires", "2099-02-29"]]) {
+      expect((await machine.seshi(["invite", "bob", ...flags])).code).toBe(2);
+      expect(
+        (await machine.seshi(["tokens", "create", "admin", "--owner", "bob", ...flags])).code,
+      ).toBe(2);
+    }
     expect((await machine.seshi(["tokens", "create"])).code).toBe(2);
     expect((await machine.seshi(["tokens", "create", "superuser"])).code).toBe(2);
     expect(
