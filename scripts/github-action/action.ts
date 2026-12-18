@@ -240,9 +240,9 @@ function seshiEnv(
 /** What `seshi upload --help` shows once upload takes `--in`. */
 export const UPLOAD_IN_USAGE = "[--in <folder>]";
 
-/** Whether this seshi's upload takes `--in`, which the end step passes (with a time for
- * `--since`, which came with it): with an older one every upload would fail. */
-function uploadsIn(seshi: string, env: Env): boolean {
+/** Why this seshi can't run the end step's upload, if it can't: `seshi upload --help` failed, or
+ * its upload takes no `--in` (nor a time for `--since`, which came with it). */
+function uploadProblem(seshi: string, env: Env): string | undefined {
   const result = spawnSync(seshi, ["upload", "--help"], {
     env: env as NodeJS.ProcessEnv,
     encoding: "utf8",
@@ -250,7 +250,31 @@ function uploadsIn(seshi: string, env: Env): boolean {
     timeout: TIME_LIMITS_MS.check,
     killSignal: "SIGKILL",
   });
-  return result.status === 0 && (result.stdout ?? "").includes(UPLOAD_IN_USAGE);
+  const error = result.error as NodeJS.ErrnoException | undefined;
+  if (error?.code === "ETIMEDOUT") {
+    return `seshi upload --help was stopped after ${TIME_LIMITS_MS.check / 1000} s`;
+  }
+  if (error) return `seshi upload --help did not run: ${error.message}`;
+  if (result.status !== 0) {
+    const said = firstLine(result.stderr ?? "") || firstLine(result.stdout ?? "");
+    const how =
+      result.status === null ? `was stopped by ${result.signal}` : `exited ${result.status}`;
+    return `seshi upload --help ${how}${said ? `: ${said}` : ""}`;
+  }
+  if (!(result.stdout ?? "").includes(UPLOAD_IN_USAGE)) {
+    return "the seshi installed is too old for this action (its upload takes no --in): set the action's version input to a newer release";
+  }
+  return undefined;
+}
+
+/** The first line of `text` with anything in it, cut short. */
+function firstLine(text: string): string {
+  const line =
+    text
+      .split(/\r?\n/)
+      .find((l) => l.trim() !== "")
+      ?.trim() ?? "";
+  return line.length > 300 ? `${line.slice(0, 300)}…` : line;
 }
 
 /** Runs a command to its end, or for `timeoutMs` at most; a warning says which, and it returns
@@ -331,9 +355,8 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
       if (mirror) args.push("--base-url", mirror);
       if (run("/bin/sh", args, child, { timeoutMs: TIME_LIMITS_MS.install }) !== 0) {
         problem = "seshi did not install";
-      } else if (!uploadsIn(join(bin, "seshi"), child)) {
-        problem =
-          "the seshi installed is too old for this action (its upload takes no --in): set the action's version input to a newer release";
+      } else {
+        problem = uploadProblem(join(bin, "seshi"), child);
       }
     } finally {
       rmSync(config, { recursive: true, force: true });

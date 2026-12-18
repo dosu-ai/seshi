@@ -178,12 +178,14 @@ const enc = (s: string) => new TextEncoder().encode(s);
 /** Records each call's arguments, PATH, a login's stdin, the SESHI_, INPUT_ and config folder
  * variables it saw, and the CLI config, files and git link an upload saw. A login saves the
  * token in the config folder, as seshi does. An upload runs git by name, as seshi does. With
- * FAKE_OLD, its upload's usage is that of a seshi from before --in. */
+ * FAKE_OLD, its upload's usage is that of a seshi from before --in; with FAKE_HELP_FAIL, its
+ * upload --help fails saying so. */
 const STAND_IN = `#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 echo "$PATH" >> "$FAKE_LOG.path"
 env | grep -E '^(SESHI_|INPUT_|XDG_CONFIG_HOME=|XDG_STATE_HOME=)' | sort >> "$FAKE_LOG.env"
 if [ "$*" = "upload --help" ]; then
+  if [ -n "$FAKE_HELP_FAIL" ]; then echo "seshi: $FAKE_HELP_FAIL" >&2; exit 2; fi
   if [ -n "$FAKE_OLD" ]; then echo "usage: seshi upload (--since <duration> | --all)"; else echo "usage: seshi upload (--since <age|time> | --all) [--in <folder>]"; fi
   exit 0
 fi
@@ -415,6 +417,16 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       expect(read(log)).toBe("--version\nupload --help\n");
       expect(Object.keys(stateEnv())).toEqual(["STATE_started"]);
       expect(read(base.GITHUB_PATH as string)).toBe("");
+    });
+
+    it("names what failed when seshi upload --help fails, rather than call seshi too old", () => {
+      const main = step("main", { ...base, FAKE_HELP_FAIL: "config.toml: line 3: expected '='" });
+      expect(main.status).toBe(0);
+      expect(main.out).toContain(
+        "::warning title=seshi::seshi upload --help exited 2: seshi: config.toml: line 3: expected '='. This job's sessions are not uploaded",
+      );
+      expect(main.out).not.toContain("too old");
+      expect(Object.keys(stateEnv())).toEqual(["STATE_started"]);
     });
 
     it("links git's config into the config folder it uploads from", () => {
