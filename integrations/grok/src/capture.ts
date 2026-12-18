@@ -1,8 +1,8 @@
 /** xAI's grok CLI's capture. grok keeps each session at
  * `$GROK_HOME/sessions/<encoded cwd>/<id>/updates.jsonl` (`~/.grok` by default), runs every hook
  * file in `$GROK_HOME/hooks/` and gives hooks Claude Code's fields. A subagent is a session of its
- * own beside its parent's, whose folder holds `subagents/<id>/`. Loaded by `seshi hook`, so it
- * imports only `@seshi/kit` and `node:` (X3.3). */
+ * own, under the folder it ran in, and its parent's folder holds `subagents/<id>/`. Loaded by
+ * `seshi hook`, so it imports only `@seshi/kit` and `node:` (X3.3). */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, posix, win32 } from "node:path";
@@ -113,28 +113,48 @@ function runsIn(folder: string, id: string): boolean {
   }
 }
 
-/** The session that started `id`: the one beside it whose folder holds `subagents/<id>/`, or,
- * for a subagent's session only, one with a subagent record that names `id` as where it ran. */
+/** The sessions in a group folder, or none when it can't be read. */
+function sessionsIn(group: string): string[] {
+  try {
+    return readdirSync(group);
+  } catch {
+    return [];
+  }
+}
+
+/** The session in `group` whose folder holds `subagents/<id>/`, or, with `resumed`, one with a
+ * subagent record that names `id` as where it ran. */
+function startedIn(group: string, id: string, resumed: boolean): string | undefined {
+  const sessions = sessionsIn(group).filter((session) => session !== id);
+  const named = sessions.find((session) => existsSync(join(group, session, "subagents", id)));
+  if (named || !resumed) return named;
+  return sessions.find((session) =>
+    sessionsIn(join(group, session, "subagents")).some((subagent) =>
+      runsIn(join(group, session, "subagents", subagent), id),
+    ),
+  );
+}
+
+/** The session that started `id`: the one beside it whose folder holds `subagents/<id>/`, or, for
+ * a subagent's session only, one with a subagent record that names `id` as where it ran. A
+ * subagent that ran in another folder is filed in that folder's group, so a subagent's parent is
+ * looked for in every group. */
 export function parentOf(log: string, id: string): string | undefined {
   if (!ID.test(id)) return undefined;
   const group = dirname(dirname(log));
-  let siblings: string[];
-  try {
-    siblings = readdirSync(group).filter((sibling) => sibling !== id);
-  } catch {
-    return undefined;
-  }
-  const named = siblings.find((sibling) => existsSync(join(group, sibling, "subagents", id)));
+  const named = startedIn(group, id, false);
   if (named || !isSubagent(join(group, id))) return named;
-  return siblings.find((sibling) => {
-    let subagents: string[];
-    try {
-      subagents = readdirSync(join(group, sibling, "subagents"));
-    } catch {
-      return false;
+  const root = dirname(group);
+  const others = sessionsIn(root)
+    .filter((other) => other !== basename(group))
+    .map((other) => join(root, other));
+  for (const resumed of [false, true]) {
+    for (const where of resumed ? [group, ...others] : others) {
+      const parent = startedIn(where, id, resumed);
+      if (parent) return parent;
     }
-    return subagents.some((subagent) => runsIn(join(group, sibling, "subagents", subagent), id));
-  });
+  }
+  return undefined;
 }
 
 function withLogAndParent(capture: HookCapture, host: CaptureHost): HookCapture {

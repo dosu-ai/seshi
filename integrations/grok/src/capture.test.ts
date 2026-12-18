@@ -117,6 +117,31 @@ describe("a resumed subagent", () => {
   });
 });
 
+describe("a subagent that ran in another folder", () => {
+  it("is linked to the session whose folder records it, in another group", () => {
+    const folder = "/Users/dev/code/app-worktree";
+    const id = "01a00000-0000-7000-8000-000000000004";
+    const dir = join(home, ".grok", "sessions", encodeURIComponent(folder), id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "updates.jsonl"), first(id));
+    mkdirSync(join(home, ".grok", "sessions", GROUP, SESSION, "subagents", id), {
+      recursive: true,
+    });
+    const payload = { ...base(id, "SubagentStop"), cwd: folder };
+    // Only a session that says it is a subagent's is looked for in other groups.
+    expect(parse("SubagentStop", payload).captures[0]?.parent_session_id).toBeUndefined();
+    writeFileSync(join(dir, "summary.json"), JSON.stringify({ session_kind: "subagent" }));
+    expect(parse("SubagentStop", payload).captures[0]).toMatchObject({
+      transcript_path: join(dir, "updates.jsonl"),
+      parent_session_id: SESSION,
+    });
+    expect(identifyGrokLog(join(dir, "updates.jsonl"), first(id))).toMatchObject({
+      cwd: folder,
+      parent_session_id: SESSION,
+    });
+  });
+});
+
 describe("grok's logs", () => {
   it("are found by session id under GROK_HOME too", () => {
     expect(locateGrokLog(SESSION, host)).toBe(log(SESSION));
