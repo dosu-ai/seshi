@@ -2049,6 +2049,47 @@ describe("seshi upload (F8.1)", () => {
     expect(doc.sessions).toEqual([]);
   });
 
+  it("judges with --in by what hooks queued too, as in CI, where no uploader takes it in first", async () => {
+    // A Grok Build session: its transcript names no folder, its queued hook does.
+    const name = project.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const dir = join(machine.dir, ".cursor", "projects", name, "agent-transcripts");
+    mkdirSync(dir, { recursive: true });
+    const grok = join(dir, "c-1.jsonl");
+    const line = (role: string, text: string) =>
+      `${JSON.stringify({ role, message: { content: [{ type: "text", text }] } })}\n`;
+    writeFileSync(
+      grok,
+      line("user", "<user_query>\nExplain the auth flow\n</user_query>") +
+        line("assistant", `The auth flow: ${"details ".repeat(400)}`),
+    );
+    const stop = await machine.seshi(["hook", "cursor", "stop"], {
+      stdin: JSON.stringify({
+        conversation_id: "c-1",
+        workspace_roots: [project],
+        transcript_path: grok,
+      }),
+    });
+    expect(stop.code, stop.err).toBe(0);
+    // The fixture's Claude Code session: its transcript is in /repo/app, its queued hook in
+    // `project` too.
+    expect((await hook()).code).toBe(0);
+    expect(spooled()).toBe(2);
+    const keys = async (folder: string) => {
+      const run = await machine.seshi(["upload", "--since", "3650d", "--in", folder, "--json"]);
+      expect(run.code, run.err).toBe(0);
+      return JSON.parse(run.out).sessions.map((s: { key: string }) => s.key);
+    };
+    // Its hook saw it in `project` as well, so it isn't only in /repo.
+    expect(await keys("/repo")).toEqual([]);
+    expect(await stored()).toBeNull();
+    const dry = ["upload", "--since", "3650d", "--in", project, "--dry-run", "--json"];
+    expect(JSON.parse((await machine.seshi(dry)).out).preview.sessions).toBe(1);
+    expect(await keys(project)).toEqual(["cursor:c-1"]);
+    expect(await getSession(server.instance.store, OWNER, "cursor", "c-1")).toMatchObject({
+      status: "stored",
+    });
+  });
+
   it("backfills every past session with --all, however old", async () => {
     const old = "3a2e3d4c-5b6a-4789-9abc-def012345678";
     const oldFile = join(file, "..", `${old}.jsonl`);

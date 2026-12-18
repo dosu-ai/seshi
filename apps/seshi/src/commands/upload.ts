@@ -13,6 +13,7 @@ import {
   keepHistory,
   placeOf,
   readHead,
+  readSpool,
   readState,
   resolveLabels,
   type ScanCache,
@@ -24,6 +25,7 @@ import {
   sessionToggle,
   sessionWord,
   sweepAgent,
+  takeHookEntries,
   updateState,
   withFound,
   within,
@@ -526,7 +528,13 @@ async function upload(
   candidates.sort((a, b) => b.activeMs - a.activeMs);
 
   const snapshot = await captureRules(host, paths);
+  // Judged with what hooks queued too, which can be all that says where a session worked: under
+  // SESHI_NO_UPLOADER=1 (CI) no uploader has taken it in yet. Read here, not taken: the uploader
+  // still takes it in.
   const state = readState(paths);
+  const names = new Set(agents.map((a) => a.name));
+  const queued = readSpool(paths).items.map(({ entry }) => entry);
+  takeHookEntries(state, queued, (agent) => names.has(agent));
   const keys = new Map<string, string>();
   const additions: SessionState[] = [];
   // What candidates' histories learned of parents the state knows (a parent link read from a log).

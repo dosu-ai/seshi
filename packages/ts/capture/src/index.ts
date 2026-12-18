@@ -132,6 +132,7 @@ export {
   type PreRedactor,
   rebuildKey,
   retractHash,
+  takeHookEntries,
   Uploader,
   type UploaderOptions,
 } from "./uploader";

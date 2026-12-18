@@ -285,6 +285,68 @@ function followsTranscriptPath(
   return !!entry.transcript_path && (entry.kind !== "seen" || !session.path);
 }
 
+/** What hooks queued, taken into `state`: where each session's transcript is, every folder it was
+ * in, its parent and labels, and whether it ended, was paused or excluded. Entries for an agent
+ * `knows` doesn't are left out; it returns those agents. */
+export function takeHookEntries(
+  state: CaptureState,
+  entries: readonly SpoolEntry[],
+  knows: (agent: string) => boolean,
+): string[] {
+  const unknown: string[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== "capture" && entry.kind !== "seen" && entry.kind !== "paused") continue;
+    if (!knows(entry.agent)) {
+      unknown.push(entry.agent);
+      continue;
+    }
+    const key = sessionKey(entry.agent, entry.session_id);
+    const session: SessionState = state.sessions[key] ?? {
+      agent: entry.agent,
+      session_id: entry.session_id,
+      first_seen: entry.at,
+    };
+    if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
+    for (const folder of entry.folders ?? []) seenIn(session, folder);
+    if (entry.cwd) seenIn(session, entry.cwd);
+    // A root standing in for a parent not known yet never replaces one that is known.
+    const standIn = entry.parent_stand_in === true;
+    if (
+      entry.parent_session_id &&
+      !(standIn && session.parent_session_id && !session.parent_stand_in)
+    ) {
+      session.parent_session_id = entry.parent_session_id;
+      if (standIn) session.parent_stand_in = true;
+      else delete session.parent_stand_in;
+    }
+    if (entry.kind === "capture" && entry.final) session.final = true;
+    // A hook found an entry of the exclude list deciding it: off for good.
+    if (entry.kind === "seen" && entry.excluded) {
+      const { reason, ...excluded } = entry.excluded;
+      markExcluded(session, excluded, reason, entry.at);
+    }
+    if (entry.kind === "capture" && entry.harness_version) {
+      session.harness_version = entry.harness_version;
+    }
+    if (entry.kind === "capture" && entry.model) session.model = entry.model;
+    if (entry.kind === "capture" && entry.commit) session.commit = entry.commit;
+    // The first labels a hook resolved for the session stay; later hooks' never replace them.
+    // They do replace labels this uploader resolved for it before anything was sent (a sweep
+    // that found the session before its hook's entry reached the spool).
+    if (entry.kind === "capture" && entry.labels && labelsOpen(session)) {
+      session.labels = entry.labels;
+      delete session.labels_by;
+    }
+    if (entry.kind === "paused" && !turnedOnSince(session.toggle, session.toggled_at, entry.at)) {
+      freeze(session, entry.at, uploadedOffset(session));
+    }
+    session.last_seen = entry.at;
+    state.sessions[key] = session;
+    state.agents[entry.agent] ??= { installed_at: entry.at };
+  }
+  return unknown;
+}
+
 function shouldRelocate(session: SessionState): boolean {
   return session.path ? !existsSync(session.path) : session.toggle !== undefined;
 }
@@ -875,58 +937,9 @@ export class Uploader {
       return 0;
     }
     await updateState(this.paths, (state) => {
-      for (const { entry } of items) {
-        if (entry.kind !== "capture" && entry.kind !== "seen" && entry.kind !== "paused") continue;
-        if (!this.agents.has(entry.agent)) {
-          this.log(`ignored a hook for an agent this binary does not know: ${entry.agent}`);
-          continue;
-        }
-        const key = sessionKey(entry.agent, entry.session_id);
-        const session: SessionState = state.sessions[key] ?? {
-          agent: entry.agent,
-          session_id: entry.session_id,
-          first_seen: entry.at,
-        };
-        if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
-        for (const folder of entry.folders ?? []) seenIn(session, folder);
-        if (entry.cwd) seenIn(session, entry.cwd);
-        // A root standing in for a parent not known yet never replaces one that is known.
-        const standIn = entry.parent_stand_in === true;
-        if (
-          entry.parent_session_id &&
-          !(standIn && session.parent_session_id && !session.parent_stand_in)
-        ) {
-          session.parent_session_id = entry.parent_session_id;
-          if (standIn) session.parent_stand_in = true;
-          else delete session.parent_stand_in;
-        }
-        if (entry.kind === "capture" && entry.final) session.final = true;
-        // A hook found an entry of the exclude list deciding it: off for good.
-        if (entry.kind === "seen" && entry.excluded) {
-          const { reason, ...excluded } = entry.excluded;
-          markExcluded(session, excluded, reason, entry.at);
-        }
-        if (entry.kind === "capture" && entry.harness_version) {
-          session.harness_version = entry.harness_version;
-        }
-        if (entry.kind === "capture" && entry.model) session.model = entry.model;
-        if (entry.kind === "capture" && entry.commit) session.commit = entry.commit;
-        // The first labels a hook resolved for the session stay; later hooks' never replace them.
-        // They do replace labels this uploader resolved for it before anything was sent (a sweep
-        // that found the session before its hook's entry reached the spool).
-        if (entry.kind === "capture" && entry.labels && labelsOpen(session)) {
-          session.labels = entry.labels;
-          delete session.labels_by;
-        }
-        if (
-          entry.kind === "paused" &&
-          !turnedOnSince(session.toggle, session.toggled_at, entry.at)
-        ) {
-          freeze(session, entry.at, uploadedOffset(session));
-        }
-        session.last_seen = entry.at;
-        state.sessions[key] = session;
-        state.agents[entry.agent] ??= { installed_at: entry.at };
+      const entries = items.map((i) => i.entry);
+      for (const agent of takeHookEntries(state, entries, (a) => this.agents.has(a))) {
+        this.log(`ignored a hook for an agent this binary does not know: ${agent}`);
       }
     });
     removeSpool(this.paths, [...items.map((i) => i.name), ...unreadable]);
