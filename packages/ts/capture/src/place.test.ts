@@ -217,10 +217,10 @@ describe("releasing a held session", () => {
     renameSync(join(dir, "wt/.git"), join(dir, "aside"));
     write("wt/.git/HEAD", "ref: refs/heads/main\n");
     const b = placeKey(placeOf(wt)) as string;
-    expect(releaseHolds(state, state.sessions["fake:c"] as SessionState)).toEqual({
-      released: [{ folder: wt, was: [a], now: b }],
-      kept: [],
-    });
+    const release = releaseHolds(state, state.sessions["fake:c"] as SessionState);
+    expect(release).toMatchObject({ released: [{ folder: wt, was: [a], now: b }], kept: [] });
+    // The rest of its conversation that was held, and is no longer.
+    expect(release.others.map((s) => s.session_id)).toEqual(["p", "g"]);
     expect(state.sessions["fake:p"]?.places).toEqual({ [wt]: b });
     expect(state.sessions["fake:g"]?.places).toEqual({ [wt]: b });
     // Another conversation keeps its hold.
@@ -301,8 +301,12 @@ describe("releasing a held session", () => {
     // Both repos go.
     rmSync(join(dir, "app/.git"), { recursive: true, force: true });
     rmSync(join(dir, "tools/.git"), { recursive: true, force: true });
-    const { released, kept } = releaseHolds(state, state.sessions["fake:side"] as SessionState);
+    const { released, kept, others } = releaseHolds(
+      state,
+      state.sessions["fake:side"] as SessionState,
+    );
     expect(kept.map((s) => s.session_id)).toEqual(["sub", "deep"]);
+    expect(others.map((s) => s.session_id)).toEqual(["main"]);
     expect(released).toEqual([
       { folder: tools, was: [t] },
       { folder: app, was: [a] },

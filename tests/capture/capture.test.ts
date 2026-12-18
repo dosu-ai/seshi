@@ -2272,6 +2272,7 @@ describe("seshi upload (F8.1)", () => {
     const release = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
     expect(release.code, release.err).toBe(0);
     expect(release.out).toContain(`released ${project}:`);
+    expect(release.out).toMatch(/released too, of its conversation: claude-code:sub-2\r?\n/);
     expect(release.out).toContain("resending 1 session(s)");
     expect(release.out).toContain("claude-code:sub-1: not resent, stays held, excluded (acme/app)");
     expect(release.out).not.toContain("still held");
@@ -2417,8 +2418,18 @@ describe("seshi upload (F8.1)", () => {
     const run = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
     expect(run.code, run.err).toBe(0);
     expect(run.out).toContain(`released ${tools}: was in /elsewhere/tools, now in`);
+    expect(run.out).toContain("released too, of its conversation: claude-code:sub-1");
     expect(run.out).not.toContain("resending");
     expect(state().sessions[`claude-code:${SESSION}`].rebuild).toBeUndefined();
+    const json = await machine.seshi([
+      "capture",
+      "resend",
+      "--session",
+      SESSION,
+      "--release",
+      "--json",
+    ]);
+    expect(JSON.parse(json.out)).toMatchObject({ released: [], also_released: [] });
   });
 
   it("resends no parent whose own record of a folder still holds when its subagent's did not", async () => {

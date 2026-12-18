@@ -1561,6 +1561,8 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const fromStore: SessionState[] = [];
   const skipped: { key: string; reason: string }[] = [];
   let released: Released[] = [];
+  /** The rest of the conversation `--release` released, by key. */
+  let alsoReleased: string[] = [];
   /** A released session `seshi upload` skipped and never sent: only a later upload sends it. */
   let toUpload: string | undefined;
   /** A released session that can't be resent anyway. */
@@ -1589,6 +1591,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         const goesBy = keptPlaces(st, session.agent, session);
         const release = releaseHolds(st, session);
         released = release.released;
+        alsoReleased = release.others.map((other) => sessionKey(other.agent, other.session_id));
         for (const other of release.kept) {
           if (other.excluded === undefined) continue;
           const reason = `stays held, ${exclusion(other.excluded)}`;
@@ -1658,7 +1661,11 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   emit(
     ctx,
     json,
-    { resending: marked, skipped, ...(args.release ? { released: releases } : {}) },
+    {
+      resending: marked,
+      skipped,
+      ...(args.release ? { released: releases, also_released: alsoReleased } : {}),
+    },
     () => [
       ...releases.map(
         (r) =>
@@ -1668,6 +1675,11 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
               : `was in ${r.was.map((w) => (w ? printable(w) : "no repo")).join(", ")}, now ${r.now ? `in ${printable(r.now)}` : "in no repo"}`
           }`,
       ),
+      ...(alsoReleased.length > 0
+        ? [
+            `${style.status("released", "success")} too, of its conversation: ${alsoReleased.map(printable).join(", ")}`,
+          ]
+        : []),
       ...(args.release && releases.length === 0 && !stillHeld
         ? ["Not held: nothing to release."]
         : []),
