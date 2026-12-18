@@ -428,6 +428,30 @@ describe("grok's installer", () => {
       expect(existsSync(hookFilePath(context))).toBe(false);
     });
 
+    it("still removes its hooks and skill when it can't write a status line back", async () => {
+      // Someone gives seshi's line a value seshi can't write: a list of lists.
+      await grokInstaller.install(context);
+      writeFileSync(configPath(context), `${config()}items = [["cwd"]]\n`);
+      const before = config();
+      const report = await grokInstaller.uninstall(context);
+      expect(report.changed).toEqual([hookFilePath(context), skill()]);
+      expect(report.notes.join("\n")).toContain("seshi cannot write");
+      expect(report.notes.join("\n")).toContain("seshi's status line is left in it");
+      expect(existsSync(hookFilePath(context))).toBe(false);
+      expect(config()).toBe(before);
+
+      // The line it would put back stays where it was kept.
+      write('[ui.status_line]\ntype = "command"\ncommand = "~/.grok/line.sh"\n');
+      await grokInstaller.install(context);
+      const saved = JSON.parse(readFileSync(chain(), "utf8"));
+      saved.statusLine.items = [["cwd"]];
+      writeFileSync(chain(), JSON.stringify(saved));
+      const again = await grokInstaller.uninstall(context);
+      expect(again.notes.join("\n")).toContain(`yours stays in ${chain()}`);
+      expect(existsSync(chain())).toBe(true);
+      expect(existsSync(hookFilePath(context))).toBe(false);
+    });
+
     it("reads past a table-like line inside a multi-line string", async () => {
       const command = "cat <<'EOF'\n[build]\n# inside\nEOF\n";
       write(

@@ -514,6 +514,29 @@ function statusLineConfig(context: InstallContext): {
   }
 }
 
+/** Uninstall's changes to grok's status line: seshi's line out of config.toml, and the line it
+ * kept put back. Throws when config.toml can't be read or the line can't be written back. */
+function statusLineRemoval(context: InstallContext, former: readonly string[]): FileChange[] {
+  const toml = configPath(context);
+  if (!existsSync(toml)) return [];
+  const { text, settings } = statusSettings(toml);
+  const target = statusTarget(context);
+  const ours = settings.statusLine as Table | undefined;
+  const saved = savedStatusLine(target.chain);
+  const status = detachStatusLine(settings, target, context.command, former);
+  const changes: FileChange[] = [];
+  if (status.touched) {
+    // A row that was off, kept by install.
+    const off = saved && !usesStatusLineChain(ours?.command, target) && isOff(saved);
+    const restored =
+      (settings.statusLine as Table | undefined) ?? (off ? saved : ours && leftOver(ours));
+    const next = withStatusLine(text, toml, restored);
+    // A config.toml that held only seshi's line goes with it.
+    changes.push(next.trim() === "" ? { path: toml } : { path: toml, text: next });
+  }
+  return [...changes, ...status.remove.map((file) => ({ path: file }))];
+}
+
 /** The changes uninstall makes, worked out without making them, and what it leaves. */
 function planUninstall(context: InstallContext): { changes: FileChange[]; notes: string[] } {
   const changes: FileChange[] = [];
@@ -530,30 +553,13 @@ function planUninstall(context: InstallContext): { changes: FileChange[]; notes:
     if (touched)
       changes.push(Object.keys(left).length > 0 ? { path, text: jsonText(left) } : { path });
   }
-  const toml = configPath(context);
-  let read: ReturnType<typeof statusSettings> | undefined;
   try {
-    read = existsSync(toml) ? statusSettings(toml) : undefined;
+    changes.push(...statusLineRemoval(context, former));
   } catch (err) {
-    // The hooks still go; the status line waits for a config grok can read too.
-    notes.push(`${(err as Error).message}; seshi's status line is left in it`);
-  }
-  if (read) {
-    const { text, settings } = read;
-    const target = statusTarget(context);
-    const ours = settings.statusLine as Table | undefined;
-    const saved = savedStatusLine(target.chain);
-    const status = detachStatusLine(settings, target, context.command, former);
-    if (status.touched) {
-      // A row that was off, kept by install.
-      const off = saved && !usesStatusLineChain(ours?.command, target) && isOff(saved);
-      const restored =
-        (settings.statusLine as Table | undefined) ?? (off ? saved : ours && leftOver(ours));
-      const next = withStatusLine(text, toml, restored);
-      // A config.toml that held only seshi's line goes with it.
-      changes.push(next.trim() === "" ? { path: toml } : { path: toml, text: next });
-    }
-    changes.push(...status.remove.map((file) => ({ path: file })));
+    // The hooks still go; the status line, and the one seshi kept, wait for a config it can edit.
+    const chain = statusTarget(context).chain;
+    const kept = existsSync(chain) ? `, and yours stays in ${chain}` : "";
+    notes.push(`${(err as Error).message}; seshi's status line is left in it${kept}`);
   }
   return { changes, notes };
 }
