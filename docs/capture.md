@@ -354,12 +354,12 @@ Sessions in listed locations have every tool call's input and output strings rep
 | Call failure indicators (`is_error`, `isError`, status) | Preserved |
 | Tool call input | Keys, numbers, and booleans preserved; every string replaced |
 | Tool call result (including duplicates such as Claude Code `toolUseResult` and Grok Build hook results) | Every string replaced; unstructured outputs replaced completely (including keys and numbers) |
-| User-run command output (Claude Code `!`, Codex `<user_shell_command>`, pi `bashExecution`; command itself kept), background task output (`<task-notification>`), injected tool/plugin text (skill bodies, OpenCode synthetic parts, pi extension messages) | Replaced |
+| User-run command output (Claude Code `!`, Codex `<user_shell_command>`, pi `bashExecution`; command itself kept), background task output (`<task-notification>`), injected tool/plugin text (skill bodies, OpenCode synthetic parts, pi extension messages, the grok CLI's notes to the model), the contents of files attached to a prompt (the grok CLI; the file's name is kept) | Replaced |
 | Compaction summaries (Claude Code, Codex, pi) | Replaced |
 | Subagent sessions (Claude Code, Codex) | Not uploaded (their parent tool call retains its name, ID, and failure state) |
 | Unrecognized record types or fields | Replaced (fail-closed) |
 
-Each supported agent (Claude Code, Codex, Grok Build, OpenCode, pi) has a format-specific redaction pass with no generic fallback. Unrecognized structures are blanked rather than passed through so format updates never leak tool output. Agents without a dedicated pass upload nothing from listed locations (`seshi capture status` reports `tool_calls_not_redactable`).
+Each supported agent (Claude Code, Codex, Grok Build, the grok CLI, Devin CLI, Factory Droid, OpenCode, pi) has a format-specific redaction pass with no generic fallback. Unrecognized structures are blanked rather than passed through so format updates never leak tool output. Agents without a dedicated pass upload nothing from listed locations (`seshi capture status` reports `tool_calls_not_redactable`).
 
 > [!WARNING]
 > Tool-call redaction does not prevent an agent from quoting tool results in its own replies (such as a row count, stack trace, or described diff) or a user from pasting code into prompts. Standard redaction patterns still scan that text. The rule applies at upload time only: previously uploaded sessions or chunks are unaffected.
