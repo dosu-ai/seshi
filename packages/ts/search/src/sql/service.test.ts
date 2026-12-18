@@ -86,6 +86,15 @@ describe("the window (sqlWindow)", () => {
     );
   });
 
+  it("refuses a time without its offset, or with text after it", () => {
+    for (const since of ["2026-01-01T10:00:00", "2026-01-01junk", "7"]) {
+      expect(() => sqlWindow({ since }, FIXTURE_NOW)).toThrow(/a time with its offset/);
+    }
+    expect(sqlWindow({ since: "2026-01-01T10:00:00+01:00" }, FIXTURE_NOW).since).toBe(
+      Date.parse("2026-01-01T09:00:00Z"),
+    );
+  });
+
   it("is never longer than 400 days, and since comes before until", () => {
     expect(() => sqlWindow({ since: "401d" }, FIXTURE_NOW)).toThrow(/400 days/);
     expect(() => sqlWindow({ since: "400d" }, FIXTURE_NOW)).not.toThrow();

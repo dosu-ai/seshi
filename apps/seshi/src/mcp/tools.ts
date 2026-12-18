@@ -107,9 +107,11 @@ export const TOOLS: readonly ToolDefinition[] = [
     {
       ...filters,
       since: str(
-        "ISO date or duration (7d, 24h); by default the 7 days before until, or before now",
+        "a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d, 24h); by default the 7 days before until, or before now",
       ),
-      until: str("ISO date or duration (7d, 24h)"),
+      until: str(
+        "a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d, 24h)",
+      ),
       limit: { type: "integer", minimum: 1, maximum: 100, default: 20 },
       after: str("the cursor from the last page"),
     },
@@ -158,8 +160,12 @@ export const TOOLS: readonly ToolDefinition[] = [
     {
       query: str('words; "a phrase", a OR b, -word, prefix*'),
       ...filters,
-      since: str("ISO date or duration (7d, 24h)"),
-      until: str("ISO date or duration (7d, 24h)"),
+      since: str(
+        "a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d, 24h)",
+      ),
+      until: str(
+        "a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d, 24h)",
+      ),
       sort: { enum: [...SEARCH_SORTS], default: "relevance" },
       limit: { type: "integer", minimum: 1, maximum: 20, default: 10 },
       matches: { type: "integer", minimum: 1, maximum: 5, default: 3 },
@@ -180,9 +186,11 @@ export const TOOLS: readonly ToolDefinition[] = [
         description: "one SELECT over sessions, events and llm_calls, in the dialect above",
       },
       since: str(
-        "ISO date or duration (30d, 12h): the views hold the sessions overlapping since → until; 30 days by default, at most 400",
+        "a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (30d, 12h): the views hold the sessions overlapping since → until; 30 days by default, at most 400",
       ),
-      until: str("ISO date or duration (30d, 12h); now by default"),
+      until: str(
+        "a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (30d, 12h); now by default",
+      ),
       max_rows: { type: "integer", minimum: 1, maximum: 1000, default: SQL_DEFAULT_ROWS },
     },
     ["sql"],

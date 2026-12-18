@@ -156,7 +156,7 @@ ORDER BY tokens DESC;
 
 ### Time window, statement rules, and limits
 
-- **Time window:** Views include only sessions overlapping `--since` and `--until` (`since`/`until` in the API): date, RFC 3339 timestamp, or age (`7d`). Defaults to the last 30 days (maximum 400 days). Because the window and caller scope are fixed in each statement's views, a query cannot widen them.
+- **Time window:** Views include only sessions overlapping `--since` and `--until` (`since`/`until` in the API): date, RFC 3339 timestamp with its offset, or age (`7d`). Defaults to the last 30 days (maximum 400 days). Because the window and caller scope are fixed in each statement's views, a query cannot widen them.
 - **Allowed statements:** A single `SELECT` (max 16 KiB) supporting set operations, CTEs, `WITH RECURSIVE`, subqueries, `VALUES`, all join types, window functions, and `FILTER`. Queries may reference only the three views and their own CTEs by unqualified name (`main.events` is rejected) and call only allowlisted functions:
   - **SQLite ([allowlist](../packages/ts/search/src/sql/functions.ts)):** Aggregates, window, string, date/time, JSON, and math functions. Rejects `load_extension`, `randomblob`, FTS5 `snippet`, and file or pragma functions.
   - **DuckDB ([allowlist](../packages/ts/search/src/sql/functions.ts)):** Rejects all table functions (`read_csv`, `glob`, `range`, `__lance_scan`, `duckdb_settings()`, etc.), quoted file paths as tables (`FROM 'x.lance'`), `AT (VERSION => …)`, `PIVOT`, `DESCRIBE`, `SHOW`, and schema-qualified functions. CTEs may reference only previously defined CTEs.
