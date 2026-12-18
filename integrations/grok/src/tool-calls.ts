@@ -1,7 +1,7 @@
 /** grok's pass for `capture.redact_tool_calls`. Tool inputs and results lose their strings, and
  * grok's own record of a result (`rawOutput`, whose command output is a list of bytes) is cut to
- * how it ended; what the person and the model said stays. Imports only `@seshi/kit` (loaded with
- * the capture agent). */
+ * how it ended; what the person and the model said stays. Imports only `@seshi/kit` and
+ * `./notes` (loaded with the capture agent). */
 
 import {
   blankResult,
@@ -13,6 +13,7 @@ import {
   reshape,
   TOOL_CALL_MARKER,
 } from "@seshi/kit";
+import { isNote, NOTE_OPEN, noteEnd } from "./notes";
 
 /** grok's description of a tool, which names it and says nothing of its input. */
 const TOOL_META: RecordShape = {
@@ -28,20 +29,16 @@ const toolMeta = (value: unknown) => reshape(value, TOOL_META);
 const ended = (value: unknown) =>
   reshape(value, { keep: ["type", "exit_code", "timed_out", "truncated", "signal"] });
 
-const OPEN = "<system-reminder>";
-const CLOSE = "</system-reminder>";
-
 /** A prompt's text without grok's notes to the model, which quote what tools returned. A note can
- * quote its own closing tag (a grep hit), so this fails closed: a text that opens with a note keeps
- * only its opening tag, which marks it grok's, and a note later on is blanked up to the text's last
- * closing tag, or to its end. */
+ * quote its own closing tag (a grep hit), so this fails closed: a text that is a note keeps only
+ * its opening tag, which marks it grok's, and a note later on is blanked to the end, or up to the
+ * last closing tag that stands on a line of its own. */
 function withoutNotes(text: string): string {
-  if (text.startsWith(OPEN)) return `${OPEN}\n${TOOL_CALL_MARKER}`;
-  const start = text.indexOf(OPEN);
+  if (isNote(text)) return `${NOTE_OPEN}\n${TOOL_CALL_MARKER}`;
+  const start = text.indexOf(NOTE_OPEN);
   if (start < 0) return text;
-  const close = text.lastIndexOf(CLOSE);
-  const rest = close > start ? text.slice(close) : "";
-  return `${text.slice(0, start)}${OPEN}${TOOL_CALL_MARKER}${rest}`;
+  const end = noteEnd(text, start);
+  return `${text.slice(0, start)}${NOTE_OPEN}${TOOL_CALL_MARKER}${end < 0 ? "" : text.slice(end)}`;
 }
 
 /** A prompt's content less what was read for it: grok's notes to the model, and the contents of a

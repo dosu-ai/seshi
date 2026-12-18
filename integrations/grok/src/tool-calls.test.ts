@@ -85,6 +85,17 @@ describe("grok's redact_tool_calls pass", () => {
         "Look.\n<system-reminder>[redacted:tool-call]</system-reminder>\nThanks.",
       ],
       ["Look.\n<system-reminder>\nSECRET=hunter2", "Look.\n<system-reminder>[redacted:tool-call]"],
+      // Left open, a note's quoted closing tag is not where it ends.
+      [
+        "Look.\n<system-reminder>\nTask output: grep: '</system-reminder>' SECRET=hunter2",
+        "Look.\n<system-reminder>[redacted:tool-call]",
+      ],
+      // A note after blank space opens the text all the same.
+      [`\n${note}\nThanks.`, "<system-reminder>\n[redacted:tool-call]"],
+      [
+        "\n<system-reminder>\ngrep: '</system-reminder>' SECRET=hunter2",
+        "<system-reminder>\n[redacted:tool-call]",
+      ],
     ]) {
       expect(said(redactGrokToolCalls(prompt({ type: "text", text })))).toEqual({
         type: "text",

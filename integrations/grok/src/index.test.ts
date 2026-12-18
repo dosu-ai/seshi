@@ -238,6 +238,23 @@ describe("grok's log", () => {
     }
   });
 
+  it("labels grok's note to the model after blank space too", () => {
+    const update = (sessionUpdate: string, text: string, at: number) =>
+      JSON.stringify({
+        timestamp_us: (1797294600 + at) * 1_000_000,
+        method: "session/update",
+        params: {
+          sessionId: SESSION,
+          update: { sessionUpdate, content: { type: "text", text } },
+          _meta: { eventId: `${SESSION}-${at}` },
+        },
+      });
+    const note = "\n<system-reminder>\nA background task finished.\n</system-reminder>";
+    const log = [update("user_message_chunk", note, 0), update("agent_message_chunk", "Ok.", 1)];
+    const users = records(`${log.join("\n")}\n`).filter((r) => r.role === "user");
+    expect(users.map((r) => "synthetic" in r)).toEqual([true]);
+  });
+
   it("is detected by its lines", () => {
     const row = JSON.parse(LINES[0] ?? "{}");
     expect(GROK_FORMAT.detect?.record?.(row)).toBe(true);

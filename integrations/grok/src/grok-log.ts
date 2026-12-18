@@ -3,6 +3,7 @@
  * reply as one line, so each line stands alone and a chunk normalizes as the whole log does. */
 
 import type { Injected, RecordLabels } from "@seshi/formats";
+import { isNote } from "./notes";
 
 type Json = Record<string, unknown>;
 
@@ -139,7 +140,7 @@ function claudeLine(line: string, labels: Map<string, RecordLabels>): string {
       const text = textOf(update.content) ?? attached(update.content);
       if (text === undefined) break;
       // grok's own notes to the model (a subagent finished, a task's output) come as the user's.
-      if (uuid && text.startsWith("<system-reminder>")) labels.set(uuid, SYNTHETIC);
+      if (uuid && isNote(text)) labels.set(uuid, SYNTHETIC);
       return fit(message("user", text));
     }
     case "agent_message_chunk": {
