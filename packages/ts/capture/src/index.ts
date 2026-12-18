@@ -13,6 +13,7 @@ export {
   keepHistory,
   type ScanCache,
   sessionHistory,
+  sharedLogHistory,
   withFound,
 } from "./history";
 export {

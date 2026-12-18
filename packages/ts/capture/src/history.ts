@@ -121,6 +121,25 @@ export function sessionHistory(
   return { session: self, state: view, parents, unreadable: false, parentLogs };
 }
 
+/** pi and Oh My Pi can file one log under both names (`piAlias`), so such a session's parents may
+ * be known only from their logs: its history at `path` (else the log recorded or found for it),
+ * which everything that judges it uses, as uploads do. Undefined for another agent's session. */
+export function sharedLogHistory(
+  agent: CaptureAgent,
+  host: CaptureHost,
+  state: CaptureState,
+  session: SessionState,
+  path?: string,
+): History | undefined {
+  if (agent.name !== "pi" && agent.name !== "omp") return undefined;
+  const log =
+    path ??
+    (session.path && existsSync(session.path)
+      ? session.path
+      : agent.locate?.(session.session_id, host));
+  return sessionHistory(agent, host, state, session, log);
+}
+
 /** `known`, the state's entry, with the folder and parent a find or its log names where it lacks
  * them (a session with no log to read, such as one in OpenCode's database). A folder it names
  * besides the one the entry has (where its log says it started, each workspace an Antigravity

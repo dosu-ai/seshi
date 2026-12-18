@@ -12,6 +12,7 @@ import {
 } from "@seshi/kit";
 import { writeRecent, writeTraced } from "./current";
 import { writePrivateFile } from "./files";
+import { sharedLogHistory } from "./history";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
 import { headCommitAt, placeOf } from "./place";
@@ -106,25 +107,31 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
   const judge = (capture: HookCapture) => {
     const known = state.sessions[sessionKey(run.agent.name, capture.session_id)];
     const cwd = capture.cwd ?? known?.cwd;
-    const candidate = capture.transcript_path
-      ? {
-          ...(known ?? {
-            agent: run.agent.name,
-            session_id: capture.session_id,
-            first_seen: now.toISOString(),
-          }),
-          path: capture.transcript_path,
-        }
-      : known;
+    const entry = known ?? {
+      agent: run.agent.name,
+      session_id: capture.session_id,
+      first_seen: now.toISOString(),
+    };
+    const parent = entry.parent_session_id ?? capture.parent_session_id;
+    // pi's and Oh My Pi's by their logs too, as the status line and uploads judge them.
+    const shared = sharedLogHistory(
+      run.agent,
+      run.host,
+      state,
+      parent === undefined ? entry : { ...entry, parent_session_id: parent },
+      capture.transcript_path,
+    );
+    const view = shared?.state ?? state;
+    const subject = shared?.session ?? known;
     const place = placeOf(cwd);
     const decision = decide(
       {
         rules,
         ...(error !== undefined ? { rulesError: error } : {}),
         place,
-        ...stateFacts(state, run.agent.name, candidate, now, capture.parent_session_id),
+        ...stateFacts(view, run.agent.name, subject, now, capture.parent_session_id),
         seen: [
-          ...otherFolders(state, run.agent.name, known, cwd, capture.parent_session_id),
+          ...otherFolders(view, run.agent.name, subject, cwd, capture.parent_session_id),
           ...(capture.folders ?? []).filter((f) => f !== cwd),
         ].map(placeOf),
       },

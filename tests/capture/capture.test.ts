@@ -2506,19 +2506,36 @@ describe("seshi upload (F8.1)", () => {
       });
       expect(off.code, off.err).toBe(0);
       expect(state().sessions[`omp:${child}`]?.retract).toBe("pending");
-      const status = await machine.seshi(
-        ["capture", "status", "--session", child, "--agent", "omp", "--json"],
-        { env },
-      );
-      expect(JSON.parse(status.out).session.capture).toBe(false);
-      const line = await machine.seshi(["statusline", "--agent", "omp", "--json"], {
-        env,
-        stdin: JSON.stringify({ session_id: child, cwd: project }),
-      });
-      expect(JSON.parse(line.out).capturing).toBe(false);
+      // A fork of the root started since, not seen yet: off wherever it is asked about.
+      const fork = "01a27b72-0000-7000-8000-0000000000f7";
+      writeFileSync(path(fork), ompLog(fork, { parentSession: path(root) }));
+      for (const id of [child, fork]) {
+        const status = await machine.seshi(
+          ["capture", "status", "--session", id, "--agent", "omp", "--json"],
+          { env },
+        );
+        expect(JSON.parse(status.out).session.capture).toBe(false);
+        const line = await machine.seshi(["statusline", "--agent", "omp", "--json"], {
+          env,
+          stdin: JSON.stringify({ session_id: id, cwd: project }),
+        });
+        expect(JSON.parse(line.out).capturing).toBe(false);
+        const asked = await machine.seshi(["hook", "omp", "Command"], {
+          env,
+          stdin: JSON.stringify({
+            session_id: id,
+            transcript_path: path(id),
+            cwd: project,
+            parent_session: path(root),
+            prompt: "/session-capture status",
+          }),
+        });
+        expect(JSON.parse(asked.out).message).toMatch(/^Session Capture ⏸/);
+      }
       const pass = await machine.seshi(["daemon", "--once", "--json"], { env });
       expect(JSON.parse(pass.out).queued).toBe(0);
       expect((await storedOmp(child))?.status).toBe("redacted");
+      expect(await storedOmp(fork)).toBeNull();
       if (stub)
         expect(state().sessions[`omp:${root}`]).toMatchObject({ path: path(root), toggle: "off" });
       else expect(state().sessions[`omp:${root}`]).toBeUndefined();
