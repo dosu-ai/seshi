@@ -2122,14 +2122,30 @@ describe("seshi upload (F8.1)", () => {
     },
   );
 
-  it("leaves an in-folder subagent out when the parent worked elsewhere", async () => {
+  /** A subagent of the fixture's session, in /repo/app as it is. */
+  const subagent = () => {
     const sub = join(file.replace(/\.jsonl$/, ""), "subagents", "agent-abc.jsonl");
     mkdirSync(join(sub, ".."), { recursive: true });
-    writeFileSync(sub, HEAD);
+    writeFileSync(sub, HEAD.replaceAll('"sessionId":"sess1"', `"sessionId":"${SESSION}"`));
+    return sub;
+  };
+
+  it("leaves an in-folder subagent out when the parent worked elsewhere", async () => {
+    const sub = subagent();
     writeFileSync(file, HEAD.replaceAll('"/repo/app"', '"/outside"'));
     const run = await machine.seshi(["upload", sub, "--in", "/repo", "--json"]);
     expect(JSON.parse(run.out).sessions).toMatchObject([
       { result: "skipped", reason: "not only in the --in folder" },
+    ]);
+    expect(await stored("agent-abc")).toBeNull();
+  });
+
+  it("says --in leaves an in-folder subagent out because its parent is not known", async () => {
+    const sub = subagent();
+    unlinkSync(file);
+    const run = await machine.seshi(["upload", sub, "--in", "/repo", "--json"]);
+    expect(JSON.parse(run.out).sessions).toMatchObject([
+      { result: "skipped", reason: "its parent session is not known, which --in needs" },
     ]);
     expect(await stored("agent-abc")).toBeNull();
   });

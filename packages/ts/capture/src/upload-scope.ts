@@ -10,15 +10,26 @@ export function admitsHistory(
   session: SessionState,
   admits: (member: SessionState) => boolean,
 ): boolean {
+  return historyGap(state, session, admits) === undefined;
+}
+
+/** Why `admitsHistory` leaves `session` out: `admits` refused `member` (it or a parent), or
+ * `member`'s parent is not known (a stand-in root, not in the state, or a loop). */
+export function historyGap(
+  state: CaptureState,
+  session: SessionState,
+  admits: (member: SessionState) => boolean,
+): { member: SessionState; refused: boolean } | undefined {
   const seen = new Set<string>();
-  let member: SessionState | undefined = session;
-  while (member && !seen.has(member.session_id)) {
-    if (member.parent_stand_in || !admits(member)) return false;
-    if (!member.parent_session_id) return true;
+  for (let member = session; ; ) {
+    if (!admits(member)) return { member, refused: true };
+    if (member.parent_stand_in) return { member, refused: false };
+    if (!member.parent_session_id) return undefined;
     seen.add(member.session_id);
-    member = state.sessions[sessionKey(session.agent, member.parent_session_id)];
+    const parent = state.sessions[sessionKey(session.agent, member.parent_session_id)];
+    if (!parent || seen.has(parent.session_id)) return { member, refused: false };
+    member = parent;
   }
-  return false;
 }
 
 /** Bun may trim a trailing literal backslash even in realpath on POSIX. */

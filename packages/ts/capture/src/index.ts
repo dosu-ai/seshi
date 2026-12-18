@@ -121,7 +121,14 @@ export {
   sweepRoot,
   transcriptFiles,
 } from "./sweep";
-export { admitsHistory, ambiguousRoot, climbsAfterName, foldersOf, isIn } from "./upload-scope";
+export {
+  admitsHistory,
+  ambiguousRoot,
+  climbsAfterName,
+  foldersOf,
+  historyGap,
+  isIn,
+} from "./upload-scope";
 export {
   type GitIdentity,
   gitIdentity,

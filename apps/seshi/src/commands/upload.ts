@@ -3,7 +3,6 @@ import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   acquireUploaderLock,
-  admitsHistory,
   ambiguousRoot,
   appendLog,
   appendSpool,
@@ -13,6 +12,7 @@ import {
   foldersOf,
   freeze,
   historyFacts,
+  historyGap,
   identifySafely,
   isIn,
   keepHistory,
@@ -419,6 +419,19 @@ function emitReport(
   );
 }
 
+/** Why `--in` leaves out a transcript named on the command line. */
+function outsideReason(
+  session: SessionState,
+  gap: NonNullable<ReturnType<typeof historyGap>>,
+): string {
+  const self = gap.member === session;
+  if (!gap.refused) {
+    return `${self ? "its parent session" : "a parent session's parent"} is not known, which --in needs`;
+  }
+  if (gap.member.cwd || gap.member.folders?.length) return "not only in the --in folder";
+  return `${self ? "" : "a parent session "}names no folder, which --in needs`;
+}
+
 async function upload(
   ctx: CommandContext,
   options: UploadOptions & {
@@ -538,18 +551,17 @@ async function upload(
       continue;
     }
     // A session that names no folder (Grok Build's, which no hook saw) is never in it.
-    if (
+    const gap =
       inFolders &&
-      !admitsHistory(history.state, history.session, (s) => isIn(s, inFolders, host.platform))
-    ) {
-      if (named) {
-        const { cwd, folders } = history.session;
-        const reason =
-          cwd || folders?.length
-            ? "not only in the --in folder"
-            : "names no folder, which --in needs";
-        outcomes.push({ path, key, result: "skipped", reason });
-      }
+      historyGap(history.state, history.session, (s) => isIn(s, inFolders, host.platform));
+    if (gap) {
+      if (named)
+        outcomes.push({
+          path,
+          key,
+          result: "skipped",
+          reason: outsideReason(history.session, gap),
+        });
       continue;
     }
     if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
