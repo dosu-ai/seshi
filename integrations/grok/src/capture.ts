@@ -398,9 +398,9 @@ export function withStatusLine(text: string, path: string, table: Table | undefi
     );
   }
   // Comments inside a table seshi rewrites stay, under its header. A file written with CRLF
-  // (on Windows) stays so.
+  // (on Windows) stays so; one that mixes endings gets its last line's, near where seshi writes.
   const notes = block?.notes ?? [];
-  const eol = /^[^\n]*\r\n/.test(text) ? "\r\n" : "\n";
+  const eol = /\r\n[^\n]*$/.test(text) ? "\r\n" : "\n";
   const written = table
     ? `${["[ui.status_line]", ...notes, ...Object.entries(table).map(([key, value]) => `${key} = ${tomlValue(value)}`)].join(eol)}${eol}`
     : "";

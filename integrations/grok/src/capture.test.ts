@@ -446,6 +446,8 @@ describe("grok's installer", () => {
         crlf('[models]\ndefault = "grok-4.5"\n'),
         crlf('[models]\ndefault = "grok-4.5"\n\n'),
         crlf('[ui.status_line]\n# mine\ntype = "command"\ncommand = "x"\n\n[models]\na = 1\n'),
+        // Mixed, the file's ending is its last line's.
+        `[models]\n${crlf('default = "grok-4.5"\n')}`,
       ]) {
         write(before);
         expect((await grokInstaller.install(context)).changed).toContain(configPath(context));
