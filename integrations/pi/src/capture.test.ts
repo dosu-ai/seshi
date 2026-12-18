@@ -333,6 +333,47 @@ describe("Oh My Pi", () => {
     expect(ompSessionsDir(renamed)).toBe(join(home, ".work-omp", "agent", "sessions"));
   });
 
+  it("follows its profile, OMP_PROFILE else PI_PROFILE, to ~/.omp/profiles/<name>/agent", async () => {
+    const work = join(home, ".omp", "profiles", "work", "agent");
+    const standard = join(home, ".omp", "agent", "sessions");
+    const sessions = (env: Record<string, string>) => ompSessionsDir({ ...host, env });
+    expect(sessions({ OMP_PROFILE: "work" })).toBe(join(work, "sessions"));
+    expect(sessions({ PI_PROFILE: "work" })).toBe(join(work, "sessions"));
+    expect(sessions({ OMP_PROFILE: " work " })).toBe(join(work, "sessions"));
+    // An empty OMP_PROFILE is the default profile, whatever PI_PROFILE says; so is a name Oh My
+    // Pi refuses to start with.
+    expect(sessions({ OMP_PROFILE: "", PI_PROFILE: "work" })).toBe(standard);
+    expect(sessions({ OMP_PROFILE: "default" })).toBe(standard);
+    expect(sessions({ OMP_PROFILE: "../work" })).toBe(standard);
+    expect(sessions({ OMP_PROFILE: "work." })).toBe(standard);
+    expect(sessions({ OMP_PROFILE: "work", PI_CONFIG_DIR: ".o" })).toBe(
+      join(home, ".o", "profiles", "work", "agent", "sessions"),
+    );
+    // A profile's agent folder, which Oh My Pi hands its hooks as PI_CODING_AGENT_DIR.
+    expect(sessions({ OMP_PROFILE: "work", PI_CODING_AGENT_DIR: work })).toBe(
+      join(work, "sessions"),
+    );
+
+    const profiled = { ...context(), env: { OMP_PROFILE: "work" } };
+    mkdirSync(work, { recursive: true });
+    expect(ompInstaller.detect(profiled)).toBe(true);
+    expect(ompInstaller.detect(host)).toBe(false);
+    expect((await ompInstaller.install(profiled)).changed).toEqual([
+      join(work, "extensions", "seshi.ts"),
+    ]);
+    expect(ompExtensionPath(profiled)).toBe(join(work, "extensions", "seshi.ts"));
+
+    // pi, given that folder as PI_CODING_AGENT_DIR, leaves its files to omp, title line or not.
+    const file = join(work, "sessions", "-repo-app", `2026-12-15T20-43-50-950Z_${FORK}.jsonl`);
+    mkdirSync(join(work, "sessions", "-repo-app"), { recursive: true });
+    writeFileSync(file, `${header}\n`);
+    expect(piSessionsDir({ ...host, env: { PI_CODING_AGENT_DIR: work } })).toBe(
+      join(work, "sessions"),
+    );
+    expect(identifyPiSession(file, `${header}\n`)).toBeNull();
+    expect(identifyOmpSession(file, `${header}\n`)).toMatchObject({ session_id: FORK });
+  });
+
   it("knows its session files by the title line, or older ones by their folder", () => {
     const titled = `${title}\n${header}\n`;
     expect(identifyOmpSession(`/x/a_${FORK}.jsonl`, titled)).toMatchObject({ session_id: FORK });

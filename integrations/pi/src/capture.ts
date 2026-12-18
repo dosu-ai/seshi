@@ -77,10 +77,22 @@ export function piSessionsDir(host: CaptureHost): string {
   return settingsSessionDir(host) ?? join(piAgentDir(host), "sessions");
 }
 
-/** Oh My Pi's agent folder in its default profile. `PI_CODING_AGENT_DIR` moves it, but pi reads
- * that too: both then share one folder, which pi's capture covers. */
+/** The Oh My Pi profile in use: `OMP_PROFILE`, else `PI_PROFILE`, as Oh My Pi picks it (an empty
+ * `OMP_PROFILE` is the default profile). None for the default one, or for a name Oh My Pi would
+ * refuse to start with. */
+function ompProfile(host: CaptureHost): string | undefined {
+  const name = (host.env.OMP_PROFILE ?? host.env.PI_PROFILE)?.trim();
+  if (!name || name === "default") return undefined;
+  return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(name) && !name.endsWith(".") ? name : undefined;
+}
+
+/** Oh My Pi's agent folder: `~/.omp/agent`, or a named profile's `~/.omp/profiles/<name>/agent`.
+ * `PI_CODING_AGENT_DIR` moves the default profile's, but pi reads that too: both then share one
+ * folder, and pi's extension in it. */
 export function ompAgentDir(host: CaptureHost): string {
-  return join(host.home, host.env.PI_CONFIG_DIR || ".omp", "agent");
+  const root = join(host.home, host.env.PI_CONFIG_DIR || ".omp");
+  const profile = ompProfile(host);
+  return profile ? join(root, "profiles", profile, "agent") : join(root, "agent");
 }
 
 export function ompSessionsDir(host: CaptureHost): string {

@@ -199,6 +199,16 @@ describe("service entries", () => {
     expect(windows.notes).toEqual([expect.stringMatching(/^PI_CONFIG_DIR is set here/)]);
   });
 
+  it("carries Oh My Pi's profile, an empty OMP_PROFILE included, which overrides PI_PROFILE", async () => {
+    const unitFor = async (env: Record<string, string>) =>
+      readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    expect(await unitFor({ OMP_PROFILE: "work" })).toContain('Environment="OMP_PROFILE=work"\n');
+    const legacy = await unitFor({ OMP_PROFILE: "", PI_PROFILE: "old" });
+    expect(legacy).toContain('Environment="OMP_PROFILE="\n');
+    expect(legacy).toContain('Environment="PI_PROFILE=old"\n');
+    expect(await unitFor({ PI_PROFILE: "" })).not.toContain("PI_PROFILE");
+  });
+
   it("installs and removes a launchd agent", async () => {
     const report = await installService(context("darwin"));
     expect(report).toMatchObject({ changed: true, problems: [] });

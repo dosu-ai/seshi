@@ -33,6 +33,8 @@ export const CARRIED_ENV = [
   "CODEX_HOME",
   "COPILOT_HOME",
   "PI_CONFIG_DIR",
+  "OMP_PROFILE",
+  "PI_PROFILE",
 ] as const;
 const XDG_ONLY = new Set(["XDG_STATE_HOME", "XDG_CONFIG_HOME"]);
 
@@ -44,7 +46,8 @@ export function carriedEnvironment(
   if (platform === "win32") return carried;
   for (const name of CARRIED_ENV) {
     const value = env[name];
-    if (value) carried[name] = value;
+    // An empty `OMP_PROFILE` still says something: Oh My Pi's default profile, over `PI_PROFILE`.
+    if (value || (value === "" && name === "OMP_PROFILE")) carried[name] = value;
   }
   return carried;
 }
