@@ -64,7 +64,7 @@ describe("Devin CLI's events", () => {
     });
   });
 
-  it("join each request to the reply logged right after it, cached input counted inside", () => {
+  it("join each request to its reply, cached input counted inside", () => {
     const { records, llm_calls } = assemble(groupsOf(raw()));
     // The second request went straight to a tool call, with no reply to join: not listed.
     expect(
@@ -80,6 +80,50 @@ describe("Devin CLI's events", () => {
     ]);
     const ref = (i: number) => (records[i] as { llm_call?: string }).llm_call;
     expect([ref(2), ref(7)]).toEqual([llm_calls[0]?.id, llm_calls[1]?.id]);
+  });
+
+  it("join a request to its reply though a background subagent's event is logged between", () => {
+    // event.sequence counts the whole session: the reply is no longer the request's next one.
+    type Logged = {
+      timeUnixNano: string;
+      attributes: { key: string; value: { stringValue?: string; intValue?: string } }[];
+    };
+    const request = raw();
+    const logged: Logged[] = request.resourceLogs.flatMap(
+      (l: { scopeLogs: { logRecords: Logged[] }[] }) => l.scopeLogs.flatMap((s) => s.logRecords),
+    );
+    const value = (r: Logged, key: string) => r.attributes.find((a) => a.key === key)?.value;
+    const sequence = (r: Logged) => Number(value(r, "event.sequence")?.intValue);
+    const ask = logged.find((r) => sequence(r) === 9);
+    const tool = logged.find((r) => sequence(r) === 8);
+    if (!ask || !tool) throw new Error("no request or tool result");
+    for (const r of logged) {
+      const seq = value(r, "event.sequence");
+      if (seq && sequence(r) >= 10) seq.intValue = String(sequence(r) + 1);
+    }
+    const background: Logged = {
+      timeUnixNano: String(BigInt(ask.timeUnixNano) + 10_000n),
+      attributes: [
+        ...tool.attributes.map((a) =>
+          a.key === "event.sequence"
+            ? { key: a.key, value: { intValue: "10" } }
+            : a.key === "tool_use_id"
+              ? { key: a.key, value: { stringValue: "read:0#background" } }
+              : a,
+        ),
+        { key: "devin.agent_id", value: { stringValue: "5c6d7e8f" } },
+      ],
+    };
+    request.resourceLogs[1].scopeLogs[0].logRecords.push(background);
+    const { records, llm_calls } = assemble(groupsOf(request));
+    expect(llm_calls.map((c) => c.request_id)).toEqual([
+      "00000000-0000-4000-8000-000000000003",
+      "00000000-0000-4000-8000-000000000008",
+    ]);
+    const reply = records.find(
+      (r) => r.role === "assistant" && String(r.content).includes("greet"),
+    );
+    expect(reply).toMatchObject({ llm_call: llm_calls[1]?.id });
   });
 
   it("mark a typed prompt as a new message, so the same words typed again are kept", () => {

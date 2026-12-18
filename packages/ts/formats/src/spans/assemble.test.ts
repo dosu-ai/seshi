@@ -358,6 +358,42 @@ describe("assembleSpanParts", () => {
     expect((records[2] as { llm_call?: string }).llm_call).toBe("server");
   });
 
+  it("joins a reply logged apart to the last request before it in its scope, whatever is between", () => {
+    const main = { reply_scope: "main#turn1" };
+    const tool = (id: string) => ({
+      tool: { name: "bash", call_id: id, args: "{}", result: "ok" },
+    });
+    const { records, llm_calls } = assemble([
+      // Answered by a tool call alone, so the next request leaves it without a reply.
+      part("r1", 0, 1, { ...main, llm_call: { ...usage(1), id: "c1" } }),
+      part("t1", 2, 3, tool("t1")),
+      part("r2", 4, 5, { ...main, llm_call: { ...usage(2), id: "c2" } }),
+      // Another agent's request and tool call, logged before r2's reply.
+      part("sub", 5, 6, { reply_scope: "sub#turn1", llm_call: { ...usage(4), id: "c3" } }),
+      part("t2", 6, 6, tool("t2")),
+      part("a2", 7, 7, { ...main, output: [said("done", 7)] }),
+      // A second reply to an answered request, and one in a turn with no request, join nothing.
+      part("a2b", 8, 8, { ...main, output: [said("again", 8)] }),
+      part("a3", 9, 9, { reply_scope: "main#turn2", output: [said("later", 9)] }),
+      // Logged at the same instant, and received in the other order: the request came first.
+      part("a4", 11, 11, { reply_scope: "main#turn3", output: [said("tied", 11)] }),
+      part("r4", 10, 11, { reply_scope: "main#turn3", llm_call: { ...usage(8), id: "c4" } }),
+    ]);
+    expect(llm_calls.map((c) => [c.id, c.usage?.input_tokens])).toEqual([
+      ["c2", 2],
+      ["c4", 8],
+    ]);
+    const callOf = (content: string) =>
+      (records.find((r) => "content" in r && r.content === content) as { llm_call?: string })
+        ?.llm_call;
+    expect(["done", "again", "later", "tied"].map(callOf)).toEqual([
+      "c2",
+      undefined,
+      undefined,
+      "c4",
+    ]);
+  });
+
   it("keeps a history per thread", () => {
     const { records } = assemble([
       part("a", 0, 1, { thread: "one", input: [user("go")], output: [said("ok1", 1)] }),

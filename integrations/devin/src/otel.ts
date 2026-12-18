@@ -30,14 +30,13 @@ export function devinKind(view: SpanView): string | undefined {
 /** The subagent an event is from, or undefined for the main agent. */
 const agentOf = (view: SpanView) => view.attributes.string("devin.agent_id");
 
-/** A request and its reply share no id, but the reply is logged right after the request, so both
- * key on the reply's sequence number. The agent is in the key because subagents' events
- * interleave with the main agent's. */
-function replyKey(view: SpanView, offset: number): string | undefined {
+/** A request and its reply share no id. An agent's requests run one at a time, so the assembler
+ * pairs each reply with the last request of its agent and turn; `event.sequence` counts the whole
+ * session, so a background subagent's events can fall between the two. */
+function replyScope(view: SpanView): string | undefined {
   const session = attr(view, "session.id");
-  const sequence = view.attributes.count("event.sequence");
-  if (!session || sequence === undefined) return undefined;
-  return `${session}#${agentOf(view) ?? "root"}#${sequence + offset}`;
+  if (!session) return undefined;
+  return `${session}#${agentOf(view) ?? "root"}#${view.attributes.string("prompt.id") ?? ""}`;
 }
 
 const attr = (view: SpanView, key: string) =>
@@ -153,15 +152,15 @@ export const devinAttributes: SpanAttributeMapper = {
         const reply = text(a.string("response"));
         if (reply !== undefined) output.push({ role: "assistant", content: reply, timestamp: at });
         if (output.length > 0) out.output = output;
-        const key = replyKey(view, 0);
-        if (key) out.response_id = key;
+        const scope = replyScope(view);
+        if (scope) out.reply_scope = scope;
         break;
       }
       case "api_request": {
         out = lasted(out, a.number("duration_ms"));
         out.llm_call = callOf(view, out);
-        const key = replyKey(view, 1);
-        if (key) out.response_id = key;
+        const scope = replyScope(view);
+        if (scope) out.reply_scope = scope;
         break;
       }
       case "tool_result": {

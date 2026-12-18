@@ -110,6 +110,11 @@ export interface SpanPart {
   /** The response id (`gen_ai.response.id`): the same response reported by two spans (an
    * SDK's client span and the API's server span) is kept once. */
   response_id?: string;
+  /** For a producer that logs a model request and its reply as two events sharing no id (Devin
+   * CLI): a key both carry. A reply (output, no call) answers the last request (a call, no
+   * output) logged before it under its key, unless that one has a reply already; the two are
+   * then kept as one response. */
+  reply_scope?: string;
   /** Whether the span carried prompt or response content (F4.5). */
   content: boolean;
   /** The span said `unknown` or `withheld` (`SpanContent`): its producer spreads content over

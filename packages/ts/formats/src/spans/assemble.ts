@@ -206,10 +206,41 @@ function mergeTool(keep: SpanPart, other: SpanPart): SpanPart {
   return out;
 }
 
+/** Gives each reply that names a `reply_scope` its request's response id. An event is logged
+ * when the thing ends, so they are taken in order of their ends, a request first on a tie. */
+function pairReplies(parts: readonly SpanPart[]): SpanPart[] {
+  const isRequest = (part: SpanPart) => part.llm_call !== undefined && !part.output;
+  const isReply = (part: SpanPart) => part.output !== undefined && !part.llm_call;
+  const scoped = parts
+    .filter((part) => part.reply_scope !== undefined && (isRequest(part) || isReply(part)))
+    .sort(
+      (a, b) => compareNanos(endOf(a), endOf(b)) || Number(isRequest(b)) - Number(isRequest(a)),
+    );
+  const open = new Map<string, SpanPart>();
+  const paired = new Map<SpanPart, string>();
+  for (const part of scoped) {
+    const scope = part.reply_scope ?? "";
+    if (isRequest(part)) {
+      open.set(scope, part);
+      continue;
+    }
+    const request = open.get(scope);
+    if (!request) continue;
+    open.delete(scope);
+    const id = request.response_id ?? `${request.trace_id}-${request.span_id}`;
+    paired.set(request, id);
+    paired.set(part, id);
+  }
+  return parts.map((part) => {
+    const id = paired.get(part);
+    return id === undefined ? part : { ...part, response_id: id };
+  });
+}
+
 function distinct(parts: readonly SpanPart[]): SpanPart[] {
   const bySpan = new Map<string, SpanPart>();
   for (const part of parts) bySpan.set(`${part.trace_id}-${part.span_id}`, part);
-  const ordered = [...bySpan.values()].sort(byStart);
+  const ordered = pairReplies([...bySpan.values()]).sort(byStart);
   const byResponse = new Map<string, SpanPart>();
   const dropped = new Set<SpanPart>();
   const merged = new Map<SpanPart, SpanPart>();
