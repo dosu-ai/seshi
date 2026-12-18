@@ -149,6 +149,9 @@ describe("pi's hooks, from seshi's extension (F9.2)", () => {
     // An extension written before the rename sends its old name: only the words after it count.
     expect(command("/seshi off")?.request?.action).toBe("off");
     expect(hookHandler(PI_CAPTURE, "Command")?.reply?.("hi")).toEqual({ message: "hi" });
+    // The extension asks and shows the answer itself, so a second ask moments later is answered.
+    expect(hookHandler(PI_CAPTURE, "Command")?.repeatable).toBe(true);
+    expect(hookHandler(OMP_CAPTURE, "Command")?.repeatable).toBe(true);
   });
 });
 

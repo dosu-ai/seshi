@@ -157,6 +157,7 @@ const hooksFor = (agent: string): readonly HookHandler[] => [
     // sends it to the model.
     event: "Command",
     reply,
+    repeatable: true,
     parse(payload) {
       // Only seshi's own command sends this event, so its name (which an extension written
       // before a rename still sends) is dropped and only the words after it are read.
