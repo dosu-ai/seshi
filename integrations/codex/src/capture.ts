@@ -114,15 +114,16 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
       const path = stringField(object, "agent_transcript_path");
       const cwd = stringField(object, "cwd");
       // `session_id` is the main session even for a subagent another one started; that one's
-      // rollout is `transcript_path`. The subagent's own rollout says best, then that; the main
-      // session is a stand-in.
+      // rollout is `transcript_path`, the main session's for a subagent it started. The
+      // subagent's own rollout says best, then that; with neither, the main session is a
+      // stand-in.
       const own = path ? identifyRollout(path, readStart(path)) : null;
       const root = stringField(object, "session_id");
       const above = rolloutThread(stringField(object, "transcript_path"));
       const parent =
         own?.session_id === thread && own.parent_session_id
           ? { parent_session_id: own.parent_session_id }
-          : above && above !== thread && above !== root
+          : above && above !== thread
             ? { parent_session_id: above }
             : root && root !== thread
               ? { parent_session_id: root, parent_stand_in: true as const }

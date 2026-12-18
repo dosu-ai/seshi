@@ -81,9 +81,10 @@ describe("Codex's turn and session hooks", () => {
     expect(() => stop?.parse({ cwd: "/w" }, host)).toThrow("session_id");
   });
 
-  it("captures a subagent's own thread when it stops, under the main session until its rollout says", () => {
+  it("captures a subagent's own thread when it stops, under the session whose rollout the payload names", () => {
     const sub = hookHandler(CODEX_CAPTURE, "SubagentStop");
     const sent = payload("subagent-stop");
+    // Its own rollout can't be read, but `transcript_path` is the main session's: that started it.
     expect(sub?.parse(sent, host)).toEqual({
       captures: [
         {
@@ -91,10 +92,10 @@ describe("Codex's turn and session hooks", () => {
           transcript_path: sent.agent_transcript_path,
           cwd: "/Users/dev/code/app",
           parent_session_id: "01a0ff74-a68d-7ad0-83ee-80cf02c29b14",
-          parent_stand_in: true,
         },
       ],
     });
+    // With no rollout to go by, the main session stands in.
     expect(
       sub?.parse({ session_id: "t1", agent_id: "t2", agent_transcript_path: null }, host),
     ).toEqual({ captures: [{ session_id: "t2", parent_session_id: "t1", parent_stand_in: true }] });
