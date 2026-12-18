@@ -295,7 +295,7 @@ export async function run(ctx: CommandContext): Promise<number> {
   let backend: Backend | undefined;
   let backendError: (ReturnType<typeof failureOf> & { exit?: number }) | undefined;
   try {
-    account = openAccount(ctx);
+    account = await openAccount(ctx);
     backend = await openBackend(ctx, account, {
       ...(args.server ? { server: args.server } : {}),
       purpose: "read",

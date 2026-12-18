@@ -78,7 +78,7 @@ On each laptop, `seshi init --serverless` performs four steps:
 
 1. Runs the [storage test](#the-storage-test) in the owner's folder and rejects stores that fail.
 2. Verifies the bucket's layout marker (or creates it if absent, which requires an admin key).
-3. Stores the bucket key in the OS keychain under service `seshi` and name `bucket <url>` (or in `credentials.json` when `keychain = false`).
+3. Stores the bucket key as `bucket <url>` in `credentials.json` (plaintext, mode `0600`) by default, or in the OS keychain with file fallback if enabled ([Credential storage](config.md#credential-storage)).
 4. Writes `[serverless]` and `[search]` to the CLI config and removes `server` and `[local]`. It inherits `[search] enabled` from the shared config's `search.enabled` and sets `scope = "mine"` if the key cannot list other owners' folders.
 
 `init` does not run `seshi doctor` automatically, but prompts you to run it. Run `seshi whoami` to inspect the active mode, owner, and bucket URL.
@@ -109,7 +109,7 @@ If steps 1–4 fail, `init` rejects the store and `doctor` fails, reporting the 
 Each laptop uses bucket credentials resolved in the following priority order:
 
 1. `[store].credentials` inside the local server config referenced by `serverless.config`, if present.
-2. The key saved by `seshi init --serverless` (keychain entry `bucket <url>`).
+2. The key saved by `seshi init --serverless` (credential name `bucket <url>`).
 3. Environment variables:
    - **S3 / R2:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` (or `S3_*`, and `R2_*` for `r2://`), matching server mode.
    - **Azure (`az://`):** `AZURE_STORAGE_KEY`, `AZURE_STORAGE_SAS_TOKEN`, `AZURE_STORAGE_CONNECTION_STRING`, then workload identity ([Azure Blob Storage](config.md#azure-blob-storage-az)).
@@ -355,7 +355,7 @@ Each laptop caches `config/` in its local state folder and polls the bucket at m
 
 ## Model review keys
 
-A review policy in shared settings references its API key via an environment variable. On laptops where that environment variable is not set, store the key once in the OS keychain (or `credentials.json`):
+A review policy in shared settings references its API key via an environment variable. On laptops where that environment variable is not set, store the key once with the [CLI credentials](config.md#credential-storage) (`credentials.json` by default, or the OS keychain if enabled):
 
 ```sh
 seshi review key set anthropic            # Prompts interactively on a terminal

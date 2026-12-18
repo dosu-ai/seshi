@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { readState, sessionKey, shellWord, updateState } from "@seshi/capture";
 import { type SessionMetadata, VERSION } from "@seshi/model";
 import { LOCAL_VIEWER, readSessionEvents } from "@seshi/search";
-import { openAccount } from "../account/account";
+import { type Account, inspectAccount, openAccount } from "../account/account";
 import { writePrivateFile } from "../account/secrets";
 import { openBackend } from "../backend";
 import { EXIT, type ExitCode } from "../cli/exit";
@@ -895,9 +895,9 @@ function formatTargetFlags(target: TargetFlags): string {
 
 function sandboxConfigProblem(ctx: CommandContext, layout: SandboxLayout): string | undefined {
   const quiet = { out: [] as string[], err: [] as string[] };
-  let account: ReturnType<typeof openAccount>;
+  let account: Account;
   try {
-    account = openAccount(sandboxContext(ctx, layout, [], quiet));
+    account = inspectAccount(sandboxContext(ctx, layout, [], quiet));
   } catch (err) {
     return `cannot read the sandbox CLI config: ${err instanceof Error ? err.message : String(err)}`;
   }
@@ -2055,7 +2055,7 @@ async function runStatus(ctx: CommandContext, args: LocalStatusArgs): Promise<nu
   } else if (existsSync(join(layout.bucket, "seshi.json")) && !sandboxConfigProblem(ctx, layout)) {
     try {
       const inspectCtx = sandboxContext(ctx, layout, []);
-      const account = openAccount(inspectCtx);
+      const account = await openAccount(inspectCtx);
       const backend = await openBackend(inspectCtx, account, { purpose: "read" });
       try {
         sessionsCount = await countStoredSessions(backend);

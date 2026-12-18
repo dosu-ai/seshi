@@ -25,9 +25,10 @@ outside this workflow.
 1. **Gates.** The `test`, `test-windows`, `python-client`, `docker`, `binaries` and
    `darwin-cross-check` jobs pass. `binaries` builds `seshi` natively
    on a runner for each of the six targets and runs `scripts/release/smoke.ts` on it: serve on a
-   folder store, `admin init`, `login --key` (which stores the org key through `Bun.secrets` in
-   the macOS Keychain or Windows Credential Manager, required there; the 0600 file is accepted on
-   Linux runners, which have no secret service), `whoami`, an `upload` that the uploader must
+   folder store, `admin init`, `login --key` (the smoke test sets `SESHI_KEYCHAIN=true` to
+   store the org key through `Bun.secrets` in the macOS Keychain or Windows Credential Manager,
+   required there; the 0600 file is accepted on Linux runners, which have no secret service),
+   `whoami`, an `upload` that the uploader must
    redact with an RE2 rule pack the server serves, `capture install` into a temporary home (every
    hook must name the binary's own path), `logout`. It also times a real `seshi hook` with that
    binary (`check:hook --binary`, 250 ms). It then installs the build

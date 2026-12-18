@@ -11,7 +11,7 @@ import {
   managedOrgKeyPath,
 } from "@seshi/config";
 import { writeFileAtomic } from "@seshi/kit";
-import { type Account, managedOrgKey, openAccount } from "../account/account";
+import { type Account, inspectAccount, managedOrgKey } from "../account/account";
 import { normalizeServer } from "../account/logins";
 import { allCaptureAgents } from "../capture-agents";
 import { installService, exec as realExec, serviceInstalled } from "../capture-service";
@@ -220,7 +220,7 @@ async function reconcile(
       "seshi managed reconcile wires up one user's agents: run it as that user, not as root (the system entry seshi managed install adds does)",
     );
   }
-  const account = openAccount(ctx);
+  const account = inspectAccount(ctx);
   const managed = needsUser(account);
   const { view, plan, all } = await userView(ctx, account, managed);
   const pending = plan?.agents.filter((p) =>
@@ -324,7 +324,7 @@ async function status(ctx: CommandContext, json: boolean): Promise<number> {
   let account: Account | undefined;
   let error: string | undefined;
   try {
-    account = openAccount(ctx);
+    account = inspectAccount(ctx);
   } catch (err) {
     if (!(err instanceof ConfigError)) throw err;
     error = err.message;
