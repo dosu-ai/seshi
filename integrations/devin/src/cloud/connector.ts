@@ -347,6 +347,8 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         const listedById = new Map(mine.map((s) => [s.sessionId, s]));
         /** Let go this poll with a session they wait on: passed over when their turn comes. */
         const released = new Set<string>();
+        /** Named in a let-go record this poll. */
+        const noticed = new Set<string>();
 
         // A child session Devin started follows its parent: read after it, left out with it,
         // and matched by its repositories too.
@@ -368,6 +370,17 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           | { spent: string }
           | { unread: string };
 
+        const recordUnread = async (key: string, message: string, at: string) => {
+          ctx.log.error(message);
+          const where = `${key}@${at}`;
+          await ctx.fail?.({
+            code: READ_FAILED,
+            message,
+            session_key: key,
+            idempotency_key: `devin-cloud:${where}~${READ_FAILED}`,
+            provenance: { cursor: where },
+          });
+        };
         const seenNow = (key: string, e: SessionEntry) => {
           const listedAs = listedById.get(key);
           const seen = listedAs && activity(listedAs);
@@ -398,19 +411,12 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             released.add(k);
           }
           const named = child !== undefined ? [child, ...waiting] : waiting;
+          for (const k of named) noticed.add(k);
           const message =
             named.length === 0
               ? `session ${id} could not be read in ${READ_ATTEMPTS} polls (${why}); it is read again once it has new activity`
               : `session ${id} could not be read in ${READ_ATTEMPTS} polls (${why}); it, and the sessions waiting on it (${named.join(", ")}), are read again once they have new activity`;
-          ctx.log.error(message);
-          const where = `${id}@${entry.seen ?? entry.at}`;
-          await ctx.fail?.({
-            code: READ_FAILED,
-            message,
-            session_key: id,
-            idempotency_key: `devin-cloud:${where}~${READ_FAILED}`,
-            provenance: { cursor: where },
-          });
+          await recordUnread(id, message, entry.seen ?? entry.at);
         };
         /** A parent's read failed: counted against it, not the child that asked. */
         const failedRead = async (
@@ -640,9 +646,14 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               entry.waits = verdict.unread;
               const seen = activity(session);
               if (seen) entry.seen = seen;
-              ctx.log.info(
-                `session ${key}: let go with ${verdict.unread}, which could not be read`,
-              );
+              // Named in that one's record when let go with it, else recorded here.
+              if (!noticed.has(key)) {
+                await recordUnread(
+                  key,
+                  `session ${key} is let go with ${verdict.unread}, which could not be read; it is read again once it has new activity`,
+                  seen ?? entry.at,
+                );
+              }
               return undefined;
             }
             return verdict.repos;

@@ -984,7 +984,8 @@ describe("devin-cloud source", () => {
       await ctx.poll();
       expect(parentReads()).toBe(5);
       expect(ctx.submitted).toEqual([]);
-      expect(ctx.failures).toHaveLength(1);
+      // Let go again, with a record of its own.
+      expect(ctx.failures.map((f) => f.session_key)).toEqual(["devin-p", "devin-c0"]);
     },
   );
 
@@ -1071,6 +1072,27 @@ describe("devin-cloud source", () => {
     expect(devin.replays.filter((r) => r === child)).toHaveLength(1);
     expect(devin.replays.at(-1)).toBe("devin-g");
     expect(ctx.submitted).toEqual([]);
+  });
+
+  test("a child let go with an unread parent after it was let go has a record of its own", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: OLD });
+    devin.broken.add("devin-p");
+    devin.add("devin-c0", { at: T0, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    for (let i = 0; i < 4; i++) await ctx.poll();
+    // Later in the poll that lets the parent go.
+    devin.add("devin-c1", { at: T0 + 1000, updates: childUpdates("p") });
+    await ctx.poll();
+    // A later poll.
+    devin.add("devin-c2", { at: T0 + 2000, updates: childUpdates("p") });
+    await ctx.poll();
+    expect(ctx.failures.map((f) => [f.code, f.session_key])).toEqual([
+      ["read_failed", "devin-p"],
+      ["read_failed", "devin-c1"],
+      ["read_failed", "devin-c2"],
+    ]);
+    expect(ctx.failures[1]?.message).toContain("devin-p");
   });
 
   test("a rewind reads a parent that was let go, and its children, again", async () => {
