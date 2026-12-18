@@ -597,8 +597,8 @@ describe("the server honours it", () => {
     expect((await call("GET", "/v1/changes?since=2020-01-01T00:00:00Z&limit=10")).status).toBe(200);
     // Empty is absent, as in the search routes.
     expect((await call("GET", "/v1/changes?since=")).status).toBe(200);
-    // Not July 2001, nor a time in whatever zone the server is in.
-    for (const since of ["7", "soon", "2020-01-01T00:00:00"]) {
+    // Not July 2001, nor a time in whatever zone the server is in, nor one past year 9999 in UTC.
+    for (const since of ["7", "soon", "2020-01-01T00:00:00", "9999-12-31T23:59:59-23:59"]) {
       expect((await call("GET", `/v1/changes?since=${since}`)).status, since).toBe(400);
     }
     expect((await call("GET", "/v1/changes?limit=nope")).status).toBe(400);
@@ -1916,7 +1916,13 @@ describe("every owner's change feed", () => {
     expect((await call("GET", "/v1/changes/all?since=7", as)).body).toMatchObject({
       error: { code: "bad_query", message: "since is not a date or a time with its offset" },
     });
-    for (const bad of ["after=nope", "since=yesterday", "limit=0", "owner=acme"]) {
+    for (const bad of [
+      "after=nope",
+      "since=yesterday",
+      "since=9999-12-31T23:59:59-23:59",
+      "limit=0",
+      "owner=acme",
+    ]) {
       expect((await call("GET", `/v1/changes/all?${bad}`, as)).status, bad).toBe(400);
     }
     expect((await call("GET", "/v1/changes/all", { ...as, token: null })).status).toBe(401);
