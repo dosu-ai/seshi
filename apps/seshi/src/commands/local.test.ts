@@ -1283,6 +1283,21 @@ describe("seshi local", () => {
     );
   });
 
+  it("pushes a session Oh My Pi wrote in pi's folder as pi's, as its hooks file it", async () => {
+    const id = "01a27b72-0000-7000-8000-0000000000e1";
+    const folder = join(fakeHome, ".pi", "agent", "sessions", "--repo-app--");
+    const file = join(folder, `2026-12-15T20-43-50-950Z_${id}.jsonl`);
+    mkdirSync(folder, { recursive: true });
+    const title = JSON.stringify({ type: "title", v: 1, title: "", pad: " " });
+    const header = JSON.stringify({ type: "session", version: 3, id, cwd: "/repo/app" });
+    writeFileSync(file, `${title}\n${header}\n`);
+    const dry = await runCli(["local", "push", file, "--dir", sandboxDir, "--dry-run", "--json"]);
+    expect(dry.code, dry.err).toBe(EXIT.ok);
+    expect(JSON.parse(dry.out).outcomes).toEqual([
+      expect.objectContaining({ session_id: id, format: "pi", status: "stored" }),
+    ]);
+  });
+
   it("produces a fresh priced sample visible in sessions recent, Insights, and reloadable Browse UI", async () => {
     const env = baseEnv();
     const { ctx } = makeCtx([], env);
