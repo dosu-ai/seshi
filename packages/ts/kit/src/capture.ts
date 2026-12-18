@@ -222,7 +222,10 @@ export interface CaptureAgent {
   chunkOf?(text: string, first?: boolean): string;
   readonly hooks: readonly HookHandler[];
   readonly sweep: readonly SweepPath[];
-  identify(path: string, head: string): TranscriptInfo | null;
+  /** Which session a file is, if it is a transcript of this agent's. `host`, when the caller has
+   * one, lets an agent go by where it keeps its files too (an older Oh My Pi file has no other
+   * mark). */
+  identify(path: string, head: string, host?: CaptureHost): TranscriptInfo | null;
   /** For an agent whose transcript records the session working in another folder (a resume
    * elsewhere, Codex's `turn_context`): the folders `text`, whole lines of it, names, in order.
    * The uploader judges the session by each before it sends more of it, as it does the folders

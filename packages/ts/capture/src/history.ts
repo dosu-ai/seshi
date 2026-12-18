@@ -69,7 +69,7 @@ export function sessionHistory(
     unreadable: true,
     parentLogs,
   });
-  let self = path ? withLogFacts(agent, session, path) : session;
+  let self = path ? withLogFacts(agent, host, session, path) : session;
   const own = path ? scanned(agent, self, path, cache) : { entry: self };
   if (own === undefined) return unreadable(self);
   self = own.entry;
@@ -92,7 +92,7 @@ export function sessionHistory(
     // folder it started in, beside the one the state has (`withFound`).
     let entry: SessionState = known ?? { agent: agent.name, session_id: parent, first_seen: "" };
     if (log) {
-      const info = identifySafely(agent, log, readHead(log));
+      const info = identifySafely(agent, log, readHead(log), host);
       if (info?.session_id === parent) entry = withFound(entry, info);
       else if (entry.parent_session_id === undefined && existsSync(log)) {
         // Its log is there but does not say whose it is (nothing written yet, a first line
@@ -165,8 +165,13 @@ export function keepHistory(into: SessionState, found: SessionState): void {
 /** `session` with the folder and parent its transcript names (`withFound`): where nothing
  * recorded them (a hook that ran before it could read them, an entry from before they were kept),
  * and the folder it started in when seshi first saw it in another. */
-function withLogFacts(agent: CaptureAgent, session: SessionState, path: string): SessionState {
-  const info = identifySafely(agent, path, readHead(path));
+function withLogFacts(
+  agent: CaptureAgent,
+  host: CaptureHost,
+  session: SessionState,
+  path: string,
+): SessionState {
+  const info = identifySafely(agent, path, readHead(path), host);
   return info?.session_id === session.session_id ? withFound(session, info) : session;
 }
 

@@ -69,9 +69,10 @@ export function identifySafely(
   agent: CaptureAgent,
   path: string,
   head: string,
+  host?: CaptureHost,
 ): TranscriptInfo | null {
   try {
-    return agent.identify(path, head);
+    return agent.identify(path, head, host);
   } catch {
     return null;
   }
@@ -199,7 +200,7 @@ function sweepFiles(agent: CaptureAgent, host: CaptureHost, sinceMs: number): Fo
       }
       if (stat.mtimeMs < sinceMs || stat.size === 0) continue;
       const head = readHead(file);
-      const info = identifySafely(agent, file, head);
+      const info = identifySafely(agent, file, head, host);
       if (!info || path.leaves?.(file, head, host)) continue;
       const started = startedMs(info, stat.birthtimeMs, stat.mtimeMs);
       if (started < sinceMs) continue;

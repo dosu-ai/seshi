@@ -75,7 +75,7 @@ function agentInfo(agent: CaptureAgent, host: CaptureHost): AgentInfo {
     format: agent.format,
     encoding: agent.encoding,
     chunkable: agent.chunkable,
-    identify: (path) => identifySafely(agent, path, readHead(path))?.session_id,
+    identify: (path) => identifySafely(agent, path, readHead(path), host)?.session_id,
     ...(agent.locate ? { locate: (id: string) => agent.locate?.(id, host) } : {}),
     ...(agent.compose ? { uploaded: (id: string) => agent.compose?.path(id, host) } : {}),
     ...(agent.redactToolCalls ? { redactToolCalls: agent.redactToolCalls } : {}),

@@ -393,10 +393,11 @@ function replacedSince(session: SessionState, from: string, offset: number): boo
 
 function whyNotSessionTranscript(
   agent: CaptureAgent,
+  host: CaptureHost,
   path: string,
   session: SessionState,
 ): string | undefined {
-  const info = identifySafely(agent, path, readHead(path));
+  const info = identifySafely(agent, path, readHead(path), host);
   if (info?.session_id === session.session_id) return undefined;
   return info
     ? `${path} is session ${info.session_id}'s transcript`
@@ -1297,7 +1298,7 @@ export class Uploader {
     state: CaptureState,
   ): Promise<SessionState> {
     if (session.started_at || session.sent || pauseWindows(state).length === 0) return session;
-    const info = identifySafely(agent, path, readHead(path));
+    const info = identifySafely(agent, path, readHead(path), this.host);
     let started = info?.started_at;
     if (!started || !Number.isFinite(Date.parse(started))) {
       try {
@@ -1716,7 +1717,7 @@ export class Uploader {
       mustSendWhole(session, path, from, limit, agent);
     const replacing = retry.replace || replaceAgain;
     if (!whole && fileOffset >= limit) return { stop: {} };
-    const notTranscript = whyNotSessionTranscript(agent, path, session);
+    const notTranscript = whyNotSessionTranscript(agent, this.host, path, session);
     if (notTranscript !== undefined) {
       await this.refuse(key, "not_a_transcript", notTranscript, size);
       return { stop: { failed: true } };

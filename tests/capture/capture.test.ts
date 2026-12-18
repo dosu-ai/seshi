@@ -2334,6 +2334,36 @@ describe("seshi upload (F8.1)", () => {
     expect(keys.sort()).toEqual([`omp:${omp}`, `pi:${pi}`]);
   });
 
+  it("captures an older Oh My Pi session, with no title line, outside .omp", async () => {
+    // Oh My Pi's folder renamed (PI_CONFIG_DIR), with files from before it wrote a title line.
+    const env = { PI_CONFIG_DIR: ".work-omp" };
+    const folder = join(machine.dir, ".work-omp", "agent", "sessions", "-code-app");
+    mkdirSync(folder, { recursive: true });
+    const hooked = "01a27b72-0000-7000-8000-0000000000d1";
+    const swept = "01a27b72-0000-7000-8000-0000000000d2";
+    const log = join(folder, `2026-05-01T09-00-00-000Z_${hooked}.jsonl`);
+    writeFileSync(log, ompLog(hooked, {}, false));
+    writeFileSync(
+      join(folder, `2026-05-01T09-05-00-000Z_${swept}.jsonl`),
+      ompLog(swept, {}, false),
+    );
+    const stop = await machine.seshi(["hook", "omp", "Stop"], {
+      stdin: JSON.stringify({ session_id: hooked, transcript_path: log, cwd: project }),
+      env,
+    });
+    expect(stop.code, stop.err).toBe(0);
+    const flush = await machine.seshi(["daemon", "--once", "--json"], { env });
+    expect(JSON.parse(flush.out)).toMatchObject({ uploaded: 1, failed: 0 });
+    const storedOmp = (id: string) => getSession(server.instance.store, OWNER, "omp", id);
+    expect(await storedOmp(hooked)).toMatchObject({ status: "stored" });
+    // And the sweep finds one no hook handed over.
+    const run = await machine.seshi(["upload", "--since", "3650d", "--json"], { env });
+    expect(run.code, run.err).toBe(0);
+    expect(JSON.parse(run.out).sessions).toContainEqual(
+      expect.objectContaining({ key: `omp:${swept}`, result: "uploaded" }),
+    );
+  });
+
   it("captures a Devin session and its subagent from Devin's database, and a turn no hook announced", async () => {
     const data = join(machine.dir, ".local", "share", "devin", "cli");
     const db = join(data, "sessions.db");

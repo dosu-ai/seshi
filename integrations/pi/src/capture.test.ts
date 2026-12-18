@@ -420,7 +420,7 @@ describe("Oh My Pi", () => {
           const found = join(shared, name);
           const text = readFileSync(found, "utf8");
           if (!path?.match(name) || path.leaves?.(found, text, by)) return [];
-          const info = agent.identify(found, text);
+          const info = agent.identify(found, text, by);
           return info ? [info.session_id] : [];
         });
     expect(swept(OMP_CAPTURE, set)).toEqual([FORK]);
@@ -435,6 +435,13 @@ describe("Oh My Pi", () => {
     const older = join(home, ".omp", "agent", "sessions", "-repo-app", `a_${FORK}.jsonl`);
     expect(identifyOmpSession(older, `${header}\n`)).toMatchObject({ cwd: "/repo/app" });
     expect(identifyOmpSession(`/x/a_${FORK}.jsonl`, `${header}\n`)).toBeNull();
+    // Outside `.omp` (a renamed PI_CONFIG_DIR, $XDG_DATA_HOME/omp), only where it keeps sessions
+    // says so, which takes the host to know.
+    const renamed = { ...host, env: { PI_CONFIG_DIR: ".work-omp" } };
+    const there = join(home, ".work-omp", "agent", "sessions", "-repo-app", `a_${FORK}.jsonl`);
+    expect(identifyOmpSession(there, `${header}\n`, renamed)).toMatchObject({ session_id: FORK });
+    expect(identifyOmpSession(there, `${header}\n`)).toBeNull();
+    expect(identifyOmpSession(`/x/a_${FORK}.jsonl`, `${header}\n`, renamed)).toBeNull();
   });
 
   it("is swept in a folder per project or a session folder set, subagents in their parent's", () => {
