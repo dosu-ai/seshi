@@ -223,6 +223,8 @@ describe("hooks and the uploader (F9.1)", () => {
       join(machine.dir, ".gitconfig"),
       "[user]\n\temail = dev@machine.test\n\tname = Machine Dev\n",
     );
+    // git reads it in the folder the transcript last names.
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
     await hook();
     expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
     expect((await stored())?.claims).toMatchObject({
@@ -2085,6 +2087,34 @@ describe("seshi upload (F8.1)", () => {
     expect(JSON.parse(dashed.out).sessions).toEqual([]);
   });
 
+  it("judges a Claude Code session by every folder its transcript records, not where it started alone", async () => {
+    const later = JSON.stringify({
+      type: "user",
+      uuid: "u9",
+      parentUuid: "a3",
+      timestamp: "2026-09-01T00:00:10.000Z",
+      sessionId: "sess1",
+      cwd: "/home/alice/notes",
+      message: { role: "user", content: "Now look at my notes" },
+    });
+    writeFileSync(file, `${HEAD}${later}\n`);
+    // It started in /repo, then worked elsewhere.
+    const scoped = await machine.seshi(["upload", "--since", "3650d", "--in", "/repo", "--json"]);
+    expect(scoped.code, scoped.err).toBe(0);
+    expect(JSON.parse(scoped.out).sessions).toEqual([]);
+    expect(await stored()).toBeNull();
+    // An exclusion of the folder it moved to keeps all of it off.
+    machine.cliConfig(
+      `server = "${server.url}"\nuser = "${OWNER}"\n[capture]\nexclude = ["/home/alice/notes"]\n`,
+    );
+    const run = await machine.seshi(["upload", file, "--json"]);
+    expect(run.code, run.err).toBe(0);
+    expect(JSON.parse(run.out).sessions).toMatchObject([
+      { key: `claude-code:${SESSION}`, result: "skipped" },
+    ]);
+    expect(await stored()).toBeNull();
+  });
+
   it("says so when --in leaves out a transcript named on the command line", async () => {
     const elsewhere = "4b2e3d4c-5b6a-4789-9abc-def012345678";
     const other = join(file, "..", `${elsewhere}.jsonl`);
@@ -3065,7 +3095,9 @@ describe("pre-redaction before upload (F2.4)", () => {
         ],
       },
     });
-    writeFileSync(file, head + call);
+    // Written in the listed place, as the hook says.
+    const here = head.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`);
+    writeFileSync(file, here + call);
     await hook();
     expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
 
@@ -3083,7 +3115,7 @@ describe("pre-redaction before upload (F2.4)", () => {
     const key = `claude-code:${SESSION}`;
     expect(state().sessions[key]).toMatchObject({
       aligned: false,
-      file_offset: Buffer.byteLength(head + call),
+      file_offset: Buffer.byteLength(here + call),
     });
 
     const status = await machine.seshi(["capture", "status", "--session", SESSION, "--json"]);

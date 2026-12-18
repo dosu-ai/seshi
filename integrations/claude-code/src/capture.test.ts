@@ -21,6 +21,7 @@ import {
   chainedStatusPath,
   claudeAccountIds,
   claudeCodeInstaller,
+  claudeFolders,
   cloudFolder,
   identifyClaudeTranscript,
   locateClaudeTranscript,
@@ -320,6 +321,33 @@ describe("Claude Code's transcripts", () => {
     });
     expect(identifyClaudeTranscript("/p/proj/x.jsonl", '{"role":"user"}\n')).toBeNull();
     expect(identifyClaudeTranscript("/p/proj/x.txt", head)).toBeNull();
+  });
+
+  it("name each folder their records were written in, in order", () => {
+    const record = (cwd: string, extra: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        type: "user",
+        sessionId: "sess1",
+        cwd,
+        message: { content: "hi" },
+        ...extra,
+      });
+    const lines = [
+      JSON.stringify({ type: "summary", summary: "x" }),
+      record("/repo/app"),
+      record("/repo/app"),
+      // A folder a tool was given is not one the session was in.
+      record("/repo/app", { toolUseResult: { cwd: "/elsewhere" } }),
+      record("/home/alice/notes"),
+      record("/repo/app"),
+      "{partial",
+    ];
+    expect(claudeFolders(lines.join("\n"))).toEqual([
+      "/repo/app",
+      "/home/alice/notes",
+      "/repo/app",
+    ]);
+    expect(CLAUDE_CODE_CAPTURE.folders).toBe(claudeFolders);
   });
 
   it("are found by id, under CLAUDE_CONFIG_DIR when it is set, and swept from projects/", () => {

@@ -260,6 +260,21 @@ export function identifyClaudeTranscript(path: string, head: string): Transcript
   };
 }
 
+/** The folders a Claude Code transcript's records name, in order: each record carries the folder
+ * the session was in as it was written (`cwd`), which changes when its shell moves to another
+ * folder or it is resumed elsewhere. A run of records in one folder names it once. */
+export function claudeFolders(text: string): string[] {
+  const folders: string[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.includes('"cwd"')) continue;
+    const row = tryParseJson(line);
+    if (typeof row !== "object" || row === null || Array.isArray(row)) continue;
+    const cwd = (row as Record<string, unknown>).cwd;
+    if (typeof cwd === "string" && cwd !== "" && cwd !== folders.at(-1)) folders.push(cwd);
+  }
+  return folders;
+}
+
 function safeDirs(path: string): string[] {
   try {
     return readdirSync(path, { withFileTypes: true })
@@ -474,6 +489,7 @@ export const CLAUDE_CODE_CAPTURE: CaptureAgent = {
     },
   ],
   identify: identifyClaudeTranscript,
+  folders: claudeFolders,
   locate: locateClaudeTranscript,
   accountIds: claudeAccountIds,
   installer: claudeCodeInstaller,
