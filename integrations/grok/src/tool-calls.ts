@@ -10,8 +10,8 @@ import {
   isJsonObject,
   type RecordShape,
   redactRecords,
+  redactTagBodies,
   reshape,
-  TOOL_CALL_MARKER,
 } from "@seshi/kit";
 
 /** grok's description of a tool, which names it and says nothing of its input. */
@@ -28,16 +28,20 @@ const toolMeta = (value: unknown) => reshape(value, TOOL_META);
 const ended = (value: unknown) =>
   reshape(value, { keep: ["type", "exit_code", "timed_out", "truncated", "signal"] });
 
-const REMINDER = "<system-reminder>";
-
-/** A message's text, unless it is grok's own note to the model, which quotes what tools returned:
- * that keeps only its opening tag, which marks it grok's. */
+/** A prompt's content less what was read for it: grok's own notes to the model, wherever they are
+ * in the text, quote what tools returned (their tags stay, which mark them grok's), and a file
+ * attached with its contents keeps only which file it was. */
 const said = (content: unknown): unknown => {
   if (Array.isArray(content)) return content.map(said);
-  return isJsonObject(content) &&
-    typeof content.text === "string" &&
-    content.text.startsWith(REMINDER)
-    ? { ...content, text: `${REMINDER}\n${TOOL_CALL_MARKER}` }
+  if (!isJsonObject(content)) return content;
+  if (content.type === "resource") {
+    return reshape(content, {
+      keep: ["type"],
+      walk: { resource: (resource) => reshape(resource, { keep: ["uri", "mimeType"] }) },
+    });
+  }
+  return typeof content.text === "string"
+    ? { ...content, text: redactTagBodies(content.text, ["system-reminder"]) }
     : content;
 };
 

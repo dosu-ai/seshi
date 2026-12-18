@@ -45,24 +45,53 @@ describe("grok's redact_tool_calls pass", () => {
     ]);
     // grok's note to the model quotes the subagent's report: gone too, still marked grok's.
     expect(all.filter((r) => "synthetic" in r).map(text)).toEqual([
-      "<system-reminder>\n[redacted:tool-call]",
+      "<system-reminder>[redacted:tool-call]</system-reminder>",
     ]);
   });
 
-  it("blanks grok's note to the model in a list of content too", () => {
-    const line = JSON.stringify({
+  const prompt = (content: unknown) =>
+    `${JSON.stringify({
       timestamp_us: 1_797_294_300_000_000,
       method: "session/update",
-      params: {
-        sessionId: "s1",
-        update: {
-          sessionUpdate: "user_message_chunk",
-          content: [{ type: "text", text: "<system-reminder>\nThe task printed: hunter2" }],
-        },
-      },
-    });
-    const out = redactGrokToolCalls(`${line}\n`);
+      params: { sessionId: "s1", update: { sessionUpdate: "user_message_chunk", content } },
+    })}\n`;
+  const said = (out: string) => JSON.parse(out).params.update.content;
+
+  it("blanks grok's note to the model in a list of content too", () => {
+    const out = redactGrokToolCalls(
+      prompt([{ type: "text", text: "<system-reminder>\nThe task printed: hunter2" }]),
+    );
     expect(out).not.toContain("hunter2");
     expect(out).toContain("<system-reminder>");
+  });
+
+  it("blanks a note to the model later in the person's text, keeping the text around it", () => {
+    const text =
+      "Fix the build.\n<system-reminder>\nThe task printed: hunter2\n</system-reminder>\nThanks.";
+    expect(said(redactGrokToolCalls(prompt({ type: "text", text })))).toEqual({
+      type: "text",
+      text: "Fix the build.\n<system-reminder>[redacted:tool-call]</system-reminder>\nThanks.",
+    });
+  });
+
+  it("blanks an attached file's contents, keeping which file it was", () => {
+    const uri = "file:///app/.env";
+    const out = redactGrokToolCalls(
+      prompt([
+        { type: "text", text: "What is in these?" },
+        { type: "resource", resource: { uri, mimeType: "text/plain", text: "TOKEN=hunter2" } },
+        { type: "resource", resource: { uri: "file:///app/key.bin", blob: "aHVudGVyMg==" } },
+      ]),
+    );
+    expect(out).not.toContain("hunter2");
+    expect(out).not.toContain("aHVudGVyMg==");
+    expect(said(out)).toEqual([
+      { type: "text", text: "What is in these?" },
+      {
+        type: "resource",
+        resource: { uri, mimeType: "text/plain", text: "[redacted:tool-call]" },
+      },
+      { type: "resource", resource: { uri: "file:///app/key.bin", blob: "[redacted:tool-call]" } },
+    ]);
   });
 });
