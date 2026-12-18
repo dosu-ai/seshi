@@ -2048,6 +2048,42 @@ describe("seshi upload (F8.1)", () => {
     expect(run.out).not.toContain("Its uploads resume");
   });
 
+  it("keeps a held session's exclusion when it is released", async () => {
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(
+      join(project, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:acme/app.git\n',
+    );
+    machine.cliConfig(
+      `server = "${server.url}"\nuser = "${OWNER}"\n[capture]\nexclude = ["acme/app"]\n`,
+    );
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    await daemon();
+    expect(state().sessions[`claude-code:${SESSION}`]).toMatchObject({
+      excluded: { entry: "acme/app" },
+      places: { [project]: expect.any(String) },
+    });
+    // The repo goes: its folder is in no repo now, which no entry names.
+    rmSync(join(project, ".git"), { recursive: true, force: true });
+    const status = await machine.seshi(["capture", "status", "--session", SESSION]);
+    expect(status.out).toContain("excluded earlier: the org excludes acme/app");
+    expect(status.out).not.toContain("--release");
+    const run = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toContain(`released ${project}:`);
+    expect(run.out).toContain("not resent, still excluded (acme/app)");
+    expect(run.out).not.toContain("resending");
+    appendFileSync(file, TAIL);
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 0 });
+    expect(await stored()).toBeNull();
+    expect(state().sessions[`claude-code:${SESSION}`].excluded).toMatchObject({
+      entry: "acme/app",
+    });
+  });
+
   it("releases a subagent held on a folder of its own when its parent is named, resending neither", async () => {
     await hook();
     expect((await daemon()).summary).toMatchObject({ uploaded: 1 });

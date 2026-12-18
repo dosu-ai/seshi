@@ -1407,6 +1407,10 @@ function unfreeze(s: SessionState): boolean {
   return true;
 }
 
+function exclusion(excluded: NonNullable<SessionState["excluded"]>): string {
+  return excluded.entry !== undefined ? `excluded (${excluded.entry})` : "excluded by the server";
+}
+
 function notResendable(
   state: CaptureState,
   s: SessionState,
@@ -1479,17 +1483,17 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         released = releaseHolds(st, session);
         // Not held, or held only through another session of its conversation: not resent.
         if (!released.some((r) => r.was.some((k) => goesBy[r.folder]?.includes(k)))) continue;
+        // Its exclusion stays (no entry may name where it is now): a plain resend takes it back.
+        if (session.excluded !== undefined) {
+          skipped.push({ key, reason: `still ${exclusion(session.excluded)}` });
+          releasedButSkipped = true;
+          continue;
+        }
       }
       // Excluded for good: sent again only when asked for by name (the org's list may have
       // changed since); judged again then, and kept again if an entry still names it.
       if (session.excluded !== undefined && args.all) {
-        skipped.push({
-          key,
-          reason:
-            session.excluded.entry !== undefined
-              ? `excluded (${session.excluded.entry})`
-              : "excluded by the server",
-        });
+        skipped.push({ key, reason: exclusion(session.excluded) });
         continue;
       }
       const storeOnly = key === inStore && (!session.path || !existsSync(session.path));

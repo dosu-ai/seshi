@@ -534,8 +534,9 @@ const PRECEDENCE: readonly LevelRule[] = [
   unknownFolder,
   sharedRulesHere,
   sharedRulesSeen,
-  folderMoved,
+  // Ahead of a hold: an excluded session names its exclusion, not the hold's way out.
   previouslyExcluded,
+  folderMoved,
   sessionOff,
   frozenByPause,
   pausedNow,
