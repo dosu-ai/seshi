@@ -92,18 +92,49 @@ class FakeDevin {
   lookups: string[] = [];
   /** Session lookups answer 503. */
   lookupDown = false;
+  /** `self`, `lookup` or a download's key: its answer never comes, until the request is
+   * aborted. */
+  hang = new Set<string>();
+  /** Downloads whose body sends its first piece, then nothing. */
+  trickle = new Set<string>();
+  /** Requests aborted. */
+  aborted = 0;
 
-  fetch = async (url: string): Promise<Response> => {
-    if (url.endsWith("/v3/self")) return Response.json(this.self, { status: this.selfStatus });
+  fetch = async (url: string, init?: RequestInit): Promise<Response> => {
+    const never = () =>
+      new Promise<Response>((_, reject) =>
+        init?.signal?.addEventListener("abort", () => {
+          this.aborted++;
+          reject(init.signal?.reason);
+        }),
+      );
+    if (url.endsWith("/v3/self")) {
+      if (this.hang.has("self")) return never();
+      return Response.json(this.self, { status: this.selfStatus });
+    }
     const lookup = /\/v3\/organizations\/[^/]+\/sessions\/([^/]+)$/.exec(url);
     if (lookup) {
       const id = decodeURIComponent(lookup[1] as string);
       this.lookups.push(id);
+      if (this.hang.has("lookup")) return never();
       if (this.lookupDown) return new Response("down", { status: 503 });
       const s = this.sessions.get(id);
       return s ? Response.json({ user_id: s.creator }) : new Response("no", { status: 404 });
     }
     const key = url.replace("https://files.test/", "");
+    if (this.hang.has(key)) return never();
+    if (this.trickle.has(key)) {
+      const body = new ReadableStream<Uint8Array>({
+        start: (c) => {
+          c.enqueue(new TextEncoder().encode("the start"));
+          init?.signal?.addEventListener("abort", () => {
+            this.aborted++;
+            c.error(init.signal?.reason);
+          });
+        },
+      });
+      return new Response(body);
+    }
     if (this.downloads && this.contents.has(key)) return new Response(this.contents.get(key));
     return new Response("gone", { status: 500 });
   };
@@ -365,7 +396,7 @@ class FakeContext {
           this.cursor = structuredClone(cursor);
         },
       },
-      fetch: (input) => this.devin.fetch(String(input)),
+      fetch: (input, init) => this.devin.fetch(String(input), init),
       log: {
         info: (m) => this.logs.push(m),
         warn: (m) => this.logs.push(m),
@@ -805,6 +836,82 @@ describe("devin-cloud source", () => {
     expect(second.idempotency_key.endsWith("~cut")).toBe(false);
     expect((second.payload as { text: string }).text).toContain("x".repeat(4000));
     expect(readDevinCloudCursor(ctx.cursor).pending).toEqual([]);
+  });
+
+  test("a /v3/self that never answers fails the poll, the request aborted", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a");
+    devin.hang.add("self");
+    const ctx = new FakeContext(devin);
+    ctx.options = { timeoutMs: 30 };
+    await expect(ctx.poll()).rejects.toThrow("Devin's /v3/self sent nothing for 30 ms");
+    expect(devin.aborted).toBe(1);
+    expect(devin.replays).toEqual([]);
+  });
+
+  test("an owner lookup that never answers counts as a failed lookup", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: OLD });
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    devin.hang.add("lookup");
+    const ctx = new FakeContext(devin);
+    ctx.options = { timeoutMs: 30 };
+    await ctx.poll();
+    expect(ctx.logs).toContain(
+      "the owner of session devin-p could not be looked up (Devin's session lookup sent nothing for 30 ms); tried again next poll",
+    );
+    expect(readDevinCloudCursor(ctx.cursor).sessions["devin-p"]?.failures).toBe(1);
+    expect(readDevinCloudCursor(ctx.cursor).pending).toEqual(["devin-c"]);
+    devin.hang.clear();
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c"]);
+  });
+
+  test.each([
+    ["never answers", "hang"],
+    ["stops sending", "trickle"],
+  ] as const)("a download that %s is given up, the session read again", async (_, how) => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", { at: T0, updates: [user("Build.", 0), ...shellWithOutput("k1", "x")] });
+    devin.add("devin-b", { at: T0 + 1000 });
+    devin[how].add("k1");
+    const ctx = new FakeContext(devin, FULL_OUTPUT);
+    ctx.options = { timeoutMs: 30 };
+    await ctx.poll();
+    expect(ctx.logs).toContain(
+      "session devin-a: its full outputs could not be read: a download sent nothing for 30 ms",
+    );
+    expect(ctx.submitted.map((e) => [e.session_key, e.idempotency_key.endsWith("~cut")])).toEqual([
+      ["devin-a", true],
+      ["devin-b", false],
+    ]);
+    expect(readDevinCloudCursor(ctx.cursor).pending).toEqual(["devin-a"]);
+    expect(devin.aborted).toBe(1);
+  });
+
+  test("a download is timed by silence, not by how long it streams", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", { updates: [user("Build.", 0), ...shellWithOutput("k1", "x")] });
+    const ctx = new FakeContext(devin, FULL_OUTPUT);
+    ctx.options = { timeoutMs: 60 };
+    const fetchDevin = devin.fetch;
+    // 8 pieces 20 ms apart: the download runs past the timeout, no gap comes near it.
+    devin.fetch = async (url, init) => {
+      if (!url.endsWith("k1")) return fetchDevin(url, init);
+      let n = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull: async (c) => {
+          await new Promise((r) => setTimeout(r, 20));
+          if (n++ < 8) c.enqueue(new TextEncoder().encode(`piece ${n} `));
+          else c.close();
+        },
+      });
+      return new Response(body);
+    };
+    await ctx.poll();
+    const e = ctx.submitted[0] as Envelope;
+    expect(e.idempotency_key.endsWith("~cut")).toBe(false);
+    expect((e.payload as { text: string }).text).toContain("piece 8");
   });
 
   test("a refused token, or one that isn't a member's, fails the poll", async () => {

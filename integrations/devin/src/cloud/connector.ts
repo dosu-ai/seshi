@@ -24,6 +24,7 @@ import {
   devinSelf,
   devinSessionOwner,
   type ListedSession,
+  quietFor,
   type Replay,
   type SocketFactory,
 } from "./acp";
@@ -210,10 +211,12 @@ const DOWNLOADS_AT_ONCE = 4;
  * result, and a session is sent whole with each change. */
 const DOWNLOAD_LIMIT = 1_000_000;
 
-/** A download's text, at most `limit` characters held at once: a longer one keeps its two ends. */
+/** A download's text, at most `limit` characters held at once: a longer one keeps its two ends.
+ * `alive` is called as each piece comes. */
 export async function readCapped(
   res: Response,
   limit: number,
+  alive: () => void = () => {},
 ): Promise<{ text: string; cut: boolean }> {
   const half = Math.max(1, Math.floor(limit / 2));
   let head = "";
@@ -230,6 +233,7 @@ export async function readCapped(
     const decoder = new TextDecoder();
     for (;;) {
       const { done, value } = await reader.read();
+      alive();
       take(done ? decoder.decode() : decoder.decode(value, { stream: true }));
       if (done) break;
     }
@@ -244,7 +248,8 @@ class Unreachable extends Error {}
 
 export interface DevinCloudConnectorOptions {
   socket?: SocketFactory;
-  /** How long one ACP request may go unanswered, or a replay send nothing (default 60 s). */
+  /** How long one ACP request, REST call or download may go unanswered, or a replay or
+   * download send nothing (default 60 s). */
   timeoutMs?: number;
   /** Characters of one download kept whole (default 1,000,000). */
   downloadLimit?: number;
@@ -292,8 +297,12 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         unread: 0,
       };
 
-      const self = await devinSelf(config.api_url, config.token, (input, init) =>
-        ctx.fetch(input, init),
+      const timeoutMs = options.timeoutMs ?? 60_000;
+      const self = await devinSelf(
+        config.api_url,
+        config.token,
+        (input, init) => ctx.fetch(input, init),
+        timeoutMs,
       );
       const connect = () =>
         AcpClient.connect({
@@ -301,7 +310,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           token: config.token,
           signal: ctx.signal,
           ...(options.socket ? { socket: options.socket } : {}),
-          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+          timeoutMs,
         });
       let client = await connect();
       /** The connection for the next read: a new one once the last was closed, by either side. */
@@ -516,6 +525,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 config.org_id,
                 parent,
                 fetcher,
+                timeoutMs,
               );
             } catch (err) {
               // Nothing of it was read, and whose it is stays unknown.
@@ -735,10 +745,16 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                     await Promise.all(
                       urls.slice(i, i + DOWNLOADS_AT_ONCE).map(async ({ url, headers }, j) => {
                         if (!url) return;
-                        const res = await ctx.fetch(url, { headers });
-                        if (!res.ok) return;
+                        const read = await quietFor(
+                          timeoutMs,
+                          "a download",
+                          async (signal, alive) => {
+                            const res = await ctx.fetch(url, { headers, signal });
+                            return res.ok ? readCapped(res, downloadLimit, alive) : undefined;
+                          },
+                        );
+                        if (read === undefined) return;
                         const name = batch[i + j] as string;
-                        const read = await readCapped(res, downloadLimit);
                         contents.set(name, read.text);
                         if (read.cut) oversized.add(name);
                       }),

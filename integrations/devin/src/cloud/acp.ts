@@ -64,20 +64,51 @@ export function acpUrl(base: string): string {
   return url.toString();
 }
 
+type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
+
+/** Runs an HTTP exchange, given up once it goes `timeoutMs` without calling `alive`: `signal`
+ * then aborts it. */
+export function quietFor<T>(
+  timeoutMs: number,
+  what: string,
+  work: (signal: AbortSignal, alive: () => void) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stall: (err: Error) => void = () => {};
+  const stalled = new Promise<never>((_, reject) => {
+    stall = reject;
+  });
+  const alive = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const err = new DevinAcpError(`${what} sent nothing for ${timeoutMs} ms`);
+      controller.abort(err);
+      stall(err);
+    }, timeoutMs);
+  };
+  alive();
+  return Promise.race([work(controller.signal, alive), stalled]).finally(() => clearTimeout(timer));
+}
+
 /** The token's member: anything but a member's personal access token is refused. */
 export async function devinSelf(
   base: string,
   token: string,
-  fetcher: (input: string, init?: RequestInit) => Promise<Response>,
+  fetcher: Fetcher,
+  timeoutMs = 60_000,
 ): Promise<DevinSelf> {
-  const res = await fetcher(`${base.replace(/\/+$/, "")}/v3/self`, {
-    headers: { Authorization: `Bearer ${token}` },
+  const body = await quietFor(timeoutMs, "Devin's /v3/self", async (signal) => {
+    const res = await fetcher(`${base.replace(/\/+$/, "")}/v3/self`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    });
+    if (res.status === 401 || res.status === 403) {
+      throw new DevinAuthError(`Devin refused the token (${res.status})`);
+    }
+    if (!res.ok) throw new DevinAcpError(`Devin's /v3/self answered ${res.status}`);
+    return (await res.json()) as unknown;
   });
-  if (res.status === 401 || res.status === 403) {
-    throw new DevinAuthError(`Devin refused the token (${res.status})`);
-  }
-  if (!res.ok) throw new DevinAcpError(`Devin's /v3/self answered ${res.status}`);
-  const body: unknown = await res.json();
   if (!isObject(body) || body.principal_type !== "pat_user" || typeof body.user_id !== "string") {
     throw new DevinAuthError(
       "the token is not a member's personal access token (/v3/self names no pat_user)",
@@ -97,16 +128,19 @@ export async function devinSessionOwner(
   token: string,
   orgId: string,
   sessionId: string,
-  fetcher: (input: string, init?: RequestInit) => Promise<Response>,
+  fetcher: Fetcher,
+  timeoutMs = 60_000,
 ): Promise<string | undefined> {
   const url = `${base.replace(/\/+$/, "")}/v3/organizations/${encodeURIComponent(orgId)}/sessions/${encodeURIComponent(sessionId)}`;
-  const res = await fetcher(url, { headers: { Authorization: `Bearer ${token}` } });
-  if (res.status === 401) throw new DevinAuthError("Devin refused the token (401)");
-  // Not this member's to see (403), or not there (404): either way, not theirs.
-  if (res.status === 403 || res.status === 404) return undefined;
-  if (!res.ok) throw new DevinAcpError(`Devin's session lookup answered ${res.status}`);
-  const body: unknown = await res.json();
-  return isObject(body) && typeof body.user_id === "string" ? body.user_id : undefined;
+  return quietFor(timeoutMs, "Devin's session lookup", async (signal) => {
+    const res = await fetcher(url, { headers: { Authorization: `Bearer ${token}` }, signal });
+    if (res.status === 401) throw new DevinAuthError("Devin refused the token (401)");
+    // Not this member's to see (403), or not there (404): either way, not theirs.
+    if (res.status === 403 || res.status === 404) return undefined;
+    if (!res.ok) throw new DevinAcpError(`Devin's session lookup answered ${res.status}`);
+    const body: unknown = await res.json();
+    return isObject(body) && typeof body.user_id === "string" ? body.user_id : undefined;
+  });
 }
 
 export interface ListedSession {
