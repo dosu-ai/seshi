@@ -207,20 +207,16 @@ function mergeTool(keep: SpanPart, other: SpanPart): SpanPart {
 }
 
 /** Gives each reply and tool call that names a `reply_scope` its request's response id. An
- * event is logged when the thing ends, so they are taken in order of their ends, a request
- * first on a tie. */
+ * event is logged when the thing ends, so they are taken in order of their ends: on a tie, a
+ * turn's start first, then a request, then what answers it. */
 function pairReplies(parts: readonly SpanPart[]): SpanPart[] {
   const isRequest = (part: SpanPart) => part.llm_call !== undefined && !part.output;
   const isReply = (part: SpanPart) => part.output !== undefined && !part.llm_call;
   const isTool = (part: SpanPart) => part.tool !== undefined && !part.llm_call && !part.output;
+  const rank = (part: SpanPart) => (isRequest(part) ? 1 : isReply(part) || isTool(part) ? 2 : 0);
   const scoped = parts
-    .filter(
-      (part) =>
-        part.reply_scope !== undefined && (isRequest(part) || isReply(part) || isTool(part)),
-    )
-    .sort(
-      (a, b) => compareNanos(endOf(a), endOf(b)) || Number(isRequest(b)) - Number(isRequest(a)),
-    );
+    .filter((part) => part.reply_scope !== undefined)
+    .sort((a, b) => compareNanos(endOf(a), endOf(b)) || rank(a) - rank(b));
   /** The last request of each scope, and whether a reply answered it. */
   const last = new Map<string, { request: SpanPart; answered: boolean }>();
   const paired = new Map<SpanPart, string>();
@@ -237,10 +233,10 @@ function pairReplies(parts: readonly SpanPart[]): SpanPart[] {
       if (!before || before.answered) continue;
       before.answered = true;
       pair(before.request, part);
-    } else if (before) {
-      // A tool call, made by that request, answered or not.
-      pair(before.request, part);
-    }
+    } else if (isTool(part)) {
+      // Made by that request, answered or not.
+      if (before) pair(before.request, part);
+    } else last.delete(scope);
   }
   return parts.map((part) => {
     const id = paired.get(part);

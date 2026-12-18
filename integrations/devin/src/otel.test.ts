@@ -145,6 +145,45 @@ describe("Devin CLI's events", () => {
     expect(reply).toMatchObject({ llm_call: llm_calls[2]?.id });
   });
 
+  it("pair no reply with an earlier turn's request when Devin names no prompt.id", () => {
+    type Logged = {
+      timeUnixNano: string;
+      observedTimeUnixNano: string;
+      attributes: { key: string; value: { stringValue?: string; intValue?: string } }[];
+    };
+    const request = raw();
+    const batch = (i: number): Logged[] => request.resourceLogs[i].scopeLogs[0].logRecords;
+    for (const i of [0, 1])
+      for (const r of batch(i)) r.attributes = r.attributes.filter((a) => a.key !== "prompt.id");
+    const value = (r: Logged, key: string) => r.attributes.find((a) => a.key === key)?.value;
+    const at = (sequence: number) =>
+      [...batch(0), ...batch(1)].find(
+        (r) => value(r, "event.sequence")?.intValue === String(sequence),
+      ) as Logged;
+    // The first turn's last reply is lost; the next turn's reply comes without its request.
+    const lost = at(10);
+    batch(1).splice(batch(1).indexOf(lost), 1);
+    const later = (r: Logged, sequence: number, key: string, text: string) => {
+      const copy = structuredClone(r);
+      copy.timeUnixNano = String(BigInt(r.timeUnixNano) + 60_000_000_000n);
+      copy.observedTimeUnixNano = copy.timeUnixNano;
+      for (const a of copy.attributes) {
+        if (a.key === "event.sequence") a.value = { intValue: String(sequence) };
+        if (a.key === key) a.value = { stringValue: text };
+      }
+      return copy;
+    };
+    batch(1).push(later(at(1), 12, "prompt", "And now?"), later(lost, 13, "response", "Done."));
+    const { records, llm_calls } = assemble(groupsOf(request));
+    expect(llm_calls.map((c) => c.request_id)).toEqual([
+      "00000000-0000-4000-8000-000000000003",
+      "00000000-0000-4000-8000-000000000006",
+    ]);
+    const reply = records.find((r) => r.role === "assistant" && r.content === "Done.");
+    expect(reply).toBeDefined();
+    expect(reply).not.toHaveProperty("llm_call");
+  });
+
   it("mark a typed prompt as a new message, so the same words typed again are kept", () => {
     const parts = each(groupsOf(raw())).map(([s, g]) => adapter.normalize(s, g.resource));
     const marked = parts.filter((p) => p.input_event !== undefined);

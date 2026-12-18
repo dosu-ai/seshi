@@ -33,11 +33,11 @@ const agentOf = (view: SpanView) => view.attributes.string("devin.agent_id");
 /** A request and its reply, or the tool calls it made, share no id. An agent's requests run one
  * at a time, so the assembler pairs each with the last request of its agent and turn;
  * `event.sequence` counts the whole session, so a background subagent's events can fall between
- * the two. */
-function replyScope(view: SpanView): string | undefined {
+ * the two. Events without a `prompt.id` share their agent's key, which each prompt closes. */
+function replyScope(view: SpanView, prompt = view.attributes.string("prompt.id")) {
   const session = attr(view, "session.id");
   if (!session) return undefined;
-  return `${session}#${agentOf(view) ?? "root"}#${view.attributes.string("prompt.id") ?? ""}`;
+  return `${session}#${agentOf(view) ?? "root"}#${prompt ?? ""}`;
 }
 
 const attr = (view: SpanView, key: string) =>
@@ -135,6 +135,8 @@ export const devinAttributes: SpanAttributeMapper = {
           out.input = [{ role: "user", content: prompt, timestamp: at }];
           out.input_event = kind;
         }
+        const scope = replyScope(view, "");
+        if (scope) out.reply_scope = scope;
         break;
       }
       case "assistant_response": {
@@ -144,7 +146,8 @@ export const devinAttributes: SpanAttributeMapper = {
           output.push({ role: "reasoning", content: reasoning, timestamp: at });
         const reply = text(a.string("response"));
         if (reply !== undefined) output.push({ role: "assistant", content: reply, timestamp: at });
-        if (output.length > 0) out.output = output;
+        if (output.length === 0) break;
+        out.output = output;
         const scope = replyScope(view);
         if (scope) out.reply_scope = scope;
         break;

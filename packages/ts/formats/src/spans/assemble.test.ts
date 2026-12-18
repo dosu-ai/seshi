@@ -432,6 +432,25 @@ describe("assembleSpanParts", () => {
     ]);
   });
 
+  it("closes a reply scope at a turn's start: no reply after it answers a request before it", () => {
+    const scope = { reply_scope: "main#" };
+    const { records, llm_calls } = assemble([
+      part("r1", 0, 1, { ...scope, llm_call: { ...usage(1), id: "c1" } }),
+      // The next turn's prompt, whose request was not logged.
+      part("p2", 2, 2, { ...scope, input: [user("next", 2)] }),
+      part("a2", 4, 4, { ...scope, output: [said("lost", 4)] }),
+      // A prompt and its request logged at one instant: the prompt came first.
+      part("r3", 5, 6, { ...scope, llm_call: { ...usage(3), id: "c3" } }),
+      part("p3", 6, 6, { ...scope, input: [user("third", 6)] }),
+      part("a3", 7, 7, { ...scope, output: [said("found", 7)] }),
+    ]);
+    expect(llm_calls.map((c) => c.id)).toEqual(["c3"]);
+    const callOf = (content: string) =>
+      (records.find((r) => "content" in r && r.content === content) as { llm_call?: string })
+        ?.llm_call;
+    expect(["lost", "found"].map(callOf)).toEqual([undefined, "c3"]);
+  });
+
   it("keeps a history per thread", () => {
     const { records } = assemble([
       part("a", 0, 1, { thread: "one", input: [user("go")], output: [said("ok1", 1)] }),
