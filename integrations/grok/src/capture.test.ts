@@ -410,6 +410,45 @@ describe("grok's installer", () => {
       expect(existsSync(chain())).toBe(false);
     });
 
+    it("puts back a row that was off with what was added to seshi's row since", async () => {
+      write('[ui.status_line]\ntype = "disabled"\nitems = ["cwd"]\n');
+      await grokInstaller.install(context);
+      const ours = config();
+      expect(ours).toContain('items = ["cwd"]\n');
+      write(ours.replace('items = ["cwd"]\n', 'items = ["cwd", "model"]\nrefresh_interval = 5\n'));
+      await grokInstaller.uninstall(context);
+      expect(toml(config()).ui?.status_line).toEqual({
+        type: "disabled",
+        items: ["cwd", "model"],
+        refresh_interval: 5,
+      });
+    });
+
+    it("puts back a row that was off alone when what was added to seshi's can't be written", async () => {
+      const before = '[ui.status_line]\ntype = "disabled"\nitems = ["cwd"]\n';
+      write(before);
+      await grokInstaller.install(context);
+      write(`${config()}widths = [1, 2]\n`);
+      const report = await grokInstaller.uninstall(context);
+      expect(report.notes).toEqual([]);
+      expect(config()).toBe(before);
+    });
+
+    it("drops a row that was off, kept by an earlier install, once seshi's row is gone", async () => {
+      write('[ui.status_line]\ntype = "disabled"\nitems = ["cwd"]\n');
+      await grokInstaller.install(context);
+      expect(existsSync(chain())).toBe(true);
+      // Taken out by hand, then installed again: the kept row is not seshi's to put back.
+      const mine = '[models]\ndefault = "grok-4.5"\n';
+      write(mine);
+      const plan = await grokInstaller.plan?.(context);
+      expect(plan?.files.find((f) => f.path === chain())?.action).toBe("remove");
+      expect((await grokInstaller.install(context)).changed).toContain(chain());
+      expect(existsSync(chain())).toBe(false);
+      await grokInstaller.uninstall(context);
+      expect(config()).toBe(mine);
+    });
+
     it("leaves a disabled row its settings when no row that was off is kept", async () => {
       // As an install that kept no row leaves it.
       write(

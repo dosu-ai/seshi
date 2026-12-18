@@ -36,6 +36,7 @@ import {
   type OwnHook,
   onPath,
   plannedJson,
+  plannedRemoval,
   plannedText,
   planSkill,
   readJsonConfig,
@@ -500,14 +501,16 @@ const BUILTIN_NOTE =
 
 /** The config with seshi's status line in it (`next`, when that changes it), and someone else's
  * line to keep beside it: one seshi's runs first, or a row that was off (`off`), which only
- * uninstall reads. A config seshi can't edit leaves only a note, so the hooks and the skill still
- * install. */
+ * uninstall reads. A kept line left by an earlier install goes (`retireChain`) unless seshi's row
+ * is still there to take it back from. A config seshi can't edit leaves only a note, so the hooks
+ * and the skill still install. */
 function statusLineConfig(context: InstallContext): {
   path: string;
   target: StatusLineTarget;
   next?: string;
   chain?: Record<string, unknown>;
   off?: boolean;
+  retireChain?: boolean;
   notes: string[];
 } {
   const path = configPath(context);
@@ -517,6 +520,10 @@ function statusLineConfig(context: InstallContext): {
     if (isBuiltin(settings)) return { path, target, notes: [BUILTIN_NOTE] };
     const former = installedCommandLines(context, skillsDir(context));
     const lines = [commandLine(context.command), ...former];
+    const before = (settings.statusLine ?? off) as Table | undefined;
+    const reinstall =
+      before !== undefined &&
+      (isSeshiStatusline(before.command, lines) || usesStatusLineChain(before.command, target));
     const attached = attachStatusLine(settings, context.command, target, former);
     // A row that was off keeps its other settings, its padding too, on seshi's.
     const { type: _type, command: _command, ...rest } = off ?? {};
@@ -528,12 +535,15 @@ function statusLineConfig(context: InstallContext): {
     const next = withStatusLine(text, path, line);
     // grok runs no command on a row that is off, so seshi's doesn't either; uninstall puts it back.
     const kept = off && !isSeshiStatusline(off.command, lines) ? { statusLine: off } : undefined;
+    const retireChain =
+      !reinstall && !kept && !attached.chain && savedStatusLine(target.chain) !== undefined;
     return {
       path,
       target,
       ...(next !== text ? { next } : {}),
       ...attached,
       ...(kept ? { chain: kept, off: true } : {}),
+      ...(retireChain ? { retireChain } : {}),
     };
   } catch (err) {
     return { path, target, notes: [`${(err as Error).message}; seshi's status line is not added`] };
@@ -552,11 +562,20 @@ function statusLineRemoval(context: InstallContext, former: readonly string[]): 
   const status = detachStatusLine(settings, target, context.command, former);
   const changes: FileChange[] = [];
   if (status.touched) {
-    // A row that was off, kept by install.
+    // A row that was off, kept by install, with what was added to seshi's since.
     const off = saved && !usesStatusLineChain(ours?.command, target) && isOff(saved);
+    const { type: _type, ...added } = (ours && leftOver(ours)) ?? {};
     const restored =
-      (settings.statusLine as Table | undefined) ?? (off ? saved : ours && leftOver(ours));
-    const next = withStatusLine(text, toml, restored);
+      (settings.statusLine as Table | undefined) ??
+      (off ? { ...saved, ...added } : ours && leftOver(ours));
+    let next: string;
+    try {
+      next = withStatusLine(text, toml, restored);
+    } catch (err) {
+      // What was added can't be written back: the kept row alone.
+      if (!off) throw err;
+      next = withStatusLine(text, toml, saved);
+    }
     // A config.toml that held only seshi's line goes with it.
     changes.push(next.trim() === "" ? { path: toml } : { path: toml, text: next });
   }
@@ -614,12 +633,13 @@ export const grokInstaller: Installer = {
     const skill = installSkill(skillsDir(context), context.command);
     const chained =
       status.chain !== undefined && writeJsonConfig(status.target.chain, status.chain);
+    if (status.retireChain) applyFileChanges([{ path: status.target.chain }]);
     if (status.next !== undefined) writeFileAtomic(status.path, status.next);
     return {
       changed: [
         ...(hooked ? [hooks] : []),
         ...(status.next !== undefined ? [status.path] : []),
-        ...(chained ? [status.target.chain] : []),
+        ...(chained || status.retireChain ? [status.target.chain] : []),
         ...skill.changed,
       ],
       notes: [...status.notes, ...skill.notes],
@@ -649,6 +669,9 @@ export const grokInstaller: Installer = {
                   : "your status line, which seshi's runs first",
               ),
             ]
+          : []),
+        ...(status.retireChain
+          ? plannedRemoval(status.target.chain, "obsolete status-line backup")
           : []),
         ...skill.files,
       ],
