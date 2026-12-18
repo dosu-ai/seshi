@@ -48,7 +48,7 @@ Neither pi nor OpenCode supports shell hooks; both load code at startup. Seshi i
 - **Managed files:** `install` writes each file completely (overwriting local edits on subsequent installs), and `uninstall` removes it. If a non-Seshi file already exists at the same path, Seshi leaves it unchanged and does not capture that agent.
 - **Restarting and disabled flags:** Restart pi (or run `/reload`) and restart OpenCode after installing. Launching pi with `--no-extensions` or `--no-session`, or OpenCode with `--pure`, disables capture.
 - **pi transcripts:** pi writes append-only JSONL session files with the working directory on the first line, enabling incremental chunk uploads, background sweeps, and `seshi upload --since`.
-- **Oh My Pi:** This fork of pi loads the same extension from its own folder and is captured as `omp`, with its subagents' files in their parent's folder. With `PI_CODING_AGENT_DIR` set, it reads pi's folder instead, and pi's capture files its sessions as `pi`.
+- **Oh My Pi:** This fork of pi loads the same extension from its own folder and is captured as `omp`, with its subagents' files in their parent's folder. Its files start with a title line, or sit in a `.omp` folder; pi's capture leaves those to `omp`. With `PI_CODING_AGENT_DIR` set, Oh My Pi uses pi's folder and runs pi's extension instead: its hooks file its sessions as `pi`, but the sweep does not find them, and a fork of one is not uploaded.
 
 #### How OpenCode sessions are read
 

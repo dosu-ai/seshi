@@ -168,7 +168,7 @@ describe("pi's session files", () => {
     expect(sessionIdOfFile(parentFile)).toBe(PARENT);
   });
 
-  it("are known past the title line Oh My Pi writes first, with a parent named by id", () => {
+  it("leave Oh My Pi's to omp: one past the title line it writes first, or one in .omp", () => {
     const title = JSON.stringify({ type: "title", title: "Fix the login", titleSource: "auto" });
     const header = JSON.stringify({
       type: "session",
@@ -179,15 +179,31 @@ describe("pi's session files", () => {
       parentSession: PARENT,
     });
     const head = `${title.padEnd(255)}\n${header}\n{"type":"message"}\n`;
-    expect(identifyPiSession(`x_${FORK}.jsonl`, head)).toEqual({
+    expect(identifyOmpSession(`x_${FORK}.jsonl`, head)).toEqual({
       session_id: FORK,
       cwd: "/repo/app",
       started_at: "2026-11-17T09:05:00.000Z",
       parent_session_id: PARENT,
     });
     // Only a first line can be the title: a title line further down is no header.
-    expect(identifyPiSession("x.jsonl", `{"type":"message"}\n${title}\n${header}\n`)).toBeNull();
-    expect(identifyPiSession("x.jsonl", `${title}\n{"type":"message"}\n`)).toBeNull();
+    expect(identifyOmpSession("x.jsonl", `{"type":"message"}\n${title}\n${header}\n`)).toBeNull();
+    expect(identifyOmpSession("x.jsonl", `${title}\n{"type":"message"}\n`)).toBeNull();
+
+    // Each file is one agent's, whichever is asked first.
+    const older = join(home, ".omp", "agent", "sessions", "-repo-app", `a_${FORK}.jsonl`);
+    const files: [string, string, string][] = [
+      [forkFile, readFileSync(forkFile, "utf8"), "pi"],
+      [`/x/a_${FORK}.jsonl`, head, "omp"],
+      [older, `${header}\n`, "omp"],
+    ];
+    for (const [path, text, agent] of files) {
+      for (const agents of [
+        [PI_CAPTURE, OMP_CAPTURE],
+        [OMP_CAPTURE, PI_CAPTURE],
+      ]) {
+        expect(agents.find((a) => a.identify(path, text))?.name).toBe(agent);
+      }
+    }
   });
 
   it("are found by id, where PI_CODING_AGENT_DIR or PI_CODING_AGENT_SESSION_DIR puts them", () => {

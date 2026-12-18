@@ -210,16 +210,23 @@ function sessionHeader(
   return { info, titled };
 }
 
-/** Which session a pi session file is, from its header line. */
-export function identifyPiSession(path: string, head: string): TranscriptInfo | null {
-  return sessionHeader(path, head)?.info ?? null;
+/** Whether a session file is Oh My Pi's: it has the title line Oh My Pi writes first, or sits in
+ * a `.omp` folder (versions before June 2026 wrote no title line). pi's capture leaves these to
+ * omp's, so a file is one agent's in whatever order agents are tried, and in a folder both sweep. */
+function isOmpFile(path: string, titled: boolean): boolean {
+  return titled || /[\\/]\.omp[\\/]/.test(path);
 }
 
-/** Which session an Oh My Pi session file is: one with the title line it writes first, or one in
- * a `.omp` folder (versions before June 2026 wrote no title line). */
+/** Which session a pi session file is, from its header line. */
+export function identifyPiSession(path: string, head: string): TranscriptInfo | null {
+  const found = sessionHeader(path, head);
+  return found && !isOmpFile(path, found.titled) ? found.info : null;
+}
+
+/** Which session an Oh My Pi session file is. */
 export function identifyOmpSession(path: string, head: string): TranscriptInfo | null {
   const found = sessionHeader(path, head);
-  return found && (found.titled || /[\\/]\.omp[\\/]/.test(path)) ? found.info : null;
+  return found && isOmpFile(path, found.titled) ? found.info : null;
 }
 
 export function locatePiSession(sessionId: string, host: CaptureHost): string | undefined {
