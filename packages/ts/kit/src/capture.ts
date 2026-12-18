@@ -233,8 +233,8 @@ export interface CaptureAgent {
    * mark). */
   identify(path: string, head: string, host?: CaptureHost): TranscriptInfo | null;
   /** Which session a file filed as this agent's is (its hook named it, a sweep took it), from the
-   * file alone, where `identify` goes by where it is too, to tell this agent's files from its
-   * kin's. `identify` when unset. */
+   * file alone, where `identify` goes by where it is too, to tell this agent's files from another
+   * agent's that writes the same format. `identify` when unset. */
   identifyFiled?(path: string, head: string): TranscriptInfo | null;
   /** For an agent whose transcript records the session working in another folder (a resume
    * elsewhere, Codex's `turn_context`): the folders `text`, whole lines of it, names, in order.
