@@ -438,16 +438,23 @@ describe("grok's installer", () => {
       expect(config()).toBe(rest.slice(1));
     });
 
-    it("keeps a config's CRLF line endings, and gives it back as it was", async () => {
+    it("gives a config back as it was, and writes in its line endings", async () => {
       const crlf = (text: string) => text.replaceAll("\n", "\r\n");
+      const breaks = (text: string, kind: RegExp) => text.match(kind)?.length ?? 0;
       for (const before of [
+        '[models]\ndefault = "grok-4.5"\n\n',
         crlf('[models]\ndefault = "grok-4.5"\n'),
         crlf('[models]\ndefault = "grok-4.5"\n\n'),
         crlf('[ui.status_line]\n# mine\ntype = "command"\ncommand = "x"\n\n[models]\na = 1\n'),
       ]) {
         write(before);
-        await grokInstaller.install(context);
-        expect(config()).not.toMatch(/[^\r]\n/);
+        expect((await grokInstaller.install(context)).changed).toContain(configPath(context));
+        expect(toml(config()).ui?.status_line).toMatchObject({
+          command: expect.stringContaining(OURS),
+        });
+        // No line break of the other kind than the file's.
+        const other = before.endsWith("\r\n") ? /(?<!\r)\n/g : /\r\n/g;
+        expect(breaks(config(), other)).toBe(breaks(before, other));
         await grokInstaller.uninstall(context);
         expect(config()).toBe(before);
       }
