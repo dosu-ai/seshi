@@ -2081,7 +2081,7 @@ describe("seshi upload (F8.1)", () => {
     expect(status.out).not.toContain("--release");
     for (const step of steps) {
       const run = await machine.seshi(["capture", "resend", "--session", SESSION, ...step]);
-      expect(run.code, run.err).toBe(0);
+      expect(run.code, run.err).toBe(6);
       expect(run.out).toContain(
         `not resent, stays excluded (acme/app): ${project} is no longer in the repo seshi first saw it in`,
       );
@@ -2135,6 +2135,7 @@ describe("seshi upload (F8.1)", () => {
     );
     expect(state().sessions["claude-code:sub-1"].places[tools]).toBeDefined();
     const resend = await machine.seshi(["capture", "resend", "--session", "sub-1"]);
+    expect(resend.code).toBe(6);
     expect(resend.out).toContain("not resent, stays excluded (acme/tools)");
     expect((await daemon()).summary).toMatchObject({ uploaded: 0 });
     expect(await stored("sub-1")).toBeNull();
@@ -2153,6 +2154,7 @@ describe("seshi upload (F8.1)", () => {
     expect(release.out).not.toContain("Its uploads resume");
     expect(state().sessions[key].places[project]).toBeDefined();
     const resend = await machine.seshi(["capture", "resend", "--session", SESSION]);
+    expect(resend.code).toBe(6);
     expect(resend.out).toContain("not resent, stays excluded (acme/app)");
     appendFileSync(file, TAIL);
     await hook();

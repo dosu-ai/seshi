@@ -1479,7 +1479,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   let toUpload: string | undefined;
   /** A released session that can't be resent anyway. */
   let releasedButSkipped = false;
-  /** An excluded session kept out, released or not, while it is held. */
+  /** The named session is held and excluded, so not released, though not for want of a hold. */
   let heldExcluded = false;
   await updateState(paths, (st) => {
     for (const key of keys) {
@@ -1604,9 +1604,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       ...skipped.map((s) => `  ${printable(s.key)}: not resent, ${printable(s.reason)}`),
     ],
   );
-  if (!args.all && marked.length === 0 && released.length === 0 && !heldExcluded) {
-    return EXIT.conflict;
-  }
+  if (!args.all && marked.length === 0 && released.length === 0) return EXIT.conflict;
   return EXIT.ok;
 }
 
