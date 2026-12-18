@@ -1479,8 +1479,8 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   let toUpload: string | undefined;
   /** A released session that can't be resent anyway. */
   let releasedButSkipped = false;
-  /** The named session is held and excluded, so not released, though not for want of a hold. */
-  let heldExcluded = false;
+  /** The named session stays held: excluded, or held through an excluded session. */
+  let stillHeld = false;
   await updateState(paths, (st) => {
     for (const key of keys) {
       const session = st.sessions[key];
@@ -1494,7 +1494,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
             key,
             reason: `stays ${exclusion(session.excluded)}: ${moved} is no longer in the repo seshi first saw it in`,
           });
-          heldExcluded = true;
+          stillHeld = true;
           continue;
         }
       }
@@ -1514,6 +1514,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
             reason: "still held through an excluded session of its conversation",
           });
           releasedButSkipped = true;
+          stillHeld = true;
           continue;
         }
         // Not held, or held only through another session of its conversation: not resent.
@@ -1581,7 +1582,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
               : `was in ${r.was.map((w) => (w ? printable(w) : "no repo")).join(", ")}, now ${r.now ? `in ${printable(r.now)}` : "in no repo"}`
           }`,
       ),
-      ...(args.release && releases.length === 0 && !heldExcluded
+      ...(args.release && releases.length === 0 && !stillHeld
         ? ["Not held: nothing to release."]
         : []),
       ...(marked.length > 0
@@ -1604,7 +1605,9 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       ...skipped.map((s) => `  ${printable(s.key)}: not resent, ${printable(s.reason)}`),
     ],
   );
-  if (!args.all && marked.length === 0 && released.length === 0) return EXIT.conflict;
+  if (!args.all && marked.length === 0 && (released.length === 0 || stillHeld)) {
+    return EXIT.conflict;
+  }
   return EXIT.ok;
 }
 
