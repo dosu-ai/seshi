@@ -1040,38 +1040,39 @@ describe("devin-cloud source", () => {
     expect(ctx.submitted.map((e) => e.session_key).sort()).toEqual(["devin-c0", "devin-c1"]);
   });
 
-  test("a parent whose owner cannot be looked up keeps its child waiting, not let go", async () => {
+  test("a parent whose owner lookup recovers within four polls has its child stored", async () => {
     const devin = new FakeDevin();
     devin.add("devin-p", { at: OLD });
     devin.add("devin-c", { at: T0, updates: childUpdates("p") });
     devin.lookupDown = true;
     const ctx = new FakeContext(devin);
-    for (let i = 0; i < 6; i++) await ctx.poll();
+    for (let i = 0; i < 4; i++) await ctx.poll();
     expect(ctx.failures).toEqual([]);
-    expect(readDevinCloudCursor(ctx.cursor).sessions["devin-p"]?.failures).toBeUndefined();
     expect(readDevinCloudCursor(ctx.cursor).pending).toEqual(["devin-c"]);
     devin.lookupDown = false;
     await ctx.poll();
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c"]);
   });
 
-  test.each([
-    ["handled", "devin-c0"],
-    ["waiting", "devin-c1"],
-  ])("a %s child let go with its parent is not read as a grandchild's parent", async (_, child) => {
+  test("a parent whose owner lookup keeps failing is let go with its child after five polls", async () => {
     const devin = new FakeDevin();
     devin.add("devin-p", { at: OLD });
-    devin.broken.add("devin-p");
-    devin.add("devin-c0", { at: T0, updates: childUpdates("p") });
-    devin.add("devin-c1", { at: T0 + 1000, updates: childUpdates("p") });
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    devin.add("devin-m", { at: T0 + 1000 });
+    devin.lookupDown = true;
     const ctx = new FakeContext(devin);
-    for (let i = 0; i < 5; i++) await ctx.poll();
-    expect(readDevinCloudCursor(ctx.cursor).pending).toEqual([]);
-    devin.add("devin-g", { at: T0 + 2000, updates: childUpdates(child.replace("devin-", "")) });
+    for (let i = 0; i < 4; i++) await ctx.poll();
+    expect(readDevinCloudCursor(ctx.cursor).window).toBe(iso(T0 - 5 * 60_000));
     await ctx.poll();
-    expect(devin.replays.filter((r) => r === child)).toHaveLength(1);
-    expect(devin.replays.at(-1)).toBe("devin-g");
-    expect(ctx.submitted).toEqual([]);
+    expect(ctx.failures.map((f) => f.session_key)).toEqual(["devin-p"]);
+    expect(ctx.failures[0]?.message).toMatch(
+      /^the owner of session devin-p could not be looked up .*\(devin-c\)/,
+    );
+    expect(ctx.failures[0]?.message).not.toContain("could not be read");
+    const cursor = readDevinCloudCursor(ctx.cursor);
+    expect(cursor.pending).toEqual([]);
+    expect(cursor.window).toBe(iso(T0 + 1000 - 5 * 60_000));
+    expect(devin.replays).not.toContain("devin-p");
   });
 
   test("a child let go with an unread parent after it was let go has a record of its own", async () => {

@@ -389,8 +389,14 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         /** Lets `id` go after its last failed read, until its activity moves, and the sessions
          * waiting for that read with it, under one notice: none holds the window or the reads.
          * One pending for its own reasons, running say, stays. `child`, being handled, is
-         * named here and let go by its caller. */
-        const letGo = async (id: string, entry: SessionEntry, why: string, child?: string) => {
+         * named here and let go by its caller. `failed` says what failed. */
+        const letGo = async (
+          id: string,
+          entry: SessionEntry,
+          why: string,
+          child?: string,
+          failed = `session ${id} could not be read`,
+        ) => {
           tally.unread++;
           pending.delete(id);
           delete entry.failures;
@@ -414,15 +420,17 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           for (const k of named) noticed.add(k);
           const message =
             named.length === 0
-              ? `session ${id} could not be read in ${READ_ATTEMPTS} polls (${why}); it is read again once it has new activity`
-              : `session ${id} could not be read in ${READ_ATTEMPTS} polls (${why}); it, and the sessions waiting on it (${named.join(", ")}), are read again once they have new activity`;
+              ? `${failed} in ${READ_ATTEMPTS} polls (${why}); it is read again once it has new activity`
+              : `${failed} in ${READ_ATTEMPTS} polls (${why}); it, and the sessions waiting on it (${named.join(", ")}), are read again once they have new activity`;
           await recordUnread(id, message, entry.seen ?? entry.at);
         };
-        /** A parent's read failed: counted against it, not the child that asked. */
+        /** A parent's read, or the lookup of its owner, failed: counted against it, not the
+         * child that asked. */
         const failedRead = async (
           parent: string,
           child: string,
           err: unknown,
+          failed = `session ${parent} could not be read`,
         ): Promise<Verdict> => {
           if (ctx.signal.aborted || err instanceof DevinAuthError || err instanceof Unreachable) {
             throw err;
@@ -435,10 +443,10 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           cursor.sessions[parent] = entry;
           if (entry.failures < READ_ATTEMPTS) {
             tally.errors++;
-            ctx.log.error(`session ${parent}: ${why}; read again next poll`);
+            ctx.log.error(`${failed} (${why}); tried again next poll`);
             return { wait: parent };
           }
-          await letGo(parent, entry, why, child);
+          await letGo(parent, entry, why, child, failed);
           return { unread: parent };
         };
         /** Parents this source does not store, as looked up this poll. */
@@ -498,13 +506,13 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 fetcher,
               );
             } catch (err) {
-              if (ctx.signal.aborted || err instanceof DevinAuthError) throw err;
-              // No read of the parent failed: the child waits, and nothing is counted.
-              tally.errors++;
-              ctx.log.error(
-                `session ${parent}: its owner could not be looked up (${(err as Error).message}); read again next poll`,
+              // Nothing of it was read, and whose it is stays unknown.
+              return await failedRead(
+                parent,
+                child,
+                err,
+                `the owner of session ${parent} could not be looked up`,
               );
-              return { wait: parent };
             }
             if (owner !== self.user_id) {
               lookedUp.set(parent, { repos: [] });
@@ -650,7 +658,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               if (!noticed.has(key)) {
                 await recordUnread(
                   key,
-                  `session ${key} is let go with ${verdict.unread}, which could not be read; it is read again once it has new activity`,
+                  `session ${key} is let go with ${verdict.unread}, which was let go after failing ${READ_ATTEMPTS} polls; it is read again once it has new activity`,
                   seen ?? entry.at,
                 );
               }
