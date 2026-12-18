@@ -3,14 +3,16 @@ import {
   normalizeToCanonical as lettaCanonical,
   type TranscriptTrajectorySource,
 } from "@letta-ai/trajectory";
-import type {
-  Chunk,
-  FormatAdapter,
-  FormatDetection,
-  NormalizedRecord,
-  NormalizedTranscript,
-  NormalizeHints,
-  PullRequestLink,
+import {
+  type Chunk,
+  type FormatAdapter,
+  type FormatDetection,
+  type NormalizedRecord,
+  type NormalizedTranscript,
+  type NormalizeHints,
+  type PullRequestLink,
+  type ToolBounds,
+  toolBounds,
 } from "@seshi/model";
 import { attachCalls, type SourceCalls } from "./calls";
 import type { Injected, RecordLabels } from "./injected";
@@ -21,9 +23,11 @@ import { withRealTimes } from "./times";
  * The `@letta-ai/trajectory` release whose records the stored sessions of a Letta-based format
  * are built with, named in each such format's version. It is not the installed library's
  * `NORMALIZER_VERSION`: an upgrade that leaves records as they were keeps it, so it makes no
- * session stale. Raise it to the installed version with an upgrade that changes records.
+ * session stale. Raise it to the installed version with an upgrade that changes records, or
+ * when seshi changes what it asks of the library (0.5.0: tool output kept whole, up to
+ * `limits.max_tool_chars`, where 0.4.4's sessions kept 2,500 characters of each result).
  */
-export const TRAJECTORY_VERSION = "0.4.4";
+export const TRAJECTORY_VERSION = "0.5.0";
 
 export type LettaSource = TranscriptTrajectorySource;
 
@@ -75,10 +79,15 @@ function canonical(
   transcript: string,
   context: { baseByteOffset?: number; partial?: boolean },
   groupId: string,
+  bounds: ToolBounds,
 ): Canonical {
   const run = (declared?: string) =>
-    lettaCanonical({ source, transcript, sourceContext: { ...context, groupId: declared } })
-      .records;
+    lettaCanonical({
+      source,
+      transcript,
+      bounds,
+      sourceContext: { ...context, groupId: declared },
+    }).records;
   let rows: ReturnType<typeof run>;
   try {
     rows = run();
@@ -93,12 +102,18 @@ function canonical(
 }
 
 /** The library's records for a chunk: its canonical records less the meta record. */
-function lettaChunk(source: LettaSource, transcript: string, chunk: Chunk): Canonical {
+function lettaChunk(
+  source: LettaSource,
+  transcript: string,
+  chunk: Chunk,
+  bounds: ToolBounds,
+): Canonical {
   const all = canonical(
     source,
     transcript,
     { baseByteOffset: chunk.offset, partial: true },
     chunk.session_id,
+    bounds,
   );
   const keep = all.records.map((record) => record.role !== "meta");
   return {
@@ -192,21 +207,26 @@ export function lettaAdapter(options: LettaAdapterOptions): FormatAdapter {
       const injected = inject?.(ready);
       const prepared = injected?.transcript ?? ready;
       const labels = injected?.labels;
+      const bounds = toolBounds(hints?.max_tool_chars);
       let records: NormalizedRecord[];
       if (chunk) {
-        const run = lettaChunk(parser, prepared, chunk);
+        const run = lettaChunk(parser, prepared, chunk, bounds);
         records = labels?.size ? applyLabels(run.records, run.ids, labels) : run.records;
       } else if (labels?.size) {
         // The canonical run, which the chunk path uses too: the same records, each with the id
         // of the item it came from, so labels are matched by construction.
-        const run = canonical(parser, prepared, {}, "seshi");
+        const run = canonical(parser, prepared, {}, "seshi", bounds);
         records = applyLabels(run.records, run.ids, labels);
       } else {
-        records = letta({ source: parser, transcript: prepared }).records;
+        records = letta({ source: parser, transcript: prepared, bounds }).records;
       }
       if (parser !== source) records = renamedSource(records, source);
       if (options.timeOf) records = withRealTimes(records, options.timeOf, hints);
-      records = withToolSizes(records, toolSizes?.(transcript, chunk));
+      records = withToolSizes(
+        records,
+        toolSizes?.(transcript, chunk),
+        bounds.toolResults.maxCharacters,
+      );
       const finished = withAgentVersion(
         finish ? finish(records, transcript) : records,
         chunk ? undefined : options.agentVersion?.(transcript),

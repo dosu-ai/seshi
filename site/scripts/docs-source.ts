@@ -56,6 +56,19 @@ export function outsideLink(repoPath: string, suffix: string, site: SiteContext)
   return `${site.repo}/${kind}/${site.ref}/${repoPath}${suffix}`;
 }
 
+function nextFenceState(line: string, current: string | undefined): { fence: string | undefined; isMarker: boolean } {
+  if (current !== undefined) {
+    const close = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/)?.[1];
+    if (close && close[0] === current[0] && close.length >= current.length) {
+      return { fence: undefined, isMarker: true };
+    }
+    return { fence: current, isMarker: false };
+  }
+  const open = line.match(/^\s{0,3}(`{3,}|~{3,})/)?.[1];
+  if (open) return { fence: open, isMarker: true };
+  return { fence: undefined, isMarker: false };
+}
+
 /** Rewrites every inline link and link definition outside code. Fenced blocks and inline code
  * are copied as they are, so a `[x](y.md)` written as an example stays an example. */
 export function rewriteLinks(markdown: string, site: SiteContext): string {
@@ -63,15 +76,10 @@ export function rewriteLinks(markdown: string, site: SiteContext): string {
   let fence: string | undefined;
   return lines
     .map((line) => {
-      const marker = line.match(/^\s{0,3}(`{3,}|~{3,})/)?.[1];
-      if (fence !== undefined) {
-        if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
-        return line;
-      }
-      if (marker) {
-        fence = marker;
-        return line;
-      }
+      const state = nextFenceState(line, fence);
+      const wasInFence = fence !== undefined;
+      fence = state.fence;
+      if (wasInFence || state.isMarker) return line;
       const definition = line.match(/^(\s{0,3}\[[^\]]+\]:\s*)(\S+)(.*)$/);
       if (definition) {
         return `${definition[1]}${rewriteHref(definition[2] ?? "", site)}${definition[3]}`;
@@ -108,6 +116,60 @@ export function splitPage(markdown: string): { title: string; description?: stri
   return { title, description: description || undefined, body };
 }
 
+const CALLOUT_MAP: Record<string, { type: string; title?: string }> = {
+  NOTE: { type: "note" },
+  TIP: { type: "tip" },
+  IMPORTANT: { type: "note", title: "Important" },
+  WARNING: { type: "caution" },
+  CAUTION: { type: "danger" },
+};
+
+/** Converts GitHub-Flavored Markdown callouts (`> [!NOTE]`, `> [!WARNING]`, etc.) into
+ * Starlight aside directives (`:::note`, `:::caution`, etc.) outside fenced code blocks. */
+export function convertCallouts(markdown: string): string {
+  const lines = markdown.split("\n");
+  const out: string[] = [];
+  let fence: string | undefined;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    const state = nextFenceState(line, fence);
+    const wasInFence = fence !== undefined;
+    fence = state.fence;
+    if (wasInFence || state.isMarker) {
+      out.push(line);
+      continue;
+    }
+
+    const header = line.match(/^(\s*)>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/);
+    if (!header) {
+      out.push(line);
+      continue;
+    }
+
+    const indent = header[1] ?? "";
+    const kind = CALLOUT_MAP[header[2] ?? ""];
+    if (!kind) {
+      out.push(line);
+      continue;
+    }
+
+    const body: string[] = [];
+    const contRe = new RegExp(`^${indent.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}>`);
+    while (i + 1 < lines.length && contRe.test(lines[i + 1] ?? "")) {
+      i++;
+      body.push(indent + (lines[i] ?? "").slice(indent.length).replace(/^>\s?/, ""));
+    }
+
+    const opener = kind.title
+      ? `${indent}:::${kind.type}[${kind.title}]`
+      : `${indent}:::${kind.type}`;
+    out.push(opener, ...body, `${indent}:::`);
+  }
+
+  return out.join("\n");
+}
+
 /** The page's Markdown with the frontmatter Starlight needs. JSON strings are valid YAML. */
 export function toStarlightPage(
   fileName: string,
@@ -123,7 +185,16 @@ export function toStarlightPage(
     "---",
     "",
   ];
-  return front.join("\n") + rewriteLinks(body, site);
+  return front.join("\n") + convertCallouts(rewriteLinks(body, site));
+}
+
+/** The page as plain Markdown, served beside its HTML at <base>/<slug>.md for agents and other
+ * readers that want the text: the title as a heading, then the body with every link made absolute
+ * under `origin`, so the file reads the same wherever it is copied to. */
+export function toMarkdownPage(markdown: string, site: SiteContext, origin: string): string {
+  const { title, body } = splitPage(markdown);
+  const text = rewriteLinks(body, { ...site, base: `${origin}${site.base}` });
+  return `# ${title}\n\n${text.trimEnd()}\n`;
 }
 
 export interface SidebarGroup {

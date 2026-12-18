@@ -34,7 +34,7 @@ export function newInput(
   history: readonly NormalizedRecord[],
   input: readonly NormalizedRecord[],
 ): NormalizedRecord[] {
-  const past: History = { keys: [], records: [], skipped: [], pending: [] };
+  const past: History = { keys: [], events: [], records: [], skipped: [], pending: [] };
   remember(past, history);
   return matchInput(past, input).fresh;
 }
@@ -44,6 +44,8 @@ export function newInput(
  * (reasoning) said just before `records[i]`, and `pending` those said since the last one. */
 interface History {
   keys: string[];
+  /** For each compared record, the kind of event whose input it came from, if any. */
+  events: (string | undefined)[];
   records: NormalizedRecord[];
   skipped: NormalizedRecord[][];
   pending: NormalizedRecord[];
@@ -133,7 +135,7 @@ function matchInput(
   return { fresh: [...input], seen: [...input] };
 }
 
-function remember(history: History, records: readonly NormalizedRecord[]): void {
+function remember(history: History, records: readonly NormalizedRecord[], event?: string): void {
   for (const record of records) {
     if (record.role === "meta") continue;
     if (!compared(record)) {
@@ -141,6 +143,7 @@ function remember(history: History, records: readonly NormalizedRecord[]): void 
       continue;
     }
     history.keys.push(keyOf(record));
+    history.events.push(event);
     history.records.push(record);
     history.skipped.push(history.pending);
     history.pending = [];
@@ -322,7 +325,13 @@ export function assembleSpanParts(
 
   for (const part of parts) {
     const thread = part.thread ?? "";
-    const history = histories.get(thread) ?? { keys: [], records: [], skipped: [], pending: [] };
+    const history = histories.get(thread) ?? {
+      keys: [],
+      events: [],
+      records: [],
+      skipped: [],
+      pending: [],
+    };
     histories.set(thread, history);
     if (part.input) {
       const kept: NormalizedRecord[] = [];
@@ -342,8 +351,14 @@ export function assembleSpanParts(
           messages.push(record);
         }
       }
-      const { fresh, seen } = matchInput(history, messages);
-      remember(history, fresh);
+      // Right after a message from the same kind of event, an event's message is new whatever
+      // its words: the tool calls between them never enter the history to tell them apart.
+      const event = part.input_event;
+      const { fresh, seen } =
+        event !== undefined && history.events.at(-1) === event
+          ? { fresh: [...messages], seen: [...messages] }
+          : matchInput(history, messages);
+      remember(history, fresh, event);
       kept.push(...fresh);
       sent.push(...seen);
       inputs.set(

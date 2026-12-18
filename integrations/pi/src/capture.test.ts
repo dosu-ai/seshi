@@ -94,6 +94,18 @@ describe("pi's hooks, from seshi's extension (F9.2)", () => {
     });
   });
 
+  it("takes a parent named by its id, as Oh My Pi can name one", () => {
+    const stop = { ...payload("Stop"), parent_session: PARENT };
+    expect(hookHandler(PI_CAPTURE, "Stop")?.parse(stop, host)?.captures[0]).toMatchObject({
+      session_id: FORK,
+      parent_session_id: PARENT,
+    });
+    const odd = { ...payload("Stop"), parent_session: "/sessions/no-id-here.jsonl" };
+    expect(hookHandler(PI_CAPTURE, "Stop")?.parse(odd, host)?.captures[0]).not.toHaveProperty(
+      "parent_session_id",
+    );
+  });
+
   it("ends the session at SessionEnd, and needs a session id", () => {
     const end = hookHandler(PI_CAPTURE, "SessionEnd")?.parse(payload("Stop"), host);
     expect(end?.captures[0]).toMatchObject({ session_id: FORK, final: true });
@@ -140,6 +152,28 @@ describe("pi's session files", () => {
     expect(identifyPiSession("x.jsonl", "not json")).toBeNull();
     expect(identifyPiSession("x.json", readFileSync(parentFile, "utf8"))).toBeNull();
     expect(sessionIdOfFile(parentFile)).toBe(PARENT);
+  });
+
+  it("are known past the title line Oh My Pi writes first, with a parent named by id", () => {
+    const title = JSON.stringify({ type: "title", title: "Fix the login", titleSource: "auto" });
+    const header = JSON.stringify({
+      type: "session",
+      version: 3,
+      id: FORK,
+      timestamp: "2026-11-17T09:05:00.000Z",
+      cwd: "/repo/app",
+      parentSession: PARENT,
+    });
+    const head = `${title.padEnd(255)}\n${header}\n{"type":"message"}\n`;
+    expect(identifyPiSession(`x_${FORK}.jsonl`, head)).toEqual({
+      session_id: FORK,
+      cwd: "/repo/app",
+      started_at: "2026-11-17T09:05:00.000Z",
+      parent_session_id: PARENT,
+    });
+    // Only a first line can be the title: a title line further down is no header.
+    expect(identifyPiSession("x.jsonl", `{"type":"message"}\n${title}\n${header}\n`)).toBeNull();
+    expect(identifyPiSession("x.jsonl", `${title}\n{"type":"message"}\n`)).toBeNull();
   });
 
   it("are found by id, where PI_CODING_AGENT_DIR or PI_CODING_AGENT_SESSION_DIR puts them", () => {

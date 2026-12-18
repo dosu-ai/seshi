@@ -1,7 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CaptureHost, commandLine, hookHandler, type InstallContext } from "@seshi/kit";
+import {
+  type CaptureHost,
+  captureSkill,
+  commandLine,
+  hookHandler,
+  type InstallContext,
+} from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DROID_CAPTURE,
@@ -173,6 +179,26 @@ describe("Droid's files", () => {
     context = { env: {}, home, platform: "darwin", command: ["/opt/seshi/bin/seshi"] };
   });
   afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  it("ships the hooks and skill install writes as a plugin, listed in the repository's marketplace", async () => {
+    const plugin = join(import.meta.dirname, "../plugin");
+    await droidInstaller.install({ ...context, command: ["seshi"] });
+    const installed = JSON.parse(readFileSync(hooksPath(context), "utf8")).hooks;
+    const shipped = JSON.parse(readFileSync(join(plugin, "hooks", "hooks.json"), "utf8")).hooks;
+    expect(shipped).toEqual(installed);
+    expect(readFileSync(join(plugin, "skills", "session-capture", "SKILL.md"), "utf8")).toBe(
+      captureSkill(["seshi"]),
+    );
+    const manifest = JSON.parse(
+      readFileSync(join(plugin, ".factory-plugin", "plugin.json"), "utf8"),
+    );
+    const market = JSON.parse(
+      readFileSync(join(plugin, "../../../.factory-plugin/marketplace.json"), "utf8"),
+    );
+    expect(market.plugins).toEqual([
+      expect.objectContaining({ name: manifest.name, source: "./integrations/droid/plugin" }),
+    ]);
+  });
 
   it("installs its hooks in the local settings, a status line and the skill, and removes them", async () => {
     expect(droidInstaller.detect(context)).toBe(false);
