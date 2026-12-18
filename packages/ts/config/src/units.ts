@@ -29,17 +29,24 @@ export function parseDuration(text: string): number | undefined {
 const TIME_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d))?$/;
 
-/** `TIME_PATTERN` as milliseconds, on a day its month has, trimmed as `parseDuration` is;
- * undefined for anything else. */
+/** The first and last instants RFC 3339 can write in UTC: past them, `toISOString` gives a
+ * six-digit year (`9999-12-31T23:00-02:00` is `+010000-01-01T01:00Z`). */
+const FIRST_TIME = Date.parse("0000-01-01T00:00:00Z");
+const LAST_TIME = Date.parse("9999-12-31T23:59:59.999Z");
+
+/** `TIME_PATTERN` as milliseconds, on a day its month has and within `FIRST_TIME`..`LAST_TIME`,
+ * trimmed as `parseDuration` is; undefined for anything else. */
 export function parseTime(text: string): number | undefined {
   const trimmed = text.trim();
   const day = TIME_PATTERN.exec(trimmed);
   if (!day) return undefined;
   const [year, month, date] = [Number(day[1]), Number(day[2]) - 1, Number(day[3])];
-  const check = new Date(Date.UTC(year, month, date));
+  // Not `Date.UTC`, which reads years 0 to 99 as 1900 to 1999.
+  const check = new Date(0);
+  check.setUTCFullYear(year, month, date);
   if (check.getUTCMonth() !== month || check.getUTCDate() !== date) return undefined;
   const ms = Date.parse(trimmed);
-  return Number.isFinite(ms) ? ms : undefined;
+  return ms >= FIRST_TIME && ms <= LAST_TIME ? ms : undefined;
 }
 
 export function formatDuration(ms: number): string {

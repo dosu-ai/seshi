@@ -19,6 +19,10 @@ describe("times", () => {
     expect(parseTime("2026-11-01t23:59z")).toBe(Date.UTC(2026, 10, 1, 23, 59));
     // Trimmed, as a duration is.
     expect(parseTime(" 2026-11-01\n")).toBe(Date.UTC(2026, 10, 1));
+    // Year 0 is a leap year, and years 0 to 99 are not 1900 to 1999.
+    expect(parseTime("0000-02-29")).toBe(Date.parse("0000-02-29T00:00:00Z"));
+    expect(parseTime("0050-06-15T10:00:00Z")).toBe(Date.parse("0050-06-15T10:00:00Z"));
+    expect(parseTime("9999-12-31T23:59:59.999Z")).toBe(Date.parse("9999-12-31T23:59:59.999Z"));
   });
 
   it("reads nothing else", () => {
@@ -34,6 +38,10 @@ describe("times", () => {
       "2026-11-01T10:60:00Z",
       "12/01/2026",
       "Dec 1 2026",
+      "0001-02-29",
+      // Past year 9999, or before year 0, in UTC.
+      "9999-12-31T23:59:59-23:59",
+      "0000-01-01T00:00:00+00:01",
     ]) {
       expect(parseTime(text)).toBeUndefined();
     }
