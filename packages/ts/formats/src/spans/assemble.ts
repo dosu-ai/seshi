@@ -207,16 +207,28 @@ function mergeTool(keep: SpanPart, other: SpanPart): SpanPart {
 }
 
 /** Gives each reply and tool call that names a `reply_scope` its request's response id. An
- * event is logged when the thing ends, so they are taken in order of their ends: on a tie, a
- * turn's start first, then a request, then what answers it. */
+ * event is logged when the thing ends, so they are taken in order of their ends: on a tie, use
+ * producer order if available, otherwise a turn's start, request, then what answers it. */
 function pairReplies(parts: readonly SpanPart[]): SpanPart[] {
   const isRequest = (part: SpanPart) => part.llm_call !== undefined && !part.output;
   const isReply = (part: SpanPart) => part.output !== undefined && !part.llm_call;
   const isTool = (part: SpanPart) => part.tool !== undefined && !part.llm_call && !part.output;
   const rank = (part: SpanPart) => (isRequest(part) ? 1 : isReply(part) || isTool(part) ? 2 : 0);
-  const scoped = parts
-    .filter((part) => part.reply_scope !== undefined)
-    .sort((a, b) => compareNanos(endOf(a), endOf(b)) || rank(a) - rank(b));
+  const scoped = parts.filter((part) => part.reply_scope !== undefined);
+  // Use one ordering per tied group even when only some events have a sequence.
+  const key = (part: SpanPart) => JSON.stringify([part.reply_scope, endOf(part)]);
+  const incomplete = new Set(scoped.filter((p) => p.reply_sequence === undefined).map(key));
+  scoped.sort((a, b) => {
+    const time = compareNanos(endOf(a), endOf(b));
+    if (time) return time;
+    if (a.reply_scope !== b.reply_scope)
+      return (a.reply_scope ?? "") < (b.reply_scope ?? "") ? -1 : 1;
+    if (!incomplete.has(key(a))) {
+      const order = (a.reply_sequence ?? 0) - (b.reply_sequence ?? 0);
+      if (order) return order;
+    }
+    return rank(a) - rank(b);
+  });
   /** The last request of each scope, and whether a reply answered it. */
   const last = new Map<string, { request: SpanPart; answered: boolean }>();
   const paired = new Map<SpanPart, string>();

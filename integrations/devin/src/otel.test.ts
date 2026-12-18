@@ -84,6 +84,24 @@ describe("Devin CLI's events", () => {
     expect([ref(2), ref(3), ref(5), ref(7)]).toEqual([first, first, second, third]);
   });
 
+  it("keeps a tool result with the prior request when the next request ends at the same time", () => {
+    const req = raw();
+    const events = req.resourceLogs.flatMap((r: (typeof req.resourceLogs)[number]) =>
+      r.scopeLogs.flatMap((s: (typeof r.scopeLogs)[number]) => s.logRecords),
+    );
+    const next = events[9];
+    next.timeUnixNano = next.observedTimeUnixNano = events[8].timeUnixNano;
+    next.attributes.find((a: { key: string }) => a.key === "duration_ms").value.intValue = "0";
+    const { records, llm_calls } = assemble(groupsOf(req));
+    expect(llm_calls).toHaveLength(3);
+    expect(llm_calls[1]?.request_id).toMatch(/006$/);
+    expect(
+      records.find(
+        (r) => r.role === "assistant" && "tool_calls" in r && r.tool_calls?.[0]?.name === "read",
+      ),
+    ).toMatchObject({ llm_call: llm_calls[1]?.id });
+  });
+
   it("list no request whose only answer is a tool call Devin logged without its input", () => {
     // disable_tool_logging alone: the tool call leaves no record for the request to stand by.
     const request = raw();

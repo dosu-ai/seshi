@@ -127,6 +127,8 @@ export const devinAttributes: SpanAttributeMapper = {
     if (kind === undefined) return part;
     const a = view.attributes;
     let out: SpanPart = { ...part };
+    const sequence = a.count("event.sequence");
+    if (sequence !== undefined) out.reply_sequence = sequence;
     const agent = agentOf(view);
     if (agent) out.thread = agent;
     const at = out.ended_at ?? out.started_at;

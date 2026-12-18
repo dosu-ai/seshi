@@ -117,6 +117,8 @@ export interface SpanPart {
    * answered or not. Any other part under it (a turn's prompt) ends it: nothing after answers a
    * request before. */
   reply_scope?: string;
+  /** Producer order for events with identical end times within this reply scope. */
+  reply_sequence?: number;
   /** Whether the span carried prompt or response content (F4.5). */
   content: boolean;
   /** The span said `unknown` or `withheld` (`SpanContent`): its producer spreads content over
