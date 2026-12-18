@@ -171,13 +171,19 @@ export function groupFolder(group: string): string | undefined {
   }
 }
 
-function firstLine(head: string): unknown {
-  const first = head.split("\n").find((line) => line.trim() !== "");
-  if (!first) return undefined;
+/** The session and time the first update names, read from the start of its line: a first prompt
+ * longer than the head read leaves the line cut short. grok writes both before the update. */
+function firstUpdate(head: string): { session?: unknown; micros?: unknown } {
+  const line = head.split("\n").find((l) => l.trim() !== "") ?? "";
   try {
-    return JSON.parse(first);
+    const row: unknown = JSON.parse(line);
+    if (!isObject(row) || !isObject(row.params)) return {};
+    return { session: row.params.sessionId, micros: row.timestamp_us };
   } catch {
-    return undefined;
+    if (!line.trimStart().startsWith("{")) return {};
+    const session = /"sessionId":\s*"([^"\\]*)"/.exec(line);
+    const micros = /"timestamp_us":\s*(\d+)/.exec(line);
+    return { session: session?.[1], micros: micros ? Number(micros[1]) : undefined };
   }
 }
 
@@ -185,9 +191,8 @@ function firstLine(head: string): unknown {
 export function identifyGrokLog(path: string, head: string): TranscriptInfo | null {
   if (basename(path) !== "updates.jsonl") return null;
   const id = basename(dirname(path));
-  const row = firstLine(head);
-  if (!isObject(row) || !isObject(row.params) || row.params.sessionId !== id) return null;
-  const micros = row.timestamp_us;
+  const { session, micros } = firstUpdate(head);
+  if (session !== id) return null;
   const cwd = groupFolder(dirname(dirname(path)));
   const parent = parentOf(path, id);
   return {

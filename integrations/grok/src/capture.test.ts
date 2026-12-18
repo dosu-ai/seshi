@@ -144,6 +144,18 @@ describe("grok's logs", () => {
     expect(identifyGrokLog(join(home, "other.jsonl"), first(SESSION))).toBeNull();
   });
 
+  it("are identified by the start of a first line longer than the head read", () => {
+    // The sweep reads at most 1 MiB to finish a first line; a first prompt can be longer.
+    const long = first(SESSION).replace('"hi"', JSON.stringify(`say "${"x".repeat(1 << 21)}"`));
+    const head = long.slice(0, 1024 * 1024);
+    expect(identifyGrokLog(log(SESSION), head)).toEqual({
+      session_id: SESSION,
+      cwd: FOLDER,
+      started_at: new Date(1797294217731.577).toISOString(),
+    });
+    expect(identifyGrokLog(log(SUBAGENT), head)).toBeNull();
+  });
+
   it("read a long folder from the group's .cwd file", () => {
     const group = join(home, "slug-hash");
     mkdirSync(group);
