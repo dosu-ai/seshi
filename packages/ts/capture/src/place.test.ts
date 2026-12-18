@@ -13,7 +13,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GIT_CONFIG_MAX_BYTES, REPO_FILE_MAX_BYTES, readUntrustedRepoFile } from "./files";
 import {
+  type FileStamp,
   findRepo,
+  gitFolderId,
   gitRemotes,
   headBranch,
   headCommit,
@@ -795,6 +797,38 @@ describe("git files", () => {
     write("app/.git/HEAD", "ref: refs/heads/main\n");
     expect(placeOf(app).repo?.root).toBe(app);
     expect(placesFor(kept, app).moved).toBe(app);
+  });
+
+  it("knows a repo by its git folder's description through git's writes, where no birth time is kept", () => {
+    // Without `statx`, the birth time read is the ctime, which every git command moves, or 0.
+    const unborn = (ctime: bigint, ino = 7n): FileStamp => ({
+      ino,
+      birthtimeNs: ctime,
+      ctimeNs: ctime,
+    });
+    const repo = (folder: FileStamp, description: FileStamp) => (path: string) =>
+      path.endsWith("description") ? description : folder;
+    const made = unborn(100n, 9n);
+    const first = gitFolderId("/r/.git", repo(unborn(200n), made));
+    expect(gitFolderId("/r/.git", repo(unborn(300n), made))).toBe(first);
+    expect(
+      gitFolderId(
+        "/r/.git",
+        repo({ ino: 7n, birthtimeNs: 0n, ctimeNs: 400n }, { ...made, birthtimeNs: 0n }),
+      ),
+    ).toBe(first);
+    // Another clone at the path, though its folder got the old inode back.
+    expect(gitFolderId("/r/.git", repo(unborn(500n), unborn(450n, 9n)))).not.toBe(first);
+    // On disk: git's later writes leave it as it was.
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("app/.git/description", "Unnamed repository\n");
+    const app = join(dir, "app");
+    const id = placeOf(app).repo?.id;
+    expect(id).toMatch(/^\d+:\d+:\d+$/);
+    write("app/.git/index.lock", "");
+    rmSync(join(app, ".git/index.lock"));
+    write("app/.git/packed-refs", "");
+    expect(placeOf(app).repo?.id).toBe(id);
   });
 
   it.skipIf(process.platform === "win32")(

@@ -1,4 +1,4 @@
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { accessSync, type BigIntStats, constants, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import {
   basename,
@@ -431,17 +431,32 @@ export function inFolder(checkout: string, path: string | undefined, platform: N
   return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
 }
 
-/** Identity on disk of a repo's shared git folder, so another repo cloned at the same path doesn't
- * match. Not its device, which can change for the same folder (containers, network mounts, WSL).
- * Where the filesystem keeps no birth time, a clone that reuses the old inode reads as the same
- * repo: nothing else git writes is both stable and unique to a clone. */
-function gitFolderId(commonDir: string): string | undefined {
+/** What `gitFolderId` reads of a file. */
+export type FileStamp = Pick<BigIntStats, "ino" | "birthtimeNs" | "ctimeNs">;
+
+function stampOf(path: string): FileStamp | undefined {
   try {
-    const at = statSync(commonDir, { bigint: true });
-    return `${at.ino}:${at.birthtimeNs}`;
+    return statSync(path, { bigint: true, throwIfNoEntry: false });
   } catch {
     return undefined;
   }
+}
+
+/** Identity on disk of a repo's shared git folder, so another repo cloned at the same path doesn't
+ * match: its inode, and the inode and birth time of its `description`, which git writes once, when
+ * it makes the folder. Where the system keeps no birth time (no `statx`: Bun and libuv give 0, or
+ * the ctime), that file's ctime stands in: unlike the folder's, no git command moves it. Not the
+ * folder's device, which can change for the same folder (containers, network mounts, WSL).
+ * Without that file, the folder's own birth time. */
+export function gitFolderId(
+  commonDir: string,
+  stat: (path: string) => FileStamp | undefined = stampOf,
+): string | undefined {
+  const folder = stat(commonDir);
+  if (folder === undefined) return undefined;
+  const made = stat(join(commonDir, "description"));
+  if (made !== undefined) return `${folder.ino}:${made.ino}:${made.birthtimeNs || made.ctimeNs}`;
+  return folder.birthtimeNs ? `${folder.ino}:${folder.birthtimeNs}` : `${folder.ino}`;
 }
 
 /** `path` with its existing part's links resolved and the rest appended, so a folder only the
