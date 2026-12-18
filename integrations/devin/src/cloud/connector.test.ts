@@ -3,7 +3,7 @@ import type { Envelope } from "@seshi/model";
 import { describe, expect, test } from "vitest";
 import type { AcpSocket } from "./acp";
 import { DevinAuthError } from "./acp";
-import { devinCloudConnector, readDevinCloudCursor } from "./connector";
+import { devinCloudConnector, readDevinCloudCursor, rewindDevinCloud } from "./connector";
 import { CUT_OUTPUT } from "./convert";
 
 type Json = Record<string, unknown>;
@@ -946,6 +946,57 @@ describe("devin-cloud source", () => {
     devin.touch("devin-bad", T0 + 90 * 60_000);
     await ctx.poll();
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-good", "devin-bad"]);
+  });
+
+  test.each([
+    ["unlisted", OLD],
+    ["listed", T0 + 5000],
+  ] as const)(
+    "an %s parent no read gets through is let go with its children, under one notice",
+    async (_, at) => {
+      const devin = new FakeDevin();
+      devin.add("devin-p", { at });
+      devin.broken.add("devin-p");
+      for (let i = 0; i < 3; i++)
+        devin.add(`devin-c${i}`, { at: T0 + i * 1000, updates: childUpdates("p") });
+      const ctx = new FakeContext(devin);
+      const parentReads = () => devin.replays.filter((r) => r === "devin-p").length;
+      for (let i = 0; i < 4; i++) await ctx.poll();
+      expect(readDevinCloudCursor(ctx.cursor).pending.sort()).toEqual(
+        at === OLD
+          ? ["devin-c0", "devin-c1", "devin-c2"]
+          : ["devin-c0", "devin-c1", "devin-c2", "devin-p"],
+      );
+      await ctx.poll();
+      expect(parentReads()).toBe(5);
+      expect(ctx.failures.map((f) => [f.code, f.session_key])).toEqual([
+        ["read_failed", "devin-p"],
+      ]);
+      expect(ctx.failures[0]?.message).toContain("devin-c0, devin-c1, devin-c2");
+      const cursor = readDevinCloudCursor(ctx.cursor);
+      expect(cursor.pending).toEqual([]);
+      expect(cursor.window).toBe(iso(Math.max(at, T0 + 2000) - 5 * 60_000));
+      // Not read again, as a parent either, until its activity moves.
+      devin.touch("devin-c0", T0 + 90 * 60_000);
+      await ctx.poll();
+      expect(parentReads()).toBe(5);
+      expect(ctx.submitted).toEqual([]);
+      expect(ctx.failures).toHaveLength(1);
+    },
+  );
+
+  test("a rewind reads a parent that was let go, and its children, again", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: OLD });
+    devin.broken.add("devin-p");
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    for (let i = 0; i < 5; i++) await ctx.poll();
+    expect(ctx.failures).toHaveLength(1);
+    devin.broken.clear();
+    ctx.cursor = rewindDevinCloud(ctx.cursor, new Date(T0 - 60_000));
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c"]);
   });
 
   test.each([

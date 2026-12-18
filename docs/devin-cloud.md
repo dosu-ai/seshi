@@ -48,8 +48,9 @@ session does not wake it or count as activity in Devin. Each read sends the whol
 appended to what is stored when it extends it, and replaces it when it does not.
 
 A session whose read fails is read again on the next poll. After 5 failed reads in a row it is
-let go, recorded in `seshi sync failed <id>` as `read_failed`, and read again once it has new
-activity (or after `seshi reprocess --source <id> --since <time>`).
+let go until it has new activity, with the child sessions waiting on it, under one `read_failed`
+record in `seshi sync failed <id>`; `seshi reprocess --source <id> --since <time>` reads them
+again.
 
 Devin's replay holds only the first 1,000 characters of a command's output, and for some edits
 only links to the files. By default the source stores that start, ending with a note that the

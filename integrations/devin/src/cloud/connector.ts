@@ -90,6 +90,9 @@ interface SessionEntry {
   tries?: number;
   /** Its reads that failed in a row. */
   failures?: number;
+  /** Why it was let go after `READ_ATTEMPTS` failed reads: not read again, as a parent
+   * either, until its activity moves. */
+  unread?: string;
   /** The exclude entry that passed it over: it is never read again. */
   excluded?: string;
   /** The repositories it names (its parent's too), which a child session it starts inherits. */
@@ -122,7 +125,7 @@ export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
   for (const [id, value] of Object.entries(raw.sessions)) {
     if (!isObject(value) || typeof value.at !== "string") throw problem(`session ${id}`);
     const entry: SessionEntry = { at: value.at };
-    for (const key of ["seen", "revision", "excluded", "parent"] as const) {
+    for (const key of ["seen", "revision", "excluded", "parent", "unread"] as const) {
       if (typeof value[key] === "string") entry[key] = value[key] as string;
     }
     if (typeof value.complete === "boolean") entry.complete = value.complete;
@@ -156,16 +159,14 @@ export function rewindDevinCloud(cursor: Cursor | null, since: Date): Cursor {
   const from = since.getTime();
   if (!current.window || Date.parse(current.window) > from) current.window = since.toISOString();
   for (const entry of Object.values(current.sessions)) {
-    if (
-      entry.excluded === undefined &&
-      entry.seen !== undefined &&
-      Date.parse(entry.seen) >= from
-    ) {
-      delete entry.seen;
-      delete entry.revision;
-      delete entry.complete;
-      delete entry.failures;
-    }
+    if (entry.excluded !== undefined) continue;
+    if (entry.seen !== undefined && Date.parse(entry.seen) < from) continue;
+    // Its failed reads too: a parent read only for its repositories has no activity to go by.
+    delete entry.failures;
+    delete entry.unread;
+    delete entry.seen;
+    delete entry.revision;
+    delete entry.complete;
   }
   return current as unknown as Cursor;
 }
@@ -339,6 +340,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         let budget = config.max_sessions;
         let settled = true;
         const fetcher = (input: string, init?: RequestInit) => ctx.fetch(input, init);
+        const listedById = new Map(mine.map((s) => [s.sessionId, s]));
+        /** Let go this poll with a session they wait on: passed over when their turn comes. */
+        const released = new Set<string>();
 
         // A child session Devin started follows its parent: read after it, left out with it,
         // and matched by its repositories too.
@@ -351,13 +355,85 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         const behind = new Set<string>();
         /** `first`: that session is listed and still to be handled this poll. `wait`: that one
          * failed this poll. `spent`: that one is still to be read, and this poll has no reads
-         * left. */
+         * left. `unread`: that one was let go after `READ_ATTEMPTS` failed reads. */
         type Verdict =
           | { excluded: string }
           | { repos: string[] }
           | { first: string }
           | { wait: string }
-          | { spent: string };
+          | { spent: string }
+          | { unread: string };
+
+        /** Whether `key` waits on `id`, by the parents the checkpoint records. */
+        const waitsOn = (key: string, id: string) => {
+          const passed = new Set<string>();
+          for (let up = cursor.sessions[key]?.parent; up !== undefined && !passed.has(up); ) {
+            if (up === id) return true;
+            passed.add(up);
+            up = cursor.sessions[up]?.parent;
+          }
+          return false;
+        };
+        /** Lets `id` go after its last failed read, until its activity moves, and every session
+         * waiting on it with it, under one notice: none holds the window or the reads.
+         * `child`, being handled, is named here and let go by its caller. */
+        const letGo = async (id: string, entry: SessionEntry, why: string, child?: string) => {
+          const go = (key: string, e: SessionEntry) => {
+            pending.delete(key);
+            delete e.failures;
+            const listedAs = listedById.get(key);
+            const seen = listedAs && activity(listedAs);
+            if (seen) e.seen = seen;
+          };
+          tally.unread++;
+          go(id, entry);
+          entry.unread = why;
+          const waiting = [...pending].filter((k) => k !== child && waitsOn(k, id));
+          for (const k of waiting) {
+            const e = cursor.sessions[k] as SessionEntry;
+            tally.unread++;
+            go(k, e);
+            e.at = ctx.now().toISOString();
+            released.add(k);
+          }
+          const named = child !== undefined ? [child, ...waiting] : waiting;
+          const message =
+            named.length === 0
+              ? `session ${id} could not be read in ${READ_ATTEMPTS} polls (${why}); it is read again once it has new activity`
+              : `session ${id} could not be read in ${READ_ATTEMPTS} polls (${why}); it, and the sessions waiting on it (${named.join(", ")}), are read again once they have new activity`;
+          ctx.log.error(message);
+          const where = `${id}@${entry.seen ?? entry.at}`;
+          await ctx.fail?.({
+            code: READ_FAILED,
+            message,
+            session_key: id,
+            idempotency_key: `devin-cloud:${where}~${READ_FAILED}`,
+            provenance: { cursor: where },
+          });
+        };
+        /** A parent's read failed: counted against it, not the child that asked. */
+        const failedRead = async (
+          parent: string,
+          child: string,
+          err: unknown,
+        ): Promise<Verdict> => {
+          if (ctx.signal.aborted || err instanceof DevinAuthError || err instanceof Unreachable) {
+            throw err;
+          }
+          // What Devin was still sending would come ahead of the next answer: start over.
+          if (err instanceof DevinTimeoutError) client.close();
+          const why = (err as Error).message;
+          const entry: SessionEntry = { ...cursor.sessions[parent], at: ctx.now().toISOString() };
+          entry.failures = (entry.failures ?? 0) + 1;
+          cursor.sessions[parent] = entry;
+          if (entry.failures < READ_ATTEMPTS) {
+            tally.errors++;
+            ctx.log.error(`session ${parent}: ${why}; read again next poll`);
+            return { wait: parent };
+          }
+          await letGo(parent, entry, why, child);
+          return { unread: parent };
+        };
         /** Parents this source does not store, as looked up this poll. */
         const lookedUp = new Map<string, Verdict>();
         /** What `parent` passes on to `child`: its repositories and its own parent's, up the
@@ -382,6 +458,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           if (queued.has(parent) && !handled.has(parent)) {
             return behind.has(child) ? { wait: parent } : { first: parent };
           }
+          if (known?.unread !== undefined) return { unread: parent };
           let repos = known?.repos;
           let above = known?.parent;
           let read = false;
@@ -394,29 +471,34 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             if (handled.has(parent)) return { wait: parent };
             const earlier = lookedUp.get(parent);
             if (earlier !== undefined) return earlier;
-            // Not read by this source yet. Only a session the member started is read, for the
-            // repositories it names and its own parent; another's is never opened.
-            const owner = await devinSessionOwner(
-              config.api_url,
-              config.token,
-              config.org_id,
-              parent,
-              fetcher,
-            );
-            if (owner !== self.user_id) {
-              lookedUp.set(parent, { repos: [] });
-              return { repos: [] };
-            }
-            // A read like any other, out of max_sessions.
-            if (budget <= 0) {
-              lookedUp.set(parent, { spent: parent });
-              return { spent: parent };
-            }
-            // Once a poll: should the read fail, the parent's other children wait for the next.
+            // Once a poll: should it fail, the parent's other children wait for the next.
             lookedUp.set(parent, { wait: parent });
-            budget--;
-            tally.read++;
-            const replayed = await (await live()).replay(parent);
+            let replayed: Replay;
+            try {
+              // Not read by this source yet. Only a session the member started is read, for the
+              // repositories it names and its own parent; another's is never opened.
+              const owner = await devinSessionOwner(
+                config.api_url,
+                config.token,
+                config.org_id,
+                parent,
+                fetcher,
+              );
+              if (owner !== self.user_id) {
+                lookedUp.set(parent, { repos: [] });
+                return { repos: [] };
+              }
+              // A read like any other, out of max_sessions.
+              if (budget <= 0) {
+                lookedUp.set(parent, { spent: parent });
+                return { spent: parent };
+              }
+              budget--;
+              tally.read++;
+              replayed = await (await live()).replay(parent);
+            } catch (err) {
+              return await failedRead(parent, child, err);
+            }
             repos = namedRepos(replayed.updates, replayed.session);
             // Its own repositories settle it before its parent is read.
             const by = ctx.excludedBy?.(matchable(repos));
@@ -427,6 +509,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             // goes on from here next poll; it is still read in full once it has activity in
             // the listing.
             const entry: SessionEntry = { ...known, repos, at: ctx.now().toISOString() };
+            delete entry.failures;
             if (above !== undefined) entry.parent = above;
             else delete entry.parent;
             cursor.sessions[parent] = entry;
@@ -451,16 +534,26 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           const session = queue.shift() as ListedSession;
           ctx.signal.throwIfAborted();
           const key = session.sessionId;
+          if (released.has(key)) continue;
           const known = cursor.sessions[key];
           const entry: SessionEntry = known ? { ...known } : { at: ctx.now().toISOString() };
           entry.at = ctx.now().toISOString();
+          // Listed again since it was let go: its activity moved.
+          delete entry.unread;
 
           const exclude = async (by: string) => {
             tally.excluded++;
             ctx.excluded?.();
             ctx.log.info(`session ${key}: not stored, the org excludes ${by} ([capture] exclude)`);
             // On `entry` itself, which is what the session's handling saves last.
-            for (const field of ["seen", "revision", "complete", "tries", "failures"] as const)
+            for (const field of [
+              "seen",
+              "revision",
+              "complete",
+              "tries",
+              "failures",
+              "unread",
+            ] as const)
               delete entry[field];
             entry.excluded = by;
             cursor.sessions[key] = entry;
@@ -516,6 +609,18 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             }
             if ("excluded" in verdict) {
               await exclude(verdict.excluded);
+              return undefined;
+            }
+            if ("unread" in verdict) {
+              // Let go with it, until its own activity moves.
+              tally.unread++;
+              pending.delete(key);
+              delete entry.failures;
+              const seen = activity(session);
+              if (seen) entry.seen = seen;
+              ctx.log.info(
+                `session ${key}: let go with ${verdict.unread}, which could not be read`,
+              );
               return undefined;
             }
             return verdict.repos;
@@ -680,23 +785,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               tally.errors++;
               pending.add(key);
               ctx.log.error(`session ${key}: ${why}; read again next poll`);
-            } else {
-              // Let go until its activity moves: it no longer holds the window or the reads.
-              tally.unread++;
-              pending.delete(key);
-              delete entry.failures;
-              const seen = activity(session);
-              if (seen) entry.seen = seen;
-              const message = `session ${key} could not be read in ${READ_ATTEMPTS} polls (${why}); it is read again once it has new activity`;
-              ctx.log.error(message);
-              await ctx.fail?.({
-                code: READ_FAILED,
-                message,
-                session_key: key,
-                idempotency_key: `devin-cloud:${key}@${seen ?? ""}~${READ_FAILED}`,
-                provenance: { cursor: `${key}@${seen ?? ""}` },
-              });
-            }
+            } else await letGo(key, entry, why);
             // What Devin was still sending would come ahead of the next answer: start over.
             if (err instanceof DevinTimeoutError) client.close();
           } finally {
@@ -764,7 +853,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
       if (tally.excluded)
         parts.push(`${tally.excluded} not read: the org excludes their repository`);
       if (tally.errors) parts.push(`${tally.errors} failed, read again next poll`);
-      if (tally.unread) parts.push(`${tally.unread} let go after failing ${READ_ATTEMPTS} polls`);
+      if (tally.unread) parts.push(`${tally.unread} let go until they have new activity`);
       if (more) parts.push("more next poll");
       ctx.log.info(parts.join("; "));
       return more ? { more: true } : {};
