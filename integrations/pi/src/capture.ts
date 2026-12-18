@@ -268,6 +268,19 @@ export function identifyPiSession(path: string, head: string): TranscriptInfo | 
   return found && !inOmpFolder(path) ? found.info : null;
 }
 
+/** pi's and Oh My Pi's session folders, worked out once for a run of calls on one host (a sweep's
+ * files, one after another), not from pi's settings again for each file. */
+const folderRuns = new WeakMap<CaptureHost, { pi: string; omp: string }>();
+function sessionFolders(host: CaptureHost): { pi: string; omp: string } {
+  let folders = folderRuns.get(host);
+  if (!folders) {
+    folders = { pi: piSessionsDir(host), omp: ompSessionsDir(host) };
+    folderRuns.set(host, folders);
+    queueMicrotask(() => folderRuns.delete(host));
+  }
+  return folders;
+}
+
 /** Which session an Oh My Pi session file is: one with its mark, or, given the host, any other in
  * the folder it keeps sessions in, unless pi sweeps that folder too (a shared
  * `PI_CODING_AGENT_SESSION_DIR`), where the rest are pi's. */
@@ -280,12 +293,13 @@ export function identifyOmpSession(
   if (!found) return null;
   if (found.titled || inOmpFolder(path)) return found.info;
   if (!host) return null;
-  return below(ompSessionsDir(host), path) && !below(piSessionsDir(host), path) ? found.info : null;
+  const folders = sessionFolders(host);
+  return below(folders.omp, path) && !below(folders.pi, path) ? found.info : null;
 }
 
 /** In a session folder both sweep, pi's leaves to omp's the files with Oh My Pi's mark. */
 const sweptByOmp = (path: string, head: string, host: CaptureHost) =>
-  below(ompSessionsDir(host), path) && ompMarked(path, head);
+  below(sessionFolders(host).omp, path) && ompMarked(path, head);
 
 export function locatePiSession(sessionId: string, host: CaptureHost): string | undefined {
   return locateIn(piSessionsDir(host), sessionId);

@@ -449,6 +449,18 @@ describe("Oh My Pi", () => {
     expect(identifyOmpSession(file, titled, shared)).toMatchObject({ session_id: FORK });
   });
 
+  it("works out where pi and Oh My Pi keep sessions once for a run of files, and again for the next", async () => {
+    const data = join(home, "data");
+    const xdg = { ...host, env: { XDG_DATA_HOME: data } };
+    const file = join(data, "omp", "sessions", "-repo-app", `a_${FORK}.jsonl`);
+    expect(identifyOmpSession(file, `${header}\n`, xdg)).toBeNull();
+    // `omp config init-xdg` moves its sessions while a run goes on: the run keeps its folders.
+    mkdirSync(join(data, "omp"), { recursive: true });
+    expect(identifyOmpSession(file, `${header}\n`, xdg)).toBeNull();
+    await Promise.resolve();
+    expect(identifyOmpSession(file, `${header}\n`, xdg)).toMatchObject({ session_id: FORK });
+  });
+
   it("is swept in a folder per project or a session folder set, subagents in their parent's", () => {
     const [path] = OMP_CAPTURE.sweep;
     const session = `2026-12-15T20-43-50-950Z_${FORK}`;
