@@ -495,6 +495,10 @@ describe("seshi mcp's sql tool", () => {
     const sql = listed.find((t) => t.name === "sql");
     expect(sql?.description.startsWith(`Write ${SQL_DIALECT_HINT.sqlite}`)).toBe(true);
     expect(sql?.description).toContain(sqlSchema("sqlite"));
+    // As the window's fields say it, which are read strictly.
+    expect(sql?.description).toContain(
+      "since and until (a date, a time with its offset, or an age",
+    );
     expect(sql?.inputSchema.required).toEqual(["sql"]);
     expect(sql?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
   });
