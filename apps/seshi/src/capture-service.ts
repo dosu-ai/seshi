@@ -29,9 +29,11 @@ export interface ServiceReport {
 export const CARRIED_ENV = [
   "XDG_STATE_HOME",
   "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "COPILOT_HOME",
+  "PI_CODING_AGENT_SESSION_DIR",
   "PI_CONFIG_DIR",
   "OMP_PROFILE",
   "PI_PROFILE",

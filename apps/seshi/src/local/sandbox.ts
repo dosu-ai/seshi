@@ -54,6 +54,7 @@ const STRIPPED_AGENT_ENV = new Set([
   "OPENCODE_CONFIG_DIR",
   "OPENCODE_DATA_DIR",
   "PI_CODING_AGENT_DIR",
+  "PI_CODING_AGENT_SESSION_DIR",
 ]);
 
 export interface SandboxLayout {

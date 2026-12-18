@@ -301,14 +301,21 @@ describe("seshi local", () => {
 
   it("gives the sandbox no agent folder override, Copilot's included", () => {
     const env = sandboxEnv(
-      { CODEX_HOME: "/c", COPILOT_HOME: "/p", CLAUDE_CONFIG_DIR: "/k", PATH: "/bin" },
+      {
+        CODEX_HOME: "/c",
+        COPILOT_HOME: "/p",
+        CLAUDE_CONFIG_DIR: "/k",
+        PI_CODING_AGENT_SESSION_DIR: "/s",
+        PATH: "/bin",
+      },
       sandboxLayout(sandboxDir),
     );
-    expect([env.CODEX_HOME, env.COPILOT_HOME, env.CLAUDE_CONFIG_DIR]).toEqual([
-      undefined,
-      undefined,
-      undefined,
-    ]);
+    expect([
+      env.CODEX_HOME,
+      env.COPILOT_HOME,
+      env.CLAUDE_CONFIG_DIR,
+      env.PI_CODING_AGENT_SESSION_DIR,
+    ]).toEqual([undefined, undefined, undefined, undefined]);
     expect(env.PATH).toBe("/bin");
   });
 

@@ -4,14 +4,15 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { type CaptureHost, hookHandler } from "@seshi/kit";
+import { type CaptureAgent, type CaptureHost, hookHandler } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   extensionPath,
@@ -374,6 +375,51 @@ describe("Oh My Pi", () => {
     expect(identifyOmpSession(file, `${header}\n`)).toMatchObject({ session_id: FORK });
   });
 
+  it("keeps its sessions in $XDG_DATA_HOME/omp once that exists, or in PI_CODING_AGENT_SESSION_DIR", () => {
+    const data = join(home, "data");
+    const env = { XDG_DATA_HOME: data };
+    const standard = join(home, ".omp", "agent", "sessions");
+    expect(ompSessionsDir({ ...host, env })).toBe(standard);
+    mkdirSync(join(data, "omp"), { recursive: true });
+    expect(ompSessionsDir({ ...host, env })).toBe(join(data, "omp", "sessions"));
+    expect(ompSessionsDir({ ...host, platform: "darwin", env })).toBe(
+      join(data, "omp", "sessions"),
+    );
+    expect(ompSessionsDir({ ...host, platform: "win32", env })).toBe(standard);
+    // Its extension stays in its agent folder.
+    expect(ompExtensionPath({ ...host, env })).toBe(
+      join(home, ".omp", "agent", "extensions", "seshi.ts"),
+    );
+    // A named profile moves there only once its own folder there exists.
+    const work = { ...env, OMP_PROFILE: "work" };
+    expect(ompSessionsDir({ ...host, env: work })).toBe(
+      join(home, ".omp", "profiles", "work", "agent", "sessions"),
+    );
+    mkdirSync(join(data, "omp", "profiles", "work"), { recursive: true });
+    expect(ompSessionsDir({ ...host, env: work })).toBe(
+      join(data, "omp", "profiles", "work", "sessions"),
+    );
+
+    const shared = join(home, "shared");
+    const set = { ...host, env: { ...work, PI_CODING_AGENT_SESSION_DIR: shared } };
+    expect(ompSessionsDir(set)).toBe(shared);
+    // pi writes its files straight into that folder too: each agent's sweep takes only its own.
+    mkdirSync(shared);
+    const file = join(shared, `2026-12-15T20-43-50-950Z_${FORK}.jsonl`);
+    writeFileSync(file, `${title}\n${header}\n`);
+    cpSync(parentFile, join(shared, basename(parentFile)));
+    expect(locateOmpSession(FORK, set)).toBe(file);
+    const swept = (agent: CaptureAgent) =>
+      readdirSync(shared)
+        .filter((name) => agent.sweep[0]?.match(name))
+        .flatMap((name) => {
+          const info = agent.identify(join(shared, name), readFileSync(join(shared, name), "utf8"));
+          return info ? [info.session_id] : [];
+        });
+    expect(swept(OMP_CAPTURE)).toEqual([FORK]);
+    expect(swept(PI_CAPTURE)).toEqual([PARENT]);
+  });
+
   it("knows its session files by the title line, or older ones by their folder", () => {
     const titled = `${title}\n${header}\n`;
     expect(identifyOmpSession(`/x/a_${FORK}.jsonl`, titled)).toMatchObject({ session_id: FORK });
@@ -382,15 +428,17 @@ describe("Oh My Pi", () => {
     expect(identifyOmpSession(`/x/a_${FORK}.jsonl`, `${header}\n`)).toBeNull();
   });
 
-  it("is swept in a folder per project, with subagents in their parent's folder", () => {
+  it("is swept in a folder per project or a session folder set, subagents in their parent's", () => {
     const [path] = OMP_CAPTURE.sweep;
     const session = `2026-12-15T20-43-50-950Z_${FORK}`;
     expect(path?.match(`-repo-app/${session}.jsonl`)).toBe(true);
     expect(path?.match(`-repo-app/${session}/explore-1.jsonl`)).toBe(true);
     expect(path?.match(`-repo-app/${session}/explore-1/read-2.jsonl`)).toBe(true);
     expect(path?.match(`-repo-app/${session}/a/b/c.jsonl`)).toBe(false);
-    expect(path?.match(`${session}.jsonl`)).toBe(false);
+    expect(path?.match(`${session}.jsonl`)).toBe(true);
+    expect(path?.match(`${session}/explore-1.jsonl`)).toBe(true);
     expect(path?.match("-repo-app/notes.jsonl")).toBe(false);
+    expect(path?.match("notes.jsonl")).toBe(false);
     expect(OMP_CAPTURE).toMatchObject({ name: "omp", format: "omp", chunkable: true });
   });
 

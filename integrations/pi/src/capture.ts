@@ -68,13 +68,18 @@ function settingsSessionDir(host: CaptureHost): string | undefined {
   }
 }
 
+/** `PI_CODING_AGENT_SESSION_DIR`, which pi and Oh My Pi both write their session files straight
+ * into. */
+function envSessionDir(host: CaptureHost): string | undefined {
+  const configured = host.env.PI_CODING_AGENT_SESSION_DIR;
+  return configured ? expandTilde(configured, host.home) : undefined;
+}
+
 /** Where pi keeps sessions: `PI_CODING_AGENT_SESSION_DIR`, else `sessionDir` in its settings,
  * else `sessions/` in its agent folder. Only the last has a folder per working directory; pi
  * writes the files straight into a folder set either way. */
 export function piSessionsDir(host: CaptureHost): string {
-  const configured = host.env.PI_CODING_AGENT_SESSION_DIR;
-  if (configured) return expandTilde(configured, host.home);
-  return settingsSessionDir(host) ?? join(piAgentDir(host), "sessions");
+  return envSessionDir(host) ?? settingsSessionDir(host) ?? join(piAgentDir(host), "sessions");
 }
 
 /** The Oh My Pi profile in use: `OMP_PROFILE`, else `PI_PROFILE`, as Oh My Pi picks it (an empty
@@ -95,8 +100,21 @@ export function ompAgentDir(host: CaptureHost): string {
   return profile ? join(root, "profiles", profile, "agent") : join(root, "agent");
 }
 
+/** Where Oh My Pi keeps sessions: `PI_CODING_AGENT_SESSION_DIR`, else `sessions/` in its data
+ * folder. On macOS and Linux that is `$XDG_DATA_HOME/omp` (a named profile's `profiles/<name>`
+ * in it) once `omp config init-xdg` has made it, else the agent folder. */
 export function ompSessionsDir(host: CaptureHost): string {
-  return join(ompAgentDir(host), "sessions");
+  return envSessionDir(host) ?? join(ompDataDir(host), "sessions");
+}
+
+function ompDataDir(host: CaptureHost): string {
+  const data = host.env.XDG_DATA_HOME;
+  if (data && (host.platform === "darwin" || host.platform === "linux")) {
+    const profile = ompProfile(host);
+    const dir = profile ? join(data, "omp", "profiles", profile) : join(data, "omp");
+    if (existsSync(dir)) return dir;
+  }
+  return ompAgentDir(host);
 }
 
 /** The session id in a session file's name, `<timestamp>_<id>.jsonl`. */
@@ -363,10 +381,11 @@ export const OMP_CAPTURE: CaptureAgent = {
     {
       root: "~/.omp/agent/sessions",
       resolve: ompSessionsDir,
-      // A folder per working directory; a subagent's file in its parent's folder, two deep at most.
-      depths: [2, 3, 4],
+      // A folder per working directory, or (a session folder set) the files themselves; a
+      // subagent's file in its parent's folder, two deep at most.
+      depths: [1, 2, 3, 4],
       match: (relative) =>
-        /^[^/]+\/[^/]+_[\w-]+(?:\.jsonl|\/(?:[^/]+\/)?[^/]+\.jsonl)$/.test(relative),
+        /^(?:[^/]+\/)?[^/]+_[\w-]+(?:\.jsonl|\/(?:[^/]+\/)?[^/]+\.jsonl)$/.test(relative),
     },
   ],
   identify: identifyOmpSession,

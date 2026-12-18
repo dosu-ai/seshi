@@ -209,6 +209,13 @@ describe("service entries", () => {
     expect(await unitFor({ PI_PROFILE: "" })).not.toContain("PI_PROFILE");
   });
 
+  it("carries the folders Oh My Pi's sessions move to, XDG_DATA_HOME and PI_CODING_AGENT_SESSION_DIR", async () => {
+    const env = { XDG_DATA_HOME: "/home/a/data", PI_CODING_AGENT_SESSION_DIR: "/home/a/sessions" };
+    const unit = readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    expect(unit).toContain('Environment="XDG_DATA_HOME=/home/a/data"\n');
+    expect(unit).toContain('Environment="PI_CODING_AGENT_SESSION_DIR=/home/a/sessions"\n');
+  });
+
   it("installs and removes a launchd agent", async () => {
     const report = await installService(context("darwin"));
     expect(report).toMatchObject({ changed: true, problems: [] });
