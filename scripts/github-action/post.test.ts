@@ -16,6 +16,7 @@ vi.mock("node:child_process", async (original) => ({
   spawnSync: (_command: string, args: string[], options: { timeout?: number }) => {
     calls.push({ args, timeout: options.timeout });
     behave.on(args);
+    if (args.join(" ") === "upload --help") writeFileSync(_command, "stub binary");
     // A seshi whose upload takes --in.
     const stdout = args.join(" ") === "upload --help" ? "[--in <folder>]" : "";
     return { status: 0, stdout, stderr: "", output: [], pid: 0, signal: null };

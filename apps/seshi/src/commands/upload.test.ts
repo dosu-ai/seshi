@@ -22,6 +22,32 @@ function inTempFolder(test: (root: string) => void): void {
 }
 
 describe("upload --in", () => {
+  it.skipIf(process.platform === "win32")(
+    "does not broaden a literal backslash root to its sibling",
+    () => {
+      inTempFolder((root) => {
+        const plain = join(root, "repo");
+        mkdirSync(plain);
+        mkdirSync(`${plain}\\`);
+        const roots = foldersOf(`${plain}\\`, root);
+        expect(roots).toEqual([]);
+        expect(isIn({ cwd: join(plain, "outside") }, roots, process.platform)).toBe(false);
+      });
+    },
+  );
+
+  it("never resolves transcript folders relative to the uploader", () => {
+    const roots = foldersOf(".", process.cwd());
+    for (const cwd of [".", "app", "unknown/folder", "C:\\work\\other"]) {
+      expect(isIn({ cwd }, roots, "linux", asRecorded)).toBe(false);
+    }
+    expect(
+      isIn({ cwd: process.cwd(), folders: ["relative"] }, roots, process.platform, asRecorded),
+    ).toBe(false);
+    expect(isIn({ cwd: "/work/repo" }, ["C:\\work"], "win32", asRecorded)).toBe(false);
+    expect(isIn({ cwd: process.cwd() }, roots, process.platform)).toBe(true);
+  });
+
   it("takes a session only when every folder it was in is inside the folder", () => {
     const takes = (session: { cwd?: string; folders?: string[] }) =>
       isIn(session, ["/repo"], "linux", asRecorded);

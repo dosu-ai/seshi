@@ -17,12 +17,14 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { acquireUploaderLock, capturePaths } from "@seshi/capture";
 import { HttpSeshi } from "@seshi/client";
 import {
   addDevinNodes,
@@ -46,7 +48,7 @@ import { archiveId, ensureLayout, FsStore, keys, readChanges } from "@seshi/stor
 import { credentialFor } from "seshi/account";
 import { INTEGRATIONS } from "seshi/integrations";
 import { main } from "seshi/main";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Machine, startServer, type TestServer } from "../tooling/cli";
 import { transcript } from "../tooling/testdata";
 
@@ -2070,6 +2072,7 @@ describe("seshi upload (F8.1)", () => {
       `claude-code:${SESSION}`,
     ]);
     expect(await stored()).toMatchObject({ status: "stored" });
+    expect(state().sessions[`claude-code:${SESSION}`]?.upload_folders).toEqual(["/repo"]);
     expect(await stored(elsewhere)).toBeNull();
     expect(await stored(climbed)).toBeNull();
     expect(await stored(moved)).toBeNull();
@@ -2084,6 +2087,36 @@ describe("seshi upload (F8.1)", () => {
     expect(dashed.code, dashed.err).toBe(0);
     expect(JSON.parse(dashed.out).sessions).toEqual([]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "retains --in across a held uploader lock and retries outside the foreground command",
+    async () => {
+      const paths = capturePaths({
+        home: machine.dir,
+        env: machine.env,
+        platform: process.platform,
+      });
+      const lock = acquireUploaderLock(paths);
+      if (!lock) throw new Error("test uploader lock unavailable");
+      const cwd = join(project, "src");
+      const outside = join(machine.dir, "outside");
+      mkdirSync(outside);
+      writeFileSync(file, HEAD.replaceAll('"/repo/app"', JSON.stringify(cwd)));
+      const run = machine.seshi(["upload", file, "--in", project, "--json"]);
+      try {
+        await vi.waitFor(() =>
+          expect(state().sessions[`claude-code:${SESSION}`]?.upload_folders).toContain(project),
+        );
+        symlinkSync(outside, cwd);
+      } finally {
+        lock.release();
+      }
+      await daemon();
+      await run;
+      expect((await daemon()).summary).toMatchObject({ uploaded: 0, queued: 0 });
+      expect(await stored()).toBeNull();
+    },
+  );
 
   it("says so when --in leaves out a transcript named on the command line", async () => {
     const elsewhere = "4b2e3d4c-5b6a-4789-9abc-def012345678";

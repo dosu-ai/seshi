@@ -8,9 +8,9 @@ that does the same. The agent runs as it already does, and nothing needs `seshi 
 
 ## A token for CI
 
-The job signs in with a token kept in the CI's secrets. Give it no more than writing:
+The job signs in with a token kept in the CI's secrets. Limit its permissions and who can run code in that job.
 
-- **A pipeline the team shares**: a service token that only writes. A service token that writes
+- **A pipeline the team shares**: a service token scoped to `sessions:write`. The token
   acts for a source the server's config names, so add one (a source of type `otlp` takes nothing
   until something writes as it) and restart the server:
 
@@ -27,10 +27,16 @@ The job signs in with a token kept in the CI's secrets. Give it no more than wri
 - **One person's pipeline**: a device token for them, `seshi tokens create device --owner
   alice@acme.com --expires 365d`. It uploads as Alice and reads only her sessions.
 
-Signed in, seshi keeps the token in a file until it signs out, where code running as the same
-user could copy it. So the upload signs in only once the job's steps are done, but a process one
-of them left running (an agent still at work) is still there: a service token that only writes
-limits a copy to uploading as `svc:ci`. Rotate it after a job that ran code you don't trust.
+**Use this single-job setup only when you trust every step and the code it runs.**
+A token scoped to `sessions:write` can also list and read every session owned by
+`svc:ci`, including owner-only sessions. Other tokens for that service share the same access.
+Use separate service identities for separate trust boundaries.
+
+Signing in at the end limits how long the token stays on disk. Earlier steps can still
+change files or leave processes running as the same user. For untrusted code, run the agent
+without the secret and send only the intended transcripts to an isolated upload job on a
+fresh runner. Use trusted tools and configuration there, treat the transcripts as data,
+and never run code from the untrusted job in the upload job.
 
 In serverless mode, which the action does not take, the [steps for other CI
 systems](#other-ci-systems) run `seshi init --serverless --url <bucket> --owner <name>` instead of
@@ -74,7 +80,7 @@ sign-in, which nothing in the job can stop; the action warns when it finds seshi
   (another runner's, a person's own) stay out, as the folders each agent records tell it, links
   followed, and none taken with a `..` after a folder name or below a broken link: a Claude Code
   session by the folder its transcript starts in, so one that later moved out still counts. A
-  session that names no folder stays out too, as a Grok Build CLI session does unless seshi's
+  session that names no absolute folder stays out too, as a Grok Build CLI session does unless seshi's
   hooks saw it. `folder` names another folder than the workspace, and `agents` (`codex,
   claude-code`) limits the upload to those agents.
 - It labels each session with the run that made it, so `--label run=<link>` on `seshi search`

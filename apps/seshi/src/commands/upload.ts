@@ -1,15 +1,19 @@
-import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, posix, resolve, win32 } from "node:path";
+import { readdirSync, statSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   acquireUploaderLock,
+  ambiguousRoot,
   appendLog,
   appendSpool,
   captureRules,
+  climbsAfterName,
   decide,
+  foldersOf,
   freeze,
   historyFacts,
   identifySafely,
+  isIn,
   keepHistory,
   placeOf,
   readHead,
@@ -28,10 +32,9 @@ import {
   takeHookEntries,
   updateState,
   withFound,
-  within,
 } from "@seshi/capture";
 import { parseDuration, parseTime } from "@seshi/config";
-import { type CaptureAgent, expandTilde, type TranscriptInfo } from "@seshi/kit";
+import type { CaptureAgent, TranscriptInfo } from "@seshi/kit";
 import { allCaptureAgents } from "../capture-agents";
 import { captureRuntime } from "../capture-runtime";
 import { EXIT } from "../cli/exit";
@@ -237,6 +240,14 @@ export async function run(ctx: CommandContext): Promise<number> {
       USAGE,
     );
   }
+  if (values.in !== undefined && ambiguousRoot(values.in)) {
+    return helpOrUsageError(
+      ctx,
+      json,
+      "--in needs a nonempty folder with no trailing literal backslash",
+      USAGE,
+    );
+  }
   if (values.in !== undefined && climbsAfterName(values.in, process.platform)) {
     return helpOrUsageError(
       ctx,
@@ -314,72 +325,7 @@ export async function collect(
   }
 }
 
-/** `--in`'s folder, absolute, and its real path when a symbolic link leads to it. */
-export function foldersOf(folder: string, home: string): string[] {
-  const absolute = resolve(expandTilde(folder, home));
-  const real = realOf(absolute);
-  return real !== undefined && real !== absolute ? [absolute, real] : [absolute];
-}
-
-/** A folder's real path: its nearest parent that is there, resolved, then the rest of it, so a
- * folder that is gone still resolves through a link above it. Undefined below a broken link, a
- * loop or a folder that can't be read: where it led can't be told for sure. */
-function realOf(folder: string): string | undefined {
-  const rest: string[] = [];
-  for (let at = folder; ; at = dirname(at)) {
-    try {
-      return join(realpathSync(at), ...rest);
-    } catch (error) {
-      const gone = (error as NodeJS.ErrnoException).code === "ENOENT";
-      if (!gone || isLink(at) || dirname(at) === at) return undefined;
-      rest.unshift(basename(at));
-    }
-  }
-}
-
-function isLink(path: string): boolean {
-  try {
-    return lstatSync(path).isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
-
-/** Whether a path has a `..` after a folder name: where that leads depends on whether the folder
- * is a link, which the path's text can't tell. A leading `..` climbs from a real folder. */
-function climbsAfterName(path: string, platform: NodeJS.Platform): boolean {
-  const parts = path.split(platform === "win32" ? /[\\/]/ : "/");
-  const named = parts.findIndex((p) => p !== "" && p !== "." && p !== "..");
-  return named >= 0 && parts.slice(named).includes("..");
-}
-
-/** Whether every folder the session was in (its folder, each it moved through, each workspace it
- * mounted) is in `folders`, by its path and by where its links lead: a link in `/repo` to a folder
- * elsewhere isn't `/repo`'s. None with a `..` after a name, or below a broken link, is. */
-export function isIn(
-  session: { cwd?: string; folders?: string[] },
-  folders: readonly string[],
-  platform: NodeJS.Platform,
-  real: (folder: string) => string | undefined = realOf,
-): boolean {
-  const normalize = platform === "win32" ? win32.normalize : posix.normalize;
-  // On Linux and macOS a folder's name can end in `\`, which `within` drops as a rule's typo:
-  // such a folder is in one of `folders` only when its parent is.
-  const inside = (f: string): boolean =>
-    platform !== "win32" && /\\\/*$/.test(f)
-      ? inside(posix.dirname(f))
-      : folders.some((base) => within(f, base, platform));
-  const own = [session.cwd, ...(session.folders ?? [])].filter((f): f is string => !!f);
-  return (
-    own.length > 0 &&
-    own.every((f) => {
-      if (climbsAfterName(f, platform)) return false;
-      const path = normalize(f);
-      const resolved = real(path);
-      return inside(path) && resolved !== undefined && inside(resolved);
-    })
-  );
-}
+export { foldersOf, isIn } from "@seshi/capture";
 
 /** Lines for a dry run: what a real run would send. */
 export function previewLines(
@@ -719,6 +665,14 @@ async function upload(
     for (const addition of additions) {
       const key = sessionKey(addition.agent, addition.session_id);
       const session = st.sessions[key] ?? addition;
+      // Store the scope atomically with a new backfill. Another uploader may
+      // already hold the lock and process it before this command gets a turn.
+      // Existing live capture stays independent. A later manual upload can
+      // explicitly select a new scope or lift the original restriction.
+      if (!st.sessions[key] || session.upload_folders !== undefined) {
+        if (inFolders) session.upload_folders = inFolders;
+        else delete session.upload_folders;
+      }
       session.path = addition.path;
       if (session.labels === undefined && addition.labels) session.labels = addition.labels;
       if (addition.visibility && !session.stored && !session.sent) {
@@ -805,6 +759,7 @@ async function upload(
         const settled = all.every((key) => {
           const s = st.sessions[key];
           if (!s?.path) return true;
+          if (s.upload_folders && !isIn(s, s.upload_folders, host.platform)) return true;
           if (s.error || sessionToggle(st, s.agent, s) === "off") return true;
           const size = statSync(s.path, { throwIfNoEntry: false })?.size ?? 0;
           const limit = sendLimit(s, size);

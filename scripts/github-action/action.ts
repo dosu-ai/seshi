@@ -5,6 +5,7 @@
  * problem is a warning. */
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   copyFileSync,
@@ -12,6 +13,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readlinkSync,
   rmSync,
   symlinkSync,
@@ -238,6 +240,13 @@ function seshiEnv(
   return out;
 }
 
+// Catch changes between installation and sign-in. A runner shared with
+// untrusted code still cannot safely receive credentials.
+function binaryDigest(path: string): string {
+  if (!lstatSync(path).isFile()) throw new Error("expected a regular seshi executable");
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
 /** What `seshi upload --help` shows once upload takes `--in`. */
 export const UPLOAD_IN_USAGE = "[--in <folder>]";
 
@@ -375,6 +384,7 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
       folder,
       agents: agents.join(","),
       seshi: join(bin, "seshi"),
+      sha256: binaryDigest(join(bin, "seshi")),
       state_home: state,
       server,
     });
@@ -438,6 +448,10 @@ export function post(env: Env = process.env, clock: () => number = Date.now): vo
         fillConfig(env, config, true);
       } catch (error) {
         warn(`seshi's action ${(error as Error).message}, so it uploads nothing`);
+        return;
+      }
+      if (!env.STATE_sha256 || binaryDigest(seshi) !== env.STATE_sha256) {
+        warn("could not verify the installed seshi binary, skipping sign-in and upload");
         return;
       }
       // Tried at all, a sign-in may have saved the token: signed out of below.

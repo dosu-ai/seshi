@@ -1880,6 +1880,31 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       expect(sent()).not.toContain("clients");
     });
 
+    it("enforces a queued backfill's folder on a different uploader and later retries", async () => {
+      const path = transcript("queued");
+      const cwd = join(dir, "app");
+      write(path, [
+        { id: "queued", cwd },
+        { id: "queued", text: "one" },
+      ]);
+      await updateState(paths, (st) => {
+        st.sessions["fake:queued"] = {
+          agent: "fake",
+          session_id: "queued",
+          path,
+          cwd,
+          upload_folders: [cwd],
+          first_seen: clock.toISOString(),
+          last_seen: clock.toISOString(),
+        };
+      });
+      append(path, { id: "queued", moved: join(dir, "other") });
+      append(path, { id: "queued", text: "two" });
+      await listed({ agents: [moving] }).pass();
+      await listed({ agents: [moving] }).pass({ sweep: true });
+      expect(server.uploads).toEqual([]);
+    });
+
     it("sends no more of a session once it moved out of what the pass admits", async () => {
       const path = transcript("scoped");
       write(path, [

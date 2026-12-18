@@ -73,6 +73,7 @@ import {
   waitsForParent,
 } from "./state";
 import { type FoundTranscript, identifySafely, readHead, sweepAgent } from "./sweep";
+import { isIn } from "./upload-scope";
 import type { HeldUploaderLock } from "./uploader-lock";
 
 export interface PreRedactInput {
@@ -322,7 +323,11 @@ export function takeHookEntries(
       if (standIn) session.parent_stand_in = true;
       else delete session.parent_stand_in;
     }
-    if (entry.kind === "capture" && entry.final) session.final = true;
+    if (entry.kind === "capture") {
+      // A live hook supplies independent capture consent.
+      delete session.upload_folders;
+      if (entry.final) session.final = true;
+    }
     // A hook found an entry of the exclude list deciding it: off for good.
     if (entry.kind === "seen" && entry.excluded) {
       const { reason, ...excluded } = entry.excluded;
@@ -865,6 +870,11 @@ export class Uploader {
         this.log(`${key}: stopped by a pause at ${offset} bytes`);
       }
       if (!decision.capture && decision.frozen === undefined) continue;
+      if (
+        session.upload_folders &&
+        !isIn(history.session, session.upload_folders, this.host.platform)
+      )
+        continue;
       if (admits && !admits(history.session)) continue;
       // Its parent is the root standing in for one not known yet, and another session under
       // that root has capture off: its own parent may be that one. Held until it is known.
@@ -1390,6 +1400,8 @@ export class Uploader {
         continue;
       }
       if (this.off(state, session) || !session.path) continue;
+      if (session.upload_folders && !isIn(session, session.upload_folders, this.host.platform))
+        continue;
       const composed = this.agents.get(session.agent)?.compose?.path(session.session_id, this.host);
       const size = this.sizeOf(composed ?? session.path);
       if (size === undefined || !this.pending(session, size, composed ?? session.path)) continue;
