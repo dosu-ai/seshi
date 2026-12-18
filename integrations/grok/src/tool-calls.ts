@@ -10,8 +10,8 @@ import {
   isJsonObject,
   type RecordShape,
   redactRecords,
-  redactTagBodies,
   reshape,
+  TOOL_CALL_MARKER,
 } from "@seshi/kit";
 
 /** grok's description of a tool, which names it and says nothing of its input. */
@@ -28,9 +28,24 @@ const toolMeta = (value: unknown) => reshape(value, TOOL_META);
 const ended = (value: unknown) =>
   reshape(value, { keep: ["type", "exit_code", "timed_out", "truncated", "signal"] });
 
-/** A prompt's content less what was read for it: grok's own notes to the model, wherever they are
- * in the text, quote what tools returned (their tags stay, which mark them grok's), and a file
- * attached with its contents keeps only which file it was. */
+const OPEN = "<system-reminder>";
+const CLOSE = "</system-reminder>";
+
+/** A prompt's text without grok's notes to the model, which quote what tools returned. A note can
+ * quote its own closing tag (a grep hit), so this fails closed: a text that opens with a note keeps
+ * only its opening tag, which marks it grok's, and a note later on is blanked up to the text's last
+ * closing tag, or to its end. */
+function withoutNotes(text: string): string {
+  if (text.startsWith(OPEN)) return `${OPEN}\n${TOOL_CALL_MARKER}`;
+  const start = text.indexOf(OPEN);
+  if (start < 0) return text;
+  const close = text.lastIndexOf(CLOSE);
+  const rest = close > start ? text.slice(close) : "";
+  return `${text.slice(0, start)}${OPEN}${TOOL_CALL_MARKER}${rest}`;
+}
+
+/** A prompt's content less what was read for it: grok's notes to the model, and the contents of a
+ * file attached to it, which keeps only which file it was. */
 const said = (content: unknown): unknown => {
   if (Array.isArray(content)) return content.map(said);
   if (!isJsonObject(content)) return content;
@@ -41,7 +56,7 @@ const said = (content: unknown): unknown => {
     });
   }
   return typeof content.text === "string"
-    ? { ...content, text: redactTagBodies(content.text, ["system-reminder"]) }
+    ? { ...content, text: withoutNotes(content.text) }
     : content;
 };
 

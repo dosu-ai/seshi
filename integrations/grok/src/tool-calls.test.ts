@@ -45,7 +45,7 @@ describe("grok's redact_tool_calls pass", () => {
     ]);
     // grok's note to the model quotes the subagent's report: gone too, still marked grok's.
     expect(all.filter((r) => "synthetic" in r).map(text)).toEqual([
-      "<system-reminder>[redacted:tool-call]</system-reminder>",
+      "<system-reminder>\n[redacted:tool-call]",
     ]);
   });
 
@@ -72,6 +72,25 @@ describe("grok's redact_tool_calls pass", () => {
       type: "text",
       text: "Fix the build.\n<system-reminder>[redacted:tool-call]</system-reminder>\nThanks.",
     });
+  });
+
+  it("blanks a note to the model whole past a closing tag it quotes", () => {
+    // A note's tool output (a grep hit) can quote the tag that closes it.
+    const quoted = 'src.ts: const close = "</system-reminder>"; SECRET=hunter2';
+    const note = `<system-reminder>\nTask output:\n${quoted}\n</system-reminder>`;
+    for (const [text, kept] of [
+      [note, "<system-reminder>\n[redacted:tool-call]"],
+      [
+        `Look.\n${note}\nThanks.`,
+        "Look.\n<system-reminder>[redacted:tool-call]</system-reminder>\nThanks.",
+      ],
+      ["Look.\n<system-reminder>\nSECRET=hunter2", "Look.\n<system-reminder>[redacted:tool-call]"],
+    ]) {
+      expect(said(redactGrokToolCalls(prompt({ type: "text", text })))).toEqual({
+        type: "text",
+        text: kept,
+      });
+    }
   });
 
   it("blanks an attached file's contents, keeping which file it was", () => {
