@@ -360,6 +360,8 @@ class FakeContext {
   redactions: (string | undefined)[] = [];
   cursor: Cursor | null = null;
   archives = new Map<string, string[]>();
+  /** Sessions whose archived repositories the store fails to read. */
+  historyDown = new Set<string>();
   logs: string[] = [];
   exclude: string[] = [];
   redact: string[] = [];
@@ -400,7 +402,10 @@ class FakeContext {
         return outcome;
       },
       repositoryHistory: {
-        read: async (id) => this.archives.get(id) ?? [],
+        read: async (id) => {
+          if (this.historyDown.has(id)) throw new Error("the store answered 503");
+          return this.archives.get(id) ?? [];
+        },
         remember: async (id, repos) => {
           this.archives.set(id, [...new Set([...(this.archives.get(id) ?? []), ...repos])]);
         },
@@ -1131,6 +1136,31 @@ describe("devin-cloud source", () => {
     devin.touch("devin-a", ctx.now);
     await ctx.poll();
     expect(ctx.redactions).toEqual(["acme/private", "acme/private"]);
+  });
+
+  test("a store that fails to give archived repositories charges no session, which waits", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: OLD });
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    devin.add("devin-s", { at: T0 + 1000 });
+    devin.add("devin-m", { at: T0 + 2000 });
+    const ctx = new FakeContext(devin);
+    ctx.archives.set("devin-p", ["acme/old"]);
+    ctx.redact = ["acme/old"];
+    ctx.historyDown = new Set(["devin-p", "devin-s"]);
+    for (let i = 0; i < 6; i++) await ctx.poll();
+    expect(ctx.failures).toEqual([]);
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-m"]);
+    expect(readDevinCloudCursor(ctx.cursor).pending.sort()).toEqual(["devin-c", "devin-s"]);
+    ctx.historyDown.clear();
+    await ctx.poll();
+    expect(ctx.submitted.map((e, i) => [e.session_key, ctx.redactions[i]])).toEqual([
+      ["devin-m", undefined],
+      ["devin-c", "acme/old"],
+      ["devin-s", undefined],
+    ]);
+    // Waiting read nothing again.
+    expect(devin.replays).toEqual(["devin-c", "devin-m", "devin-p", "devin-c", "devin-s"]);
   });
 
   test.each([403, 404])(

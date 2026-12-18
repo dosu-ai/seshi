@@ -284,6 +284,10 @@ export async function readCapped(
 /** A new connection could not be opened: no session is charged with it, and the poll ends. */
 class Unreachable extends Error {}
 
+/** The store could not give a session's archived repositories: no session is charged with it,
+ * and the sessions that need them wait for the next poll. */
+class HistoryUnreadable extends Error {}
+
 export interface DevinCloudConnectorOptions {
   socket?: SocketFactory;
   /** How long one ACP request, REST call or download may go unanswered, or a replay or
@@ -323,8 +327,16 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
       // An old session can reappear without the repositories it used to name.
       // Keep those names for policy only. Never infer ownership from them.
       const historical = async (id: string, entry?: SessionEntry) => {
-        const archived = entry?.repos ? [] : await ctx.repositoryHistory?.read(id);
-        return [...new Set([...(entry?.observed ?? []), ...(archived ?? [])])];
+        let archived: string[] = [];
+        if (!entry?.repos && ctx.repositoryHistory) {
+          try {
+            archived = [...(await ctx.repositoryHistory.read(id))];
+          } catch (err) {
+            const why = `the repositories archived for session ${id} could not be read`;
+            throw new HistoryUnreadable(`${why} (${(err as Error).message})`, { cause: err });
+          }
+        }
+        return [...new Set([...(entry?.observed ?? []), ...archived])];
       };
       const tally: Tally = {
         listed: 0,
@@ -576,7 +588,16 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             if (gone !== undefined && (!moved || handled.has(parent))) return { unread: gone };
             // Read this poll and failed: the child waits for it.
             if (handled.has(parent)) return { wait: parent };
-            const observed = await historical(parent, known);
+            let observed: string[];
+            try {
+              observed = await historical(parent, known);
+            } catch (err) {
+              if (!(err instanceof HistoryUnreadable)) throw err;
+              tally.errors++;
+              ctx.log.error(`${err.message}; tried again next poll`);
+              lookedUp.set(parent, { wait: parent });
+              return { wait: parent };
+            }
             const denied = ctx.excludedBy?.(matchable(observed));
             if (denied !== undefined) return leaveOut(denied);
             // Once a poll: should it fail, the parent's other children wait for the next.
@@ -707,7 +728,17 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             handled.add(key);
             await save();
           };
-          const past = await historical(key, known);
+          let past: string[];
+          try {
+            past = await historical(key, known);
+          } catch (err) {
+            if (!(err instanceof HistoryUnreadable)) throw err;
+            tally.errors++;
+            pending.add(key);
+            handled.add(key);
+            ctx.log.error(`${err.message}; read again next poll`);
+            continue;
+          }
           if (past.length) entry.observed = past;
           // Before anything of the session is read: an excluded one never enters seshi. The
           // repositories its last read named, and its parents', count too.
