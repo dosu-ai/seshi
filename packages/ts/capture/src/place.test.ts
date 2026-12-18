@@ -210,14 +210,15 @@ describe("releasing a held session", () => {
         "fake:other": { agent: "fake", session_id: "other", first_seen: "x", places: { [wt]: a } },
       },
     };
-    expect(releaseHolds(state, state.sessions["fake:c"] as SessionState)).toEqual([]);
+    expect(releaseHolds(state, state.sessions["fake:c"] as SessionState).released).toEqual([]);
     // Another repo at the path: the child releases its parent's record and its subagent's.
     renameSync(join(dir, "wt/.git"), join(dir, "aside"));
     write("wt/.git/HEAD", "ref: refs/heads/main\n");
     const b = placeKey(placeOf(wt)) as string;
-    expect(releaseHolds(state, state.sessions["fake:c"] as SessionState)).toEqual([
-      { folder: wt, was: [a], now: b },
-    ]);
+    expect(releaseHolds(state, state.sessions["fake:c"] as SessionState)).toEqual({
+      released: [{ folder: wt, was: [a], now: b }],
+      kept: [],
+    });
     expect(state.sessions["fake:p"]?.places).toEqual({ [wt]: b });
     expect(state.sessions["fake:g"]?.places).toEqual({ [wt]: b });
     // Another conversation keeps its hold.
@@ -251,11 +252,60 @@ describe("releasing a held session", () => {
     renameSync(join(dir, "tools/.git"), join(dir, "aside"));
     write("tools/.git/HEAD", "ref: refs/heads/main\n");
     const now = placeKey(placeOf(tools)) as string;
-    expect(releaseHolds(state, state.sessions["fake:main"] as SessionState)).toEqual([
+    expect(releaseHolds(state, state.sessions["fake:main"] as SessionState).released).toEqual([
       { folder: tools, was: [t], now },
     ]);
     expect(state.sessions["fake:sub"]?.places).toEqual({ [tools]: now });
     expect(state.sessions["fake:main"]?.places).toEqual({ [app]: a });
+  });
+
+  it("leaves an excluded session of the conversation held, and the parents' records that hold it", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("tools/.git/HEAD", "ref: refs/heads/main\n");
+    const [app, tools] = [join(dir, "app"), join(dir, "tools")];
+    const [a, t] = [placeKey(placeOf(app)) as string, placeKey(placeOf(tools)) as string];
+    const excluded = { at: "x", message: "the org excludes acme/tools", entry: "acme/tools" };
+    const state: CaptureState = {
+      schema: STATE_SCHEMA,
+      agents: {},
+      sessions: {
+        // main recorded app; its subagent sub, excluded, recorded tools; sub's own subagent
+        // recorded nothing of app, so app holds it through main's record.
+        "fake:main": { agent: "fake", session_id: "main", first_seen: "x", places: { [app]: a } },
+        "fake:sub": {
+          agent: "fake",
+          session_id: "sub",
+          first_seen: "x",
+          parent_session_id: "main",
+          places: { [tools]: t },
+          excluded,
+        },
+        "fake:deep": {
+          agent: "fake",
+          session_id: "deep",
+          first_seen: "x",
+          parent_session_id: "sub",
+          excluded,
+        },
+        "fake:side": {
+          agent: "fake",
+          session_id: "side",
+          first_seen: "x",
+          parent_session_id: "main",
+          places: { [tools]: t },
+        },
+      },
+    };
+    // Both repos go.
+    rmSync(join(dir, "app/.git"), { recursive: true, force: true });
+    rmSync(join(dir, "tools/.git"), { recursive: true, force: true });
+    const { released, kept } = releaseHolds(state, state.sessions["fake:side"] as SessionState);
+    expect(kept.map((s) => s.session_id)).toEqual(["sub", "deep"]);
+    expect(released).toEqual([{ folder: tools, was: [t] }]);
+    // The excluded ones keep theirs, and main its record of app, which holds deep.
+    expect(state.sessions["fake:sub"]?.places).toEqual({ [tools]: t });
+    expect(state.sessions["fake:main"]?.places).toEqual({ [app]: a });
+    expect(state.sessions["fake:side"]?.places).toBeUndefined();
   });
 });
 

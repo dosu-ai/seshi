@@ -592,15 +592,13 @@ export interface Released {
 
 /** Release `session`'s hold (`seshi capture resend --release`): each moved folder of its
  * conversation (parents and subagents) is recorded on all of them as it reads now, or forgotten
- * when in no repo. */
-export function releaseHolds(state: CaptureState, session: SessionState): Released[] {
-  const family = new Set<SessionState>([session]);
-  for (let id = session.parent_session_id; id !== undefined; ) {
-    const parent = state.sessions[sessionKey(session.agent, id)];
-    if (!parent || family.has(parent)) break;
-    family.add(parent);
-    id = parent.parent_session_id;
-  }
+ * when in no repo. An excluded one stays held (`kept`): released, it would be judged where it is
+ * now, which no entry may name. Its records stay, and its parents' that hold it. */
+export function releaseHolds(
+  state: CaptureState,
+  session: SessionState,
+): { released: Released[]; kept: SessionState[] } {
+  const family = new Set<SessionState>([session, ...parentsOf(state, session)]);
   for (let grew = true; grew; ) {
     grew = false;
     const ids = new Set([...family].map((s) => s.session_id));
@@ -612,32 +610,59 @@ export function releaseHolds(state: CaptureState, session: SessionState): Releas
       }
     }
   }
-  const folders = new Map<string, { was: Set<string>; now?: string }>();
+  const readings = new Map<string, string | undefined>();
+  const nowOf = (folder: string) => {
+    if (!readings.has(folder)) readings.set(folder, placeKey(placeOf(folder)));
+    return readings.get(folder);
+  };
+  const kept: SessionState[] = [];
+  /** By folder, the parents whose records of it hold an excluded session. */
+  const holding = new Map<string, Set<SessionState>>();
   for (const member of family) {
+    if (member.excluded === undefined) continue;
+    let held = false;
     for (const [folder, keys] of Object.entries(keptPlaces(state, member.agent, member))) {
-      let reading = folders.get(folder);
-      if (!reading) {
-        const now = placeKey(placeOf(folder));
-        reading = { was: new Set(), ...(now !== undefined ? { now } : {}) };
-        folders.set(folder, reading);
-      }
-      for (const key of keys) if (key !== reading.now) reading.was.add(key);
+      const now = nowOf(folder);
+      if (keys.every((k) => k === now)) continue;
+      held = true;
+      const own = member.places?.[folder];
+      if (own !== undefined && own !== now) continue;
+      const parents = holding.get(folder) ?? new Set();
+      for (const parent of parentsOf(state, member)) parents.add(parent);
+      holding.set(folder, parents);
     }
+    if (held) kept.push(member);
   }
-  const released = [...folders].flatMap(([folder, { was, now }]) =>
-    was.size > 0 ? [{ folder, was: [...was], ...(now !== undefined ? { now } : {}) }] : [],
-  );
+  const was = new Map<string, Set<string>>();
   for (const member of family) {
     const places = member.places;
-    if (!places) continue;
-    for (const { folder, now } of released) {
-      if (places[folder] === undefined) continue;
+    if (!places || member.excluded !== undefined) continue;
+    for (const [folder, key] of Object.entries(places)) {
+      const now = nowOf(folder);
+      if (key === now || holding.get(folder)?.has(member)) continue;
+      was.set(folder, (was.get(folder) ?? new Set()).add(key));
       if (now !== undefined) places[folder] = now;
       else delete places[folder];
     }
     if (Object.keys(places).length === 0) delete member.places;
   }
-  return released;
+  const released = [...was].map(([folder, keys]) => {
+    const now = nowOf(folder);
+    return { folder, was: [...keys], ...(now !== undefined ? { now } : {}) };
+  });
+  return { released, kept };
+}
+
+/** `session`'s parent, its parent's, and so on, as far as the state knows them. */
+function parentsOf(state: CaptureState, session: SessionState): SessionState[] {
+  const parents: SessionState[] = [];
+  for (let id = session.parent_session_id; id !== undefined; ) {
+    const parent = state.sessions[sessionKey(session.agent, id)];
+    if (!parent || parent === session || parents.includes(parent)) break;
+    parents.push(parent);
+    id = parent.parent_session_id;
+  }
+  return parents;
 }
 
 /** A session's folders as they read now, for `decide`; `moved` is the first that no longer

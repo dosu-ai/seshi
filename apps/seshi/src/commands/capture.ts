@@ -1407,6 +1407,12 @@ function unfreeze(s: SessionState): boolean {
   return true;
 }
 
+/** The first of `session`'s folders that no longer reads as the repo recorded for it. */
+function movedFolder(state: CaptureState, session: SessionState): string | undefined {
+  const others = otherFolders(state, session.agent, session, session.cwd);
+  return placesFor(keptPlaces(state, session.agent, session), session.cwd, others).moved;
+}
+
 function exclusion(excluded: NonNullable<SessionState["excluded"]>): string {
   return excluded.entry !== undefined ? `excluded (${excluded.entry})` : "excluded by the server";
 }
@@ -1482,9 +1488,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       // Held, an excluded session can't be checked against the list again, so neither --release
       // nor a resend takes its exclusion back.
       if (session.excluded !== undefined && !args.all) {
-        const folder = session.cwd;
-        const others = otherFolders(st, session.agent, session, folder);
-        const { moved } = placesFor(keptPlaces(st, session.agent, session), folder, others);
+        const moved = movedFolder(st, session);
         if (moved !== undefined) {
           skipped.push({
             key,
@@ -1497,7 +1501,21 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       // Accept where its folders are now: the current rules judge it there.
       if (args.release) {
         const goesBy = keptPlaces(st, session.agent, session);
-        released = releaseHolds(st, session);
+        const release = releaseHolds(st, session);
+        released = release.released;
+        for (const other of release.kept) {
+          if (other.excluded === undefined) continue;
+          const reason = `stays held, ${exclusion(other.excluded)}`;
+          skipped.push({ key: sessionKey(other.agent, other.session_id), reason });
+        }
+        if (release.kept.length > 0 && movedFolder(st, session) !== undefined) {
+          skipped.push({
+            key,
+            reason: "still held through an excluded session of its conversation",
+          });
+          releasedButSkipped = true;
+          continue;
+        }
         // Not held, or held only through another session of its conversation: not resent.
         if (!released.some((r) => r.was.some((k) => goesBy[r.folder]?.includes(k)))) continue;
       }

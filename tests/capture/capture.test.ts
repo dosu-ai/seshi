@@ -2096,6 +2096,71 @@ describe("seshi upload (F8.1)", () => {
     });
   });
 
+  /** A subagent of SESSION held on tools, a folder recorded in a repo it is no longer in. */
+  const heldSubagent = (more: Record<string, unknown> = {}) => {
+    const tools = join(machine.dir, "tools");
+    mkdirSync(tools, { recursive: true });
+    const s = state();
+    s.sessions["claude-code:sub-1"] = {
+      agent: "claude-code",
+      session_id: "sub-1",
+      first_seen: new Date().toISOString(),
+      parent_session_id: SESSION,
+      cwd: tools,
+      places: { [tools]: JSON.stringify(["/elsewhere/tools", "1:1", [], null]) },
+      ...more,
+    };
+    writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
+    return tools;
+  };
+
+  it("keeps a held, excluded subagent held when its parent is released", async () => {
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    const sub = join(machine.dir, "sub-1.jsonl");
+    const tools = heldSubagent({
+      path: sub,
+      excluded: {
+        at: new Date().toISOString(),
+        message: "the org excludes acme/tools (capture.exclude)",
+        entry: "acme/tools",
+        from: "config",
+      },
+    });
+    writeFileSync(sub, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(tools)}`));
+    const release = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(release.out).toContain(
+      "claude-code:sub-1: not resent, stays held, excluded (acme/tools)",
+    );
+    expect(state().sessions["claude-code:sub-1"].places[tools]).toBeDefined();
+    const resend = await machine.seshi(["capture", "resend", "--session", "sub-1"]);
+    expect(resend.out).toContain("not resent, stays excluded (acme/tools)");
+    expect((await daemon()).summary).toMatchObject({ uploaded: 0 });
+    expect(await stored("sub-1")).toBeNull();
+  });
+
+  it("keeps a held, excluded parent held when its subagent is released", async () => {
+    await excludedInRepo();
+    rmSync(join(project, ".git"), { recursive: true, force: true });
+    heldSubagent();
+    const key = `claude-code:${SESSION}`;
+    const release = await machine.seshi(["capture", "resend", "--session", "sub-1", "--release"]);
+    expect(release.out).toContain(`${key}: not resent, stays held, excluded (acme/app)`);
+    expect(release.out).toContain(
+      "claude-code:sub-1: not resent, still held through an excluded session of its conversation",
+    );
+    expect(release.out).not.toContain("Its uploads resume");
+    expect(state().sessions[key].places[project]).toBeDefined();
+    const resend = await machine.seshi(["capture", "resend", "--session", SESSION]);
+    expect(resend.out).toContain("not resent, stays excluded (acme/app)");
+    appendFileSync(file, TAIL);
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 0 });
+    expect(await stored()).toBeNull();
+    expect(state().sessions[key].excluded).toMatchObject({ entry: "acme/app" });
+  });
+
   it("drops the exclusion of a session named while its folder is still in its repo, and judges it again", async () => {
     await excludedInRepo();
     const key = `claude-code:${SESSION}`;
