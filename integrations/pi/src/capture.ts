@@ -167,8 +167,7 @@ const hooksFor = (agent: string): readonly HookHandler[] => [
       const prompt = stringField(payloadObject(payload, agent), "prompt") ?? "";
       const args = prompt.replace(/^\s*[$/]\S*/, "");
       const asked = captureCommandPrompt(`/${CAPTURE_COMMAND} ${args}`);
-      const { session_id, cwd } = capture(agent, payload, false);
-      const which = { session_id, ...(cwd ? { cwd } : {}) };
+      const which = capture(agent, payload, false);
       if (!asked) return { captures: [], say: UNKNOWN_COMMAND };
       if (asked === "status") return { captures: [], announce: which };
       return { captures: [], request: { action: asked, session: which } };

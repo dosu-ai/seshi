@@ -106,13 +106,23 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
   const judge = (capture: HookCapture) => {
     const known = state.sessions[sessionKey(run.agent.name, capture.session_id)];
     const cwd = capture.cwd ?? known?.cwd;
+    const candidate = capture.transcript_path
+      ? {
+          ...(known ?? {
+            agent: run.agent.name,
+            session_id: capture.session_id,
+            first_seen: now.toISOString(),
+          }),
+          path: capture.transcript_path,
+        }
+      : known;
     const place = placeOf(cwd);
     const decision = decide(
       {
         rules,
         ...(error !== undefined ? { rulesError: error } : {}),
         place,
-        ...stateFacts(state, run.agent.name, known, now, capture.parent_session_id),
+        ...stateFacts(state, run.agent.name, candidate, now, capture.parent_session_id),
         seen: [
           ...otherFolders(state, run.agent.name, known, cwd, capture.parent_session_id),
           ...(capture.folders ?? []).filter((f) => f !== cwd),

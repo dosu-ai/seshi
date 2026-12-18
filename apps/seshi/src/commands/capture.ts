@@ -9,15 +9,19 @@ import {
   endPause,
   forgetHandedTranscript,
   freeze,
+  identifyFiled,
   installedCommand,
   isPaused,
   otherFolders,
+  piAlias,
   placeOf,
+  readHead,
   readSpool,
   readState,
   rebuildKey,
   type SessionState,
   StateUnreadable,
+  sessionHistory,
   sessionKey,
   sessionToggle,
   sessionWord,
@@ -301,7 +305,7 @@ export function resolveSession(
   return { agent, id };
 }
 
-export async function run(ctx: CommandContext): Promise<number> {
+export async function run(ctx: CommandContext, hookPath?: string): Promise<number> {
   const { json, rest } = takeJson(ctx.argv);
   const [sub, ...argv] = rest;
   const parsed = parseCaptureArgs(argv);
@@ -349,7 +353,7 @@ export async function run(ctx: CommandContext): Promise<number> {
         return await resume(ctx, json, parsed);
       case "off":
       case "on":
-        return await toggle(ctx, json, parsed, sub);
+        return await toggle(ctx, json, parsed, sub, hookPath);
       case "resend":
         return await resend(ctx, json, parsed);
       default:
@@ -1314,6 +1318,7 @@ async function toggle(
   json: boolean,
   args: Args,
   which: "on" | "off",
+  hookPath?: string,
 ): Promise<number> {
   const on = which === "on";
   const style = await styleFor(ctx, { json });
@@ -1324,7 +1329,7 @@ async function toggle(
     return helpOrUsageError(ctx, json, "--session and --path cannot go together", USAGE);
   }
   if (args.session !== undefined || args.agent !== undefined) {
-    return toggleSession(ctx, json, args, which, style);
+    return toggleSession(ctx, json, args, which, style, hookPath);
   }
   const account = openAccount(ctx);
   const text = readCliText(account.cliFile);
@@ -1362,6 +1367,7 @@ async function toggleSession(
   args: Args,
   which: "on" | "off",
   style: Style,
+  hookPath?: string,
 ): Promise<number> {
   const { paths } = pathsOf(ctx);
   const now = new Date();
@@ -1379,8 +1385,23 @@ async function toggleSession(
   let retracting = false;
   let fresh = false;
   let unfrozen = false;
-  const located = await locateUnnamedTranscript(ctx, paths, agent, id);
-  const turnedOff: string[] = [];
+  let located: string | undefined;
+  if (hookPath && (agent === "pi" || agent === "omp")) {
+    const loaded = await captureAgent(agent);
+    if (
+      loaded &&
+      identifyFiled(loaded, hookPath, readHead(hookPath), hostOf(ctx))?.session_id === id
+    )
+      located = hookPath;
+  }
+  located ??= await locateUnnamedTranscript(ctx, paths, agent, id);
+  const peer =
+    agent === "pi"
+      ? await captureAgent("omp")
+      : agent === "omp"
+        ? await captureAgent("pi")
+        : undefined;
+  const turnedOff: SessionState[] = [];
   await updateState(paths, (state) => {
     const session: SessionState = state.sessions[key] ?? {
       agent,
@@ -1388,13 +1409,38 @@ async function toggleSession(
       first_seen: now.toISOString(),
       ...(process.cwd() ? { cwd: process.cwd() } : {}),
     };
-    if (located && !session.path) session.path = located;
-    session.toggle = which;
-    session.toggled_at = now.toISOString();
+    // A verified hook can name the log's new location before the next Stop.
+    if (located && (!session.path || located === hookPath)) session.path = located;
     state.sessions[key] = session;
-    for (const s of cascadeToSubagents(state, session, agent, id)) {
+    const affected = new Set<SessionState>();
+    let alias = piAlias(state, agent, session);
+    // An already sent child may be the only transcript filed under the
+    // other name. Verify missing ancestry by the same logs used on upload.
+    if (peer && session.path) {
+      const peerKey = sessionKey(peer.name, id);
+      const recorded = state.sessions[peerKey];
+      for (const [childKey, child] of Object.entries(state.sessions)) {
+        if (child.agent !== peer.name || !child.parent_session_id || child.toggle) continue;
+        if (state.sessions[sessionKey(peer.name, child.parent_session_id)]?.path) continue;
+        const view = sessionHistory(peer, hostOf(ctx), state, child, child.path).state;
+        const parent = view.sessions[peerKey];
+        if (!parent?.path || piAlias(state, peer.name, parent) !== session) continue;
+        if (recorded && !recorded.path) recorded.path = parent.path;
+        alias = recorded ?? parent;
+        if (subsessionKeys(view, peer.name, id).includes(childKey)) {
+          for (const related of cascadeToSubagents(state, child, peer.name, child.session_id))
+            affected.add(related);
+        }
+      }
+    }
+    for (const root of alias ? [session, alias] : [session]) {
+      root.toggle = which;
+      root.toggled_at = now.toISOString();
+      for (const child of cascadeToSubagents(state, root, root.agent, id)) affected.add(child);
+    }
+    for (const s of affected) {
       if (which === "off") {
-        turnedOff.push(s.session_id);
+        turnedOff.push(s);
         if (s.sent) {
           s.retract = "pending";
           retracting = true;
@@ -1406,9 +1452,11 @@ async function toggleSession(
     }
   });
   // A session turned off keeps no copy here of what an agent handed seshi whole.
-  const loaded = turnedOff.length > 0 ? await captureAgent(agent) : undefined;
-  if (loaded) {
-    for (const off of turnedOff) forgetHandedTranscript(hostOf(ctx), loaded, off);
+  for (const name of new Set(turnedOff.map((s) => s.agent))) {
+    const loaded = await captureAgent(name);
+    if (loaded)
+      for (const off of turnedOff)
+        if (off.agent === name) forgetHandedTranscript(hostOf(ctx), loaded, off.session_id);
   }
   appendSpool(
     paths,

@@ -71,6 +71,7 @@ export function sessionHistory(
   });
   const logged = path ? logInfo(agent, host, session, path) : undefined;
   let self = logged ? withFound(session, logged) : session;
+  if (path && self.path !== path) self = { ...self, path };
   const own = path ? scanned(agent, self, path, cache) : { entry: self };
   if (own === undefined) return unreadable(self);
   self = own.entry;
@@ -98,7 +99,8 @@ export function sessionHistory(
     let info: TranscriptInfo | null = null;
     if (log) {
       info = identifyFiled(agent, log, readHead(log), host);
-      if (info?.session_id === parent) entry = withFound(entry, info);
+      if (info?.session_id === parent)
+        entry = withFound(entry.path === log ? entry : { ...entry, path: log }, info);
       else if (entry.parent_session_id === undefined && existsSync(log)) {
         // Its log is there but does not say whose it is (nothing written yet, a first line
         // longer than is read): its own parent is not known, so nothing is decided until it is.

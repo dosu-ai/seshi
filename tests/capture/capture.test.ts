@@ -2401,6 +2401,99 @@ describe("seshi upload (F8.1)", () => {
     ]);
   });
 
+  it.each([
+    ["omp", "pi", false],
+    ["pi", "omp", true],
+  ] as const)(
+    "turning %s off covers a later %s discovery of the same file",
+    async (hookAgent, sweepAgent, titled) => {
+      const id = "01a27b72-0000-7000-8000-0000000000f1";
+      const env = { PI_CODING_AGENT_SESSION_DIR: join(machine.dir, "pi-sessions") };
+      mkdirSync(env.PI_CODING_AGENT_SESSION_DIR);
+      const log = join(env.PI_CODING_AGENT_SESSION_DIR, `2026-12-15T20-44-10-000Z_${id}.jsonl`);
+      writeFileSync(log, ompLog(id, {}, titled));
+      const command = (action: string) =>
+        machine.seshi(["hook", hookAgent, "Command"], {
+          env,
+          stdin: JSON.stringify({
+            session_id: id,
+            transcript_path: log,
+            cwd: project,
+            prompt: `/session-capture ${action}`,
+          }),
+        });
+      const upload = () => machine.seshi(["upload", log, "--json"], { env });
+      expect((await command("off")).code).toBe(0);
+      await upload();
+      const storedAs = (name: string) => getSession(server.instance.store, OWNER, name, id);
+      expect(await storedAs(sweepAgent)).toBeNull();
+      await command("on");
+      await upload();
+      expect((await storedAs(sweepAgent))?.status).toBe("stored");
+      await machine.seshi(["hook", hookAgent, "Stop"], {
+        env,
+        stdin: JSON.stringify({ session_id: id, transcript_path: log, cwd: project }),
+      });
+      await machine.seshi(["daemon", "--once", "--json"], { env });
+      expect((await storedAs(hookAgent))?.status).toBe("stored");
+      if (hookAgent === "pi") {
+        // The sweep knows the new path. The previous pi hook still names
+        // the old location until the user issues the command.
+        const st = state();
+        st.sessions[`pi:${id}`].path = join(machine.dir, "previous", `${id}.jsonl`);
+        writeFileSync(join(stateDir(), "state.json"), JSON.stringify(st));
+      }
+      await command("off");
+      expect(state().sessions[`${hookAgent}:${id}`].path).toBe(log);
+      for (const name of [hookAgent, sweepAgent])
+        expect(state().sessions[`${name}:${id}`]).toMatchObject({
+          toggle: "off",
+          retract: "pending",
+        });
+      await machine.seshi(["daemon", "--once", "--json"], { env });
+      for (const name of [hookAgent, sweepAgent])
+        expect((await storedAs(name))?.status).toBe("redacted");
+    },
+  );
+
+  it.each([false, true])(
+    "retracts an omp child whose matching parent was filed only by pi (stub %s)",
+    async (stub) => {
+      const env = { PI_CODING_AGENT_SESSION_DIR: join(machine.dir, "shared") };
+      mkdirSync(env.PI_CODING_AGENT_SESSION_DIR);
+      const root = "01a27b72-0000-7000-8000-0000000000f5";
+      const child = "01a27b72-0000-7000-8000-0000000000f6";
+      const path = (id: string) =>
+        join(env.PI_CODING_AGENT_SESSION_DIR, `2026-12-15T20-44-10-000Z_${id}.jsonl`);
+      writeFileSync(path(root), ompLog(root, {}, false));
+      writeFileSync(path(child), ompLog(child, { parentSession: path(root) }));
+      const run = await machine.seshi(["upload", path(root), path(child), "--json"], { env });
+      expect(run.code, run.err).toBe(0);
+      expect(state().sessions[`pi:${root}`]?.sent).toBeTruthy();
+      expect(state().sessions[`omp:${root}`]).toBeUndefined();
+      expect((await storedOmp(child))?.status).toBe("stored");
+      if (stub) {
+        const st = state();
+        st.sessions[`omp:${root}`] = {
+          agent: "omp",
+          session_id: root,
+          first_seen: new Date().toISOString(),
+        };
+        writeFileSync(join(stateDir(), "state.json"), JSON.stringify(st));
+      }
+      const off = await machine.seshi(["capture", "off", "--session", root, "--agent", "pi"], {
+        env,
+      });
+      expect(off.code, off.err).toBe(0);
+      expect(state().sessions[`omp:${child}`]?.retract).toBe("pending");
+      await machine.seshi(["daemon", "--once", "--json"], { env });
+      expect((await storedOmp(child))?.status).toBe("redacted");
+      if (stub)
+        expect(state().sessions[`omp:${root}`]).toMatchObject({ path: path(root), toggle: "off" });
+      else expect(state().sessions[`omp:${root}`]).toBeUndefined();
+    },
+  );
+
   it("captures an older Oh My Pi session its hook hands over in a folder it shares with pi as omp's", async () => {
     const id = "01a27b72-0000-7000-8000-0000000000e3";
     const env = { PI_CODING_AGENT_SESSION_DIR: join(machine.dir, "pi-sessions") };
