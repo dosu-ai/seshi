@@ -139,7 +139,10 @@ export const devinAttributes: SpanAttributeMapper = {
     switch (kind) {
       case "user_prompt": {
         const prompt = text(a.string("prompt"));
-        if (prompt !== undefined) out.input = [{ role: "user", content: prompt, timestamp: at }];
+        if (prompt !== undefined) {
+          out.input = [{ role: "user", content: prompt, timestamp: at }];
+          out.input_event = kind;
+        }
         break;
       }
       case "assistant_response": {
