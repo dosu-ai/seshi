@@ -985,6 +985,41 @@ describe("devin-cloud source", () => {
     },
   );
 
+  test("a parent with its repositories stored, let go after failed reads, holds back no child", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: T0, repos: ["github.com/acme/app"] });
+    devin.add("devin-c1", { at: T0 + 1000, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    devin.broken.add("devin-p");
+    devin.touch("devin-p", T0 + 2000);
+    for (let i = 0; i < 5; i++) await ctx.poll();
+    expect(ctx.failures.map((f) => f.session_key)).toEqual(["devin-p"]);
+    devin.touch("devin-c1", T0 + 3000);
+    devin.add("devin-c2", { at: T0 + 4000, updates: childUpdates("p") });
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual([
+      "devin-p",
+      "devin-c1",
+      "devin-c1",
+      "devin-c2",
+    ]);
+  });
+
+  test("a running child of a parent that is let go stays to be read", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: OLD });
+    devin.broken.add("devin-p");
+    devin.add("devin-c0", { at: T0, updates: childUpdates("p") });
+    devin.add("devin-c1", { at: T0 + 1000, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    (devin.sessions.get("devin-c1") as FakeSession).status = "running";
+    for (let i = 0; i < 4; i++) await ctx.poll();
+    expect(ctx.failures[0]?.message).toContain("(devin-c0)");
+    expect(readDevinCloudCursor(ctx.cursor).pending).toEqual(["devin-c1"]);
+  });
+
   test("a rewind reads a parent that was let go, and its children, again", async () => {
     const devin = new FakeDevin();
     devin.add("devin-p", { at: OLD });

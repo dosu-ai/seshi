@@ -90,9 +90,11 @@ interface SessionEntry {
   tries?: number;
   /** Its reads that failed in a row. */
   failures?: number;
-  /** Why it was let go after `READ_ATTEMPTS` failed reads: not read again, as a parent
-   * either, until its activity moves. */
+  /** Why it was let go after `READ_ATTEMPTS` failed reads: not read again, nor as a parent
+   * with no repositories stored, until its activity moves. */
   unread?: string;
+  /** The session whose read it waits for: its parent, or one further up. */
+  waits?: string;
   /** The exclude entry that passed it over: it is never read again. */
   excluded?: string;
   /** The repositories it names (its parent's too), which a child session it starts inherits. */
@@ -125,7 +127,7 @@ export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
   for (const [id, value] of Object.entries(raw.sessions)) {
     if (!isObject(value) || typeof value.at !== "string") throw problem(`session ${id}`);
     const entry: SessionEntry = { at: value.at };
-    for (const key of ["seen", "revision", "excluded", "parent", "unread"] as const) {
+    for (const key of ["seen", "revision", "excluded", "parent", "unread", "waits"] as const) {
       if (typeof value[key] === "string") entry[key] = value[key] as string;
     }
     if (typeof value.complete === "boolean") entry.complete = value.complete;
@@ -364,35 +366,33 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           | { spent: string }
           | { unread: string };
 
-        /** Whether `key` waits on `id`, by the parents the checkpoint records. */
-        const waitsOn = (key: string, id: string) => {
-          const passed = new Set<string>();
-          for (let up = cursor.sessions[key]?.parent; up !== undefined && !passed.has(up); ) {
-            if (up === id) return true;
-            passed.add(up);
-            up = cursor.sessions[up]?.parent;
-          }
-          return false;
+        const seenNow = (key: string, e: SessionEntry) => {
+          const listedAs = listedById.get(key);
+          const seen = listedAs && activity(listedAs);
+          if (seen) e.seen = seen;
         };
-        /** Lets `id` go after its last failed read, until its activity moves, and every session
-         * waiting on it with it, under one notice: none holds the window or the reads.
-         * `child`, being handled, is named here and let go by its caller. */
+        /** Lets `id` go after its last failed read, until its activity moves, and the sessions
+         * waiting for that read with it, under one notice: none holds the window or the reads.
+         * One pending for its own reasons, running say, stays. `child`, being handled, is
+         * named here and let go by its caller. */
         const letGo = async (id: string, entry: SessionEntry, why: string, child?: string) => {
-          const go = (key: string, e: SessionEntry) => {
-            pending.delete(key);
-            delete e.failures;
-            const listedAs = listedById.get(key);
-            const seen = listedAs && activity(listedAs);
-            if (seen) e.seen = seen;
-          };
           tally.unread++;
-          go(id, entry);
+          pending.delete(id);
+          delete entry.failures;
+          seenNow(id, entry);
           entry.unread = why;
-          const waiting = [...pending].filter((k) => k !== child && waitsOn(k, id));
+          const waiting = [...pending].filter(
+            (k) =>
+              k !== child &&
+              cursor.sessions[k]?.waits === id &&
+              listedById.get(k)?.statusEnum !== "running",
+          );
           for (const k of waiting) {
             const e = cursor.sessions[k] as SessionEntry;
             tally.unread++;
-            go(k, e);
+            pending.delete(k);
+            delete e.waits;
+            seenNow(k, e);
             e.at = ctx.now().toISOString();
             released.add(k);
           }
@@ -458,7 +458,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           if (queued.has(parent) && !handled.has(parent)) {
             return behind.has(child) ? { wait: parent } : { first: parent };
           }
-          if (known?.unread !== undefined) return { unread: parent };
           let repos = known?.repos;
           let above = known?.parent;
           let read = false;
@@ -467,6 +466,8 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             const by = ctx.excludedBy?.(matchable(repos));
             if (by !== undefined) return { excluded: by };
           } else {
+            // Let go, and what its children need of it, its repositories, was never stored.
+            if (known?.unread !== undefined) return { unread: parent };
             // Read this poll and failed: the child waits for it.
             if (handled.has(parent)) return { wait: parent };
             const earlier = lookedUp.get(parent);
@@ -540,6 +541,8 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           entry.at = ctx.now().toISOString();
           // Listed again since it was let go: its activity moved.
           delete entry.unread;
+          // It waits again below, if it still does.
+          delete entry.waits;
 
           const exclude = async (by: string) => {
             tally.excluded++;
@@ -553,6 +556,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               "tries",
               "failures",
               "unread",
+              "waits",
             ] as const)
               delete entry[field];
             entry.excluded = by;
@@ -604,6 +608,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               // Its parent, or an ancestor further up.
               const on = "wait" in verdict ? verdict.wait : verdict.spent;
               ctx.log.info(`session ${key}: waits for ${on} to be read`);
+              entry.waits = on;
               pending.add(key);
               return undefined;
             }
@@ -615,7 +620,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               // Let go with it, until its own activity moves.
               tally.unread++;
               pending.delete(key);
-              delete entry.failures;
               const seen = activity(session);
               if (seen) entry.seen = seen;
               ctx.log.info(
