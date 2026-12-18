@@ -142,7 +142,7 @@ describe("Devin CLI's events", () => {
     });
   });
 
-  it("say their content is withheld when Devin's config turns content logging off", () => {
+  it("say their prompts and replies are withheld when Devin's config turns content logging off", () => {
     // disable_user_prompt_logging and disable_tool_logging: the texts gone, their lengths kept.
     const contents = each(groupsOf(fixture("content-off"))).map(([s, g]) => [
       s.name,
@@ -154,8 +154,9 @@ describe("Devin CLI's events", () => {
         ["user_prompt", "withheld"],
         // A reply that was only a tool call: no response, but its reasoning's length.
         ["assistant_response", "withheld"],
-        ["tool_result", "withheld"],
-        ["tool_result", "withheld"],
+        // disable_tool_logging alone leaves prompts and replies to come.
+        ["tool_result", "unknown"],
+        ["tool_result", "unknown"],
         ["assistant_response", "withheld"],
         ["session_end", "unknown"],
       ],

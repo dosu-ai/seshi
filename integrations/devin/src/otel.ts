@@ -78,11 +78,10 @@ function callOf(view: SpanView, part: SpanPart): LlmCall {
 const rejected = (view: SpanView) =>
   /^(reject|den)/i.test(view.attributes.string("decision") ?? "");
 
-/** The lengths Devin keeps for the texts its switches leave out. */
+/** The lengths Devin keeps for the prompts and replies `disable_user_prompt_logging` leaves out. */
 const LENGTHS: Readonly<Record<string, readonly string[]>> = {
   user_prompt: ["prompt_length"],
   assistant_response: ["response_length", "reasoning_length"],
-  tool_result: ["tool_input_size_bytes", "tool_result_size_bytes"],
 };
 
 function hasContent(view: SpanView, kind: string): boolean {
@@ -111,8 +110,9 @@ export const devinAttributes: SpanAttributeMapper = {
     return attr(view, "session.id");
   },
 
-  // A length with no text means Devin's content switches are off; other events say nothing
-  // either way.
+  // A prompt's or reply's length with no text means it was withheld. Other events say nothing
+  // either way, a tool result without its text too: `disable_tool_logging` alone still sends
+  // prompts and replies, so a batch of tool events only is not a metadata-only sender's.
   content(view): SpanContent | undefined {
     const kind = devinKind(view);
     if (kind === undefined) return undefined;
