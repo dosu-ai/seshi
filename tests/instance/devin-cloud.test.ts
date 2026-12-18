@@ -207,6 +207,7 @@ beforeEach(async () => {
       'org_id = "org-1"',
       `api_url = "http://127.0.0.1:${server.port}"`,
       'lookback = "30d"',
+      "full_output = true",
       // The replays are short conversations: the default filter (X4.10) would drop them.
       "filter = { min_chars = 20 }",
     ].join("\n"),

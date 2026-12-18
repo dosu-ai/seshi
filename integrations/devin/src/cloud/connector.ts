@@ -72,7 +72,7 @@ export function readDevinCloudConfig(
     api_url: apiUrlOverride(raw.api_url, DEVIN_CLOUD_SOURCE, "the token") ?? DEFAULT_API,
     lookback,
     max_sessions: max,
-    full_output: raw.full_output !== false,
+    full_output: raw.full_output === true,
   };
 }
 

@@ -271,6 +271,14 @@ const shellWithOutput = (key: string, preview: string): Json[] => [
   ),
 ];
 
+/** A source that downloads full outputs (`full_output = true`). */
+const FULL_OUTPUT: Json = {
+  token: "cog_test",
+  org_id: "org-1",
+  api_url: "https://devin.test",
+  full_output: true,
+};
+
 class FakeContext {
   submitted: Envelope[] = [];
   redactions: (string | undefined)[] = [];
@@ -427,7 +435,7 @@ describe("devin-cloud source", () => {
         ),
       ],
     });
-    const ctx = new FakeContext(devin);
+    const ctx = new FakeContext(devin, FULL_OUTPUT);
     // An entry naming the host matches Devin's bare owner/name.
     ctx.exclude = ["github.com/acme/secret"];
     await ctx.poll();
@@ -441,20 +449,21 @@ describe("devin-cloud source", () => {
     expect(ctx.submitted).toEqual([]);
   });
 
-  test("with full_output off, a session is complete without its downloads", async () => {
+  test("by default nothing is downloaded, and a session is complete with its previews", async () => {
     const devin = new FakeDevin();
     const key = "terminal_contents/devin-a/1.bin";
     devin.add("devin-a", {
       updates: [user("Build it.", 0), ...shellWithOutput(key, "x".repeat(1000))],
     });
-    const ctx = new FakeContext(devin, {
-      token: "cog_test",
-      org_id: "org-1",
-      api_url: "https://devin.test",
-      full_output: false,
-    });
+    devin.contents.set(key, "x".repeat(4000));
+    const ctx = new FakeContext(devin);
     await ctx.poll();
-    expect(ctx.submitted[0]?.idempotency_key.endsWith("~cut")).toBe(false);
+    expect(devin.loads).toBe(0);
+    const sent = ctx.submitted[0] as Envelope;
+    expect(sent.idempotency_key.endsWith("~cut")).toBe(false);
+    expect((sent.payload as { text: string }).text).toContain(
+      JSON.stringify(CUT_OUTPUT).slice(1, -1),
+    );
     expect(readDevinCloudCursor(ctx.cursor).pending).toEqual([]);
     await ctx.poll();
     expect(devin.replays).toEqual(["devin-a"]);
@@ -585,7 +594,7 @@ describe("devin-cloud source", () => {
     });
     devin.contents.set(key, "x".repeat(4000));
     devin.downloads = false;
-    const ctx = new FakeContext(devin);
+    const ctx = new FakeContext(devin, FULL_OUTPUT);
     await ctx.poll();
     const first = ctx.submitted[0] as Envelope;
     expect(first.idempotency_key.endsWith("~cut")).toBe(true);
@@ -724,7 +733,7 @@ describe("devin-cloud source", () => {
     const devin = new FakeDevin();
     devin.add("devin-a", { updates: [user("Build.", 0), ...shellWithOutput("big.bin", "0123")] });
     devin.contents.set("big.bin", `${"h".repeat(10)}${"m".repeat(30)}${"t".repeat(10)}`);
-    const ctx = new FakeContext(devin);
+    const ctx = new FakeContext(devin, FULL_OUTPUT);
     ctx.options = { downloadLimit: 20 };
     await ctx.poll();
     const e = ctx.submitted[0] as Envelope;
@@ -745,7 +754,7 @@ describe("devin-cloud source", () => {
     );
     devin.add("devin-a", { updates: [user("Run.", 0), ...calls] });
     for (const k of ["k1", "k2", "k3"]) devin.contents.set(k, `out ${k}`);
-    const ctx = new FakeContext(devin);
+    const ctx = new FakeContext(devin, FULL_OUTPUT);
     ctx.options = { resourceBatch: 2 };
     await ctx.poll();
     expect(devin.loads).toBe(2);

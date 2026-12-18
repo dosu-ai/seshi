@@ -26,7 +26,7 @@ no transcript is written there, and the Devin CLI keeps no local copy of a cloud
    # interval = "5m"       # how often it polls
    # lookback = "25h"      # how far back the first poll looks
    # max_sessions = 20     # sessions after which a poll reads no more
-   # full_output = true    # download full command output and edited files
+   # full_output = false   # download full command output and edited files
    # visibility = "owner"  # default: default_visibility (org)
    ```
 
@@ -45,14 +45,17 @@ A session is read once it stops running and has new activity since it was last r
 session does not wake it or count as activity in Devin. Each read sends the whole session: it is
 appended to what is stored when it extends it, and replaces it when it does not.
 
-Devin's replay holds only the first 1,000 characters of a command's output. With `full_output`,
-the source downloads the full output, and each edited file before and after the edit, through
-`_cognition.ai/resource/load`, the call Devin's web app uses. It is not in Devin's published API
-and may change. When a download fails, the stored output is the start Devin sent, ending with a
-note that the rest was not downloaded, and the session is read again on the next few polls,
-then kept as it is. With `full_output = false`, that start, with the same note, is what is kept.
-A download longer than 1,000,000 characters keeps its first and last 500,000; an edited file
-that large is named without its change.
+Devin's replay holds only the first 1,000 characters of a command's output, and for some edits
+only links to the files. By default the source stores that start, ending with a note that the
+rest was not downloaded, and names such an edit without its change.
+
+`full_output = true` downloads the full output, and each edited file before and after the edit,
+through `_cognition.ai/resource/load`, the call Devin's web app uses. It is not in Devin's
+published API, so it is off by default: should Devin change it, every session would be stored
+without its outputs and read again on the next few polls. When a download fails, the stored
+output is the start Devin sent, with the same note, and the session is read again on the next
+few polls, then kept as it is. A download longer than 1,000,000 characters keeps its first and
+last 500,000; an edited file that large is named without its change.
 
 ## The org's exclude and redaction lists
 

@@ -255,9 +255,9 @@ export const devinCloudSource = z
       .describe("Sessions after which a poll reads no more; the rest wait for the next poll."),
     full_output: z
       .boolean()
-      .default(true)
+      .default(false)
       .describe(
-        "Also download each command's full output and each edited file, which Devin's replay only links to.",
+        "Also download each command's full output and each edited file, which Devin's replay only links to, through a call outside Devin's published API.",
       ),
   })
   .describe("Devin Cloud sessions, replayed through Devin's ACP endpoint.");

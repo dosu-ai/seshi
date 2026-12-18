@@ -2349,8 +2349,8 @@
                 "maximum": 200
               },
               "full_output": {
-                "default": true,
-                "description": "Also download each command's full output and each edited file, which Devin's replay only links to.",
+                "default": false,
+                "description": "Also download each command's full output and each edited file, which Devin's replay only links to, through a call outside Devin's published API.",
                 "type": "boolean"
               }
             },
