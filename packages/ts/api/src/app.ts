@@ -459,10 +459,11 @@ function intParam(url: URL, name: string, fallback: number, max: number): number
   return Math.min(n, max);
 }
 
-/** A query parameter that is a date or an RFC 3339 time with its offset, as RFC 3339. */
+/** A query parameter that is a date or an RFC 3339 time with its offset, as RFC 3339; empty is
+ * absent, as in the search routes. */
 function timeParam(url: URL, name: string): string | undefined {
   const raw = url.searchParams.get(name);
-  if (raw === null) return undefined;
+  if (raw === null || raw === "") return undefined;
   const at = parseTime(raw);
   if (at === undefined) {
     throw new HttpError(400, "bad_query", `${name} is not a date or a time with its offset`);

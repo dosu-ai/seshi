@@ -229,15 +229,17 @@ export class StoreSeshi implements Seshi {
   }
 
   async changes(options: ReadChangesOptions = {}): Promise<ChangesPage> {
-    if (options.since === undefined) return readChanges(this.store, this.owner, options);
-    // As the server's route reads it: not July 2001 for `7`, nor this machine's time zone.
-    const at = parseTime(options.since);
+    // As the server's route reads it: empty is absent, `7` is not July 2001, and a time is not
+    // in this machine's time zone.
+    const { since, ...rest } = options;
+    if (since === undefined || since === "") return readChanges(this.store, this.owner, rest);
+    const at = parseTime(since);
     if (at === undefined) {
       throw new StoreError(
-        `since must be a date or an RFC 3339 time with its offset, not ${JSON.stringify(options.since)}`,
+        `since must be a date or an RFC 3339 time with its offset, not ${JSON.stringify(since)}`,
       );
     }
-    return readChanges(this.store, this.owner, { ...options, since: new Date(at).toISOString() });
+    return readChanges(this.store, this.owner, { ...rest, since: new Date(at).toISOString() });
   }
 
   async me(): Promise<Identity> {

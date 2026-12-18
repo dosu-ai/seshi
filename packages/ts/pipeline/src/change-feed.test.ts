@@ -209,10 +209,11 @@ describe("change entries before the pointer (decision 7 of 18)", () => {
 });
 
 describe("reading the feed from a time", () => {
-  it("takes a date or a time with its offset, and refuses anything else", async () => {
+  it("takes a date or a time with its offset, empty as none, and refuses anything else", async () => {
     await db().ingest({ format: "trajectory", session_id: "s1", transcript: log("a") });
     expect((await db().changes({ since: "2026-01-01" })).entries).toHaveLength(1);
     expect((await db().changes({ since: "2099-01-01T00:00:00Z" })).entries).toEqual([]);
+    expect((await db().changes({ since: "" })).entries).toHaveLength(1);
     // Not July 2001, nor a time in whatever zone this machine is in.
     for (const since of ["7", "2026-01-01T10:00:00"]) {
       await expect(db().changes({ since }), since).rejects.toThrow(StoreError);
