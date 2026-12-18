@@ -69,6 +69,12 @@ function threadCapture(payload: unknown, event: string): HookCapture {
   };
 }
 
+/** The thread a rollout's file name ends in (`rollout-<time>-<thread id>.jsonl`). */
+function rolloutThread(path: string | undefined): string | undefined {
+  const name = path ? basename(path) : "";
+  return /^rollout-.+-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i.exec(name)?.[1];
+}
+
 /** Enough of a rollout for its `session_meta` line, often 20-30 KB. */
 function readStart(path: string, bytes = 256 * 1024): string {
   let fd: number | undefined;
@@ -107,16 +113,20 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
       if (!thread) throw new Error(`${AGENT}: SubagentStop has no agent_id`);
       const path = stringField(object, "agent_transcript_path");
       const cwd = stringField(object, "cwd");
-      // The payload names only the main session, not a nested subagent's parent: a stand-in
-      // when the rollout can't say.
+      // `session_id` is the main session even for a subagent another one started; that one's
+      // rollout is `transcript_path`. The subagent's own rollout says best, then that; the main
+      // session is a stand-in.
       const own = path ? identifyRollout(path, readStart(path)) : null;
       const root = stringField(object, "session_id");
+      const above = rolloutThread(stringField(object, "transcript_path"));
       const parent =
         own?.session_id === thread && own.parent_session_id
           ? { parent_session_id: own.parent_session_id }
-          : root && root !== thread
-            ? { parent_session_id: root, parent_stand_in: true as const }
-            : {};
+          : above && above !== thread && above !== root
+            ? { parent_session_id: above }
+            : root && root !== thread
+              ? { parent_session_id: root, parent_stand_in: true as const }
+              : {};
       return {
         captures: [
           {

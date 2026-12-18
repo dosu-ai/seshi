@@ -119,11 +119,25 @@ describe("Codex's turn and session hooks", () => {
       cwd: "/Users/dev/code/app",
       parent_session_id: parent,
     });
-    // A rollout that is another thread's says nothing of this one's parent.
-    expect(stop("t4")?.captures[0]).toMatchObject({
-      parent_session_id: sent.session_id,
-      parent_stand_in: true,
+    // A rollout that is another thread's says nothing of this one's parent; the payload's
+    // `transcript_path`, the rollout of the subagent that started it, does.
+    expect(stop("t4")?.captures[0]).toMatchObject({ parent_session_id: parent });
+    expect(stop("t4")?.captures[0]).not.toHaveProperty("parent_stand_in");
+  });
+
+  it("takes a nested subagent's parent from the payload when its rollout can't be read", () => {
+    const sub = hookHandler(CODEX_CAPTURE, "SubagentStop");
+    const sent = payload("subagent-stop-nested");
+    expect(sub?.parse(sent, host)?.captures[0]).toEqual({
+      session_id: sent.agent_id,
+      transcript_path: sent.agent_transcript_path,
+      cwd: "/Users/dev/code/app",
+      parent_session_id: payload("subagent-stop").agent_id,
     });
+    // A path that is no rollout names no thread: the main session stands in.
+    expect(
+      sub?.parse({ ...sent, transcript_path: "/tmp/notes.jsonl" }, host)?.captures[0],
+    ).toMatchObject({ parent_session_id: sent.session_id, parent_stand_in: true });
   });
 
   it("captures the rest of a session when it ends, marked final", () => {
