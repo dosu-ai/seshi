@@ -2424,6 +2424,26 @@ describe("seshi upload (F8.1)", () => {
         });
       const upload = () => machine.seshi(["upload", log, "--json"], { env });
       expect((await command("off")).code).toBe(0);
+      const status = await machine.seshi(
+        ["capture", "status", "--session", id, "--agent", sweepAgent, "--json"],
+        { env },
+      );
+      expect(JSON.parse(status.out).session.capture).toBe(false);
+      const before = state();
+      const stale = state();
+      stale.sessions[`${sweepAgent}:${id}`] = {
+        agent: sweepAgent,
+        session_id: id,
+        first_seen: new Date().toISOString(),
+        path: join(machine.dir, "old", `${id}.jsonl`),
+      };
+      writeFileSync(join(stateDir(), "state.json"), JSON.stringify(stale));
+      const line = await machine.seshi(["statusline", "--agent", sweepAgent, "--json"], {
+        env,
+        stdin: JSON.stringify({ session_id: id, cwd: project }),
+      });
+      expect(JSON.parse(line.out).capturing).toBe(false);
+      writeFileSync(join(stateDir(), "state.json"), JSON.stringify(before));
       await upload();
       const storedAs = (name: string) => getSession(server.instance.store, OWNER, name, id);
       expect(await storedAs(sweepAgent)).toBeNull();
@@ -2486,7 +2506,18 @@ describe("seshi upload (F8.1)", () => {
       });
       expect(off.code, off.err).toBe(0);
       expect(state().sessions[`omp:${child}`]?.retract).toBe("pending");
-      await machine.seshi(["daemon", "--once", "--json"], { env });
+      const status = await machine.seshi(
+        ["capture", "status", "--session", child, "--agent", "omp", "--json"],
+        { env },
+      );
+      expect(JSON.parse(status.out).session.capture).toBe(false);
+      const line = await machine.seshi(["statusline", "--agent", "omp", "--json"], {
+        env,
+        stdin: JSON.stringify({ session_id: child, cwd: project }),
+      });
+      expect(JSON.parse(line.out).capturing).toBe(false);
+      const pass = await machine.seshi(["daemon", "--once", "--json"], { env });
+      expect(JSON.parse(pass.out).queued).toBe(0);
       expect((await storedOmp(child))?.status).toBe("redacted");
       if (stub)
         expect(state().sessions[`omp:${root}`]).toMatchObject({ path: path(root), toggle: "off" });

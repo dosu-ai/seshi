@@ -1060,13 +1060,17 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     const which = resolveSession(args, state, ctx.env, cwd, now, tracedSessions(ctx));
     if (typeof which === "string") return helpOrUsageError(ctx, json, which, USAGE);
     const known = state.sessions[sessionKey(which.agent, which.id)];
+    const { state: view, session: subject } =
+      which.agent === "pi" || which.agent === "omp"
+        ? await (await import("./pi-status")).piStatus(state, host, which.agent, which.id)
+        : { state, session: known };
     session = {
       ...which,
       ...(known ? { state: known } : {}),
       decision: judge(
-        known?.cwd ?? cwd,
-        stateFacts(state, which.agent, known, now),
-        otherFolders(state, which.agent, known, known?.cwd ?? cwd),
+        subject?.cwd ?? cwd,
+        stateFacts(view, which.agent, subject, now),
+        otherFolders(view, which.agent, subject, subject?.cwd ?? cwd),
       ),
     };
   }
@@ -1426,7 +1430,9 @@ async function toggleSession(
         const parent = view.sessions[peerKey];
         if (!parent?.path || piAlias(state, peer.name, parent) !== session) continue;
         if (recorded && !recorded.path) recorded.path = parent.path;
-        alias = recorded ?? parent;
+        // The original session owns the toggle. A reconstructed parent
+        // exists only in this view and must never be queued as a new log.
+        alias = recorded;
         if (subsessionKeys(view, peer.name, id).includes(childKey)) {
           for (const related of cascadeToSubagents(state, child, peer.name, child.session_id))
             affected.add(related);

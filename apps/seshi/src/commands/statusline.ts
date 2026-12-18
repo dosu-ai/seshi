@@ -167,6 +167,10 @@ export async function run(ctx: CommandContext): Promise<number> {
       : undefined;
   const key = session ? sessionKey(agent, session) : undefined;
   const known = key ? state?.sessions[key] : undefined;
+  const { state: view, session: subject } =
+    state && session && (agent === "pi" || agent === "omp")
+      ? await (await import("./pi-status")).piStatus(state, host, agent, session)
+      : { state, session: known };
   const cwd = editor
     ? (known?.cwd ?? (folders[0] as string))
     : (typeof payload.cwd === "string" && payload.cwd) ||
@@ -179,8 +183,8 @@ export async function run(ctx: CommandContext): Promise<number> {
       rules: snapshot.rules,
       ...(snapshot.error ? { rulesError: snapshot.error } : {}),
       place: placeOf(cwd),
-      ...(state ? stateFacts(state, agent, known, now) : {}),
-      seen: otherFolders(state, agent, known, cwd).map(placeOf),
+      ...(view ? stateFacts(view, agent, subject, now) : {}),
+      seen: otherFolders(view, agent, subject, cwd).map(placeOf),
     },
     host.platform,
   );
