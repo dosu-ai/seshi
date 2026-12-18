@@ -60,8 +60,9 @@ sign-in, which nothing in the job can stop; the action warns when it finds seshi
   the action is pinned to a commit, the latest), never using a seshi already on the runner, and
   signs in, in a config folder of its own for each use, so it leaves any other seshi sign-in on
   the runner alone. The installer and seshi find the system's own tools (`/usr/bin`, `/bin`)
-  ahead of the job's `PATH`. `server` takes an https URL (plain http only to this machine), and
-  `base-url`, a mirror of seshi's releases, an https or `file:` one.
+  ahead of the job's `PATH`: on a self-hosted Mac without the Command Line Tools, that `git` is
+  Apple's stub, so sessions carry no git name or email. `server` takes an https URL (plain http
+  only to this machine), and `base-url`, a mirror of seshi's releases, an https or `file:` one.
 - Pinned to a commit or a branch, set `version` too: the latest release can be older than the
   action, and a seshi too old for it (one whose `seshi upload` takes no `--in`) uploads nothing,
   with a warning.
