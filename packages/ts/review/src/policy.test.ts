@@ -237,9 +237,15 @@ describe("loadPolicy", () => {
       endpoint: "https://openrouter.ai",
     });
     const questions = (policy.decision.provider as OpenRouterDecisions).questions;
-    expect(Object.keys(questions)).toEqual(["label", "remove_0", "remove_1", "remove_2"]);
+    expect(Object.keys(questions)).toEqual([
+      "label",
+      "drop_hr",
+      "remove_0",
+      "remove_1",
+      "remove_2",
+    ]);
     expect(questions.label?.instructions).toContain("Choose redact only for specific text");
-    expect(policy.maxInputChars).toBe(350_000);
+    expect(policy.maxInputChars).toBe(400_000);
   });
 
   it("refuses an openrouter-decisions prompt too long for one question", async () => {

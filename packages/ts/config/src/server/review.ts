@@ -92,9 +92,9 @@ export const DEFAULT_LONG_CONTEXT_TIMEOUT_MS = 30_000;
  * question, and 40,000 characters stayed under it on the densest parts measured. */
 export const TYPESAFE_SHORT_CONTEXT_CHARS = 40_000;
 
-/** Record text per call to openrouter-decisions: raven-1 leaked no needle in parts up to 525,000
- * characters (about 160k tokens) and leaked at 700,000, so parts stay well under that. */
-export const OPENROUTER_PART_CHARS = 350_000;
+/** Record text per call to openrouter-decisions (about 125k tokens): raven-1 leaked no needle in
+ * parts up to 525,000 characters and leaked at 700,000. */
+export const OPENROUTER_PART_CHARS = 400_000;
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 

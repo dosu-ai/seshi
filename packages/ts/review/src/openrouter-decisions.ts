@@ -17,6 +17,7 @@ import type { ReviewCategory } from "@seshi/config";
 import {
   DECISION_LABELS,
   type DecisionLabel,
+  HR_DROP_QUESTION,
   LABEL_DESCRIPTIONS,
   noulQuestions,
   OPENROUTER_MAX_QUESTIONS,
@@ -104,6 +105,9 @@ export function openRouterQuestions(options: {
       : options.questions === "hybrid"
         ? {
             ...label,
+            ...((options.dropWhen ?? []).length === 0
+              ? { drop_hr: { type: "noul" as const, instructions: HR_DROP_QUESTION } }
+              : {}),
             ...Object.fromEntries(Object.entries(nouls()).filter(([k]) => k.startsWith("remove_"))),
           }
         : label;

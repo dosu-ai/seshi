@@ -68,16 +68,17 @@ function arm(name: string): Arm {
         partChars: 100_000,
       };
     case "jev":
+    case "jev-long":
       return {
         provider: new TypeSafeDecision({
           model: "jev-latest",
           apiKey: env("TYPESAFE_API_KEY"),
           baseUrl: "https://api.typesafe.ai",
           instructions: decisionModelInstructions(policy.dropWhen, policy.categories),
-          longContext: false,
+          longContext: name === "jev-long",
         }),
         thresholds: { drop: 0.85, redact: 0.5 },
-        partChars: 40_000,
+        partChars: name === "jev-long" ? 100_000 : 40_000,
       };
     case "gemini":
       return {

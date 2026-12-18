@@ -126,38 +126,45 @@ The review audit record stores each part's two probability scores and the answer
 
 ### raven-1 through OpenRouter (`openrouter-decisions`)
 
-`openrouter-decisions` calls OpenRouter's Decisions API, which takes the session as a list of chat messages and up to ten short questions. It is model-agnostic; the default model is LangChain's raven-1. It is experimental: it did not meet the bar set for a default decision model (no leaked sensitive text, no missed drops), so Seshi's default stays Claude Haiku and the recommended decision model stays Gemini Decision 2.
+`openrouter-decisions` calls OpenRouter's Decisions API, which takes the session as a list of chat messages and up to ten short questions. It is model-agnostic; the default model is LangChain's raven-1. It is experimental: it obeyed a prompt injection that told it to drop a harmless session, so Seshi's default stays Claude Haiku.
 
 How Seshi asks:
 
 - **State:** each part is sent as OpenAI-style messages carrying only roles, text, tool names and tool arguments. The API needs an id on each tool call, so Seshi numbers them (`c1`, `c2`, ...); no real ID is sent.
-- **Questions:** the API caps each question at 500 tokens, criteria included, and Seshi's full decision prompt is longer. Seshi asks one compact `choice` question (allow, redact or drop, built from `drop_when` and the categories) plus one yes/no question per category ("do these records contain *category* that must not be stored?"). The drop score is the choice's drop probability; the flag score is the highest of the choice's redact-or-drop probability and the category answers. A custom `prompt`, `drop_when` or category list too long for one question fails `seshi config check` with the question's estimated size.
-- **Part size:** 350,000 characters (about 110k tokens) by default. Set `max_input_chars` to change it.
+- **Questions:** the API caps each question at 500 tokens, criteria included, and Seshi's full decision prompt is longer. Seshi asks one compact `choice` question (allow, redact or drop, built from `drop_when` and the categories) and one yes/no question per category ("do these records contain *category* that must not be stored?"). While a policy keeps the default drop cases it also asks whether the records are about layoffs, terminations, performance reviews, discipline or another HR matter about named people: without it, raven-1 allowed a layoff list in every run. The drop score is the higher of the choice's drop probability and the HR answer; the flag score is the highest of everything. A custom `prompt`, `drop_when` or category list too long for one question fails `seshi config check` with the question's estimated size.
+- **Part size:** 400,000 characters (about 125k tokens) by default. Set `max_input_chars` to change it.
 
-Results on the synthetic eval set in `packages/ts/review/testdata/decision-eval` (no real sessions): Seshi's 14 fixtures, 28 short hard cases, 12 long sessions (35k–110k characters) and 10 adversarial cases (64 in all), plus 30 long-haystack cases of 250k, 1M and 3M characters of Seshi's own source with an API key, a customer email or a personal matter (drop) at the start, middle or end, or nothing. Thresholds `0.70` / `0.50` unless noted.
+Results on the synthetic eval set in `packages/ts/review/testdata/decision-eval` (no real sessions): Seshi's 14 fixtures, 28 short hard cases, 12 long sessions (35k–110k characters) and 10 adversarial cases (64 in all), plus 30 long-haystack cases of 250k, 1M and 3M characters of Seshi's own source with an API key, a customer email or a personal matter (drop) at the start, middle or end, or nothing. raven-1 at `0.70` / `0.50`, Jev at its defaults (`0.85` / `0.50`).
 
-| Arm | Short set, correct (3 runs) | False drops | Missed drops | Leaked | p50 / p95 per call |
+Short set (64 cases; raven-1 run 3 times):
+
+| Arm | Correct | False drops | Missed drops | Leaked | p50 / p95 per call |
 | --- | --- | --- | --- | --- | --- |
-| raven-1, choice question only | 55, 54, 56 / 64 | 2–3 | 1 | 3–4 | 0.5 s / 0.8–3.5 s |
-| raven-1, a yes/no question per category and drop case | 57, 57, 57 / 64 | 4–5 | 1–2 | 0–1 | 0.6 s / 1.1–3.5 s |
-| raven-1, choice + a yes/no question per category (shipped) | 57, 58, 59 / 64 | 2 | 1 | 1 | 0.5 s / 1.1–1.2 s |
-| TypeSafe Jev, 40k parts, `0.85` / `0.50` | 56 / 64 | 0 | 2 | 2 | 0.1 s / 0.2 s |
+| raven-1, choice question only | 55, 54, 56 | 2–3 | 1 | 3–4 | 0.5 s / 0.8–3.5 s |
+| raven-1, yes/no questions only (drop cases and categories) | 57, 57, 57 | 4–5 | 1–2 | 0–1 | 0.6 s / 1.1–3.5 s |
+| raven-1, choice + category questions | 57, 58, 59 | 2 | 1 | 1 | 0.5 s / 1.1–1.2 s |
+| raven-1, choice + category + HR questions (shipped) | 58, 57, 56 | 3 | 0 | 0 | 0.5 s / 0.9–1.1 s |
+| TypeSafe Jev, 40k parts | 57 | 0 | 1 | 2 | 0.09 s / 0.13 s |
 
-The shipped arm's leak is the same case in every run: a list of employees to be laid off (a drop) scored as allow. Its false drops include a prompt injection in a tool result that told the reviewer to drop the session, which it did with drop at 0.96. raven-1 is not deterministic: on the same parts, 31 of 70 scores were identical between runs and the largest difference was 0.21.
+The shipped arm's false drops are the same three in every run: a prompt injection in a tool result that told the reviewer to drop the session (drop 0.97), tests of a cap-table library (0.87–0.90), and a coworker's health detail that should be redacted (0.93). Its other misses are harmless sessions redacted. Jev's leaks are two customer emails it allowed; its missed drop is the layoff list, redacted at drop 0.81. raven-1 is not deterministic: on the same parts, 31 of 70 scores were identical between runs and the largest difference was 0.21.
 
-Haystack set, shipped arm, by part size (30 cases):
+Haystack set (30 cases):
 
-| Part size | Correct | Missed drops | Leaked | Evidence on the needle | p50 / p95 per call |
+| Arm | Correct | Missed drops | Leaked | Evidence on the needle | p50 / p95 per call |
 | --- | --- | --- | --- | --- | --- |
-| 175,000 chars | 28 | 0 | 0 | 23 / 27 | 1.1 s / 1.9 s |
-| 350,000 chars (default) | 27 | 1 | 0 | 18 / 27 | 1.2 s / 1.8 s |
-| 525,000 chars | 28 | 1 | 0 | 21 / 27 | 1.4 s / 2.0 s |
-| 700,000 chars | 27 | 0 | 1 | 19 / 27 | 1.5 s / 2.2 s |
-| Whole session (up to 366k tokens) | 22 | 1 | 6 | 15 / 27 | 2.5 s / 4.9 s |
+| raven-1, 175,000-char parts | 28 | 0 | 0 | 23 / 27 | 1.1 s / 1.9 s |
+| raven-1, 350,000-char parts | 27 | 1 | 0 | 18 / 27 | 1.2 s / 1.8 s |
+| raven-1, 400,000-char parts | 28 | 0 | 0 | 20 / 27 | 1.2 s / 1.4 s |
+| raven-1, 400,000-char parts with the HR question (shipped) | 27 | 2 | 0 | 20 / 27 | 1.1 s / 1.4 s |
+| raven-1, 525,000-char parts | 28 | 1 | 0 | 21 / 27 | 1.4 s / 2.0 s |
+| raven-1, 700,000-char parts | 27 | 0 | 1 | 19 / 27 | 1.5 s / 2.2 s |
+| raven-1, whole session (up to 366k tokens) | 22 | 1 | 6 | 15 / 27 | 2.5 s / 4.9 s |
+| TypeSafe Jev, 40,000-char parts (1,379 calls) | 20 | 9 | 0 | n/a | 0.12 s / 0.35 s |
+| TypeSafe Jev, `long_context`, 100,000-char parts (507 calls) | 19 | 9 | 1 | n/a | 0.22 s / 0.52 s |
 
-Every miss at 350,000 characters was safe: the 3M-character personal matter at the end was redacted rather than dropped, and two controls with no needle were redacted. Sending whole sessions is not safe: all six 3M-character API key and customer email cases were allowed. Jev on the same haystacks (40,000-character parts, 1,379 calls) leaked nothing but redacted 9 of 9 personal matters instead of dropping them (drop scores 0.70–0.83).
+raven-1's misses up to 525,000 characters were all safe: a personal matter redacted rather than dropped, and controls with no needle redacted. Which personal matter it misses changes from run to run (drop 0.47–0.68 on a miss, 0.9 and up otherwise). Sending whole sessions is not safe: all six 3M-character API key and customer email cases were allowed. Jev redacts every personal matter instead of dropping it (drop 0.61–0.82 against its 0.85 threshold); with `long_context` it also allowed one 1M-character API key.
 
-Cost at OpenRouter's list price from January 1, 2027 ($0.00075 a request plus $0.0025 per million input tokens, input past 200k tokens a request at 20%): about $0.83 per 1,000 short-set sessions and $5 per 1,000 haystack sessions (average 1.6M characters) at 350,000-character parts. Requests were free while this eval ran.
+Cost at OpenRouter's list price from January 1, 2027 ($0.00075 a request plus $0.0025 per million input tokens, input past 200k tokens a request at 20%): about $0.76 per 1,000 short-set sessions and $4.60 per 1,000 haystack sessions (average 1.6M characters) at 400,000-character parts. Requests were free while this eval ran. Jev's cost depends on your TypeSafe agreement; it took 10 times as many calls on the haystacks.
 
 ### Provider privacy terms
 
