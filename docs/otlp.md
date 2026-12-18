@@ -122,9 +122,7 @@ If a Claude Code session still has no content when its `quiet_period` expires (f
 
 Devin CLI exports its events as OTLP logs: prompts, replies with the model's reasoning, model requests, and tool calls with their output. Seshi stores one session per Devin session, including its subagents. Devin names a session uniquely on one install only, and the export does not say which install sent it, so one member's sessions of the same name on two machines are stored as one. Only local sessions are exported: a `devin --cloud` session sends nothing this way, and whether a team's `otel_export_configs` reaches Devin's cloud machines is untested.
 
-1. **Choose who can read the sessions.** A service token with `sessions:write` can also list and read sessions owned by that service, including owner-only sessions. Separate tokens for the same service share that access. For a team, keep the token on a trusted collector that forwards logs to Seshi. Configure clients to authenticate to the collector individually. Never distribute the Seshi service token through the team's `otel_export_configs`.
-
-   For direct export from a single trusted client, follow steps 1 and 2 of [Set up a Claude Console destination](#set-up-a-claude-console-destination). Give each user a separate source and service identity.
+1. **Choose a service identity.** Every `sessions:write` token for a service can read all sessions that service owns, including owner-only sessions. For teams, keep the token on a trusted collector and authenticate clients individually. For direct export, [create a separate source and service per user](#set-up-a-claude-console-destination).
 
 2. **Turn on the export in Devin's config.** For direct export, add an `otel` block to `~/.config/devin/config.json`. The `OTEL_EXPORTER_OTLP_*` variables alone do not turn it on.
 
