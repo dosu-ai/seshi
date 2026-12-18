@@ -185,6 +185,7 @@ export function rewindDevinCloud(cursor: Cursor | null, since: Date): Cursor {
     delete entry.seen;
     delete entry.revision;
     delete entry.complete;
+    delete entry.tries;
   }
   return current as unknown as Cursor;
 }

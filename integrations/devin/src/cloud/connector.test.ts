@@ -1264,6 +1264,24 @@ describe("devin-cloud source", () => {
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c"]);
   });
 
+  test("a rewind gives a session sent without some output its polls for it again", async () => {
+    const devin = new FakeDevin();
+    const key = "terminal_contents/devin-a/1.bin";
+    devin.add("devin-a", {
+      updates: [user("Build it.", 0), ...shellWithOutput(key, "x".repeat(1000))],
+    });
+    devin.downloads = false;
+    const ctx = new FakeContext(devin, FULL_OUTPUT);
+    for (let i = 0; i < 4; i++) await ctx.poll();
+    expect(readDevinCloudCursor(ctx.cursor).sessions["devin-a"]?.tries).toBe(4);
+    ctx.cursor = rewindDevinCloud(ctx.cursor, new Date(T0 - 60_000));
+    expect(readDevinCloudCursor(ctx.cursor).sessions["devin-a"]?.tries).toBeUndefined();
+    await ctx.poll();
+    const cursor = readDevinCloudCursor(ctx.cursor);
+    expect(cursor.sessions["devin-a"]?.tries).toBe(1);
+    expect(cursor.pending).toEqual(["devin-a"]);
+  });
+
   test("a rewind of a checkpoint this version cannot read keeps its excluded sessions", async () => {
     const devin = new FakeDevin();
     devin.add("devin-x", { repos: ["github.com/acme/secret"] });
