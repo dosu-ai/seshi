@@ -34,7 +34,7 @@ Each result lists the session (format, session ID, owner, repository, branch, la
 | `--model <name>` | Restrict to sessions that called this model at any point. |
 | `--role <role,…>` | Restrict to specific event roles: `user`, `assistant`, `reasoning`, `tool_call`, `tool_result`, `system`, `observation` (for example, `--role tool_result` searches tool output only). |
 | `--label <key>=<value>` | Restrict to sessions with an exact [label](config.md#labels) match (`--label dosu.project=github.com/acme/app`). Repeat to require multiple labels (AND). |
-| `--since`, `--until` | Restrict to records within a time range: date (`2026-11-01`), RFC 3339 timestamp, or relative age (`7d`, `12h`). |
+| `--since`, `--until` | Restrict to records within a time range: date (`2026-11-01`), RFC 3339 timestamp with its offset (`2026-11-01T10:00:00Z`), or relative age (`7d`, `12h`). |
 | `--sort relevance\|recent` | Sort by BM25 relevance (default) or most recently active session first. |
 | `--limit <n>`, `--matches <n>`, `--cursor <c>` | Sessions per page (`20`, max `100`), matching records per session (`3`, max `20`), and pagination cursor. |
 
@@ -81,7 +81,7 @@ Pass the `seq` number returned by `seshi search` (or the MCP `search` tool) to `
 
 `seshi sessions recent` (`GET /v1/search/sessions`) lists readable sessions from the search index that overlap a time window, ordered newest-first by last write time.
 
-- **Window:** Defaults to the last 7 days; override with `--since` and `--until` (date, RFC 3339 timestamp, or relative age). A session overlaps the window if it started before the window's end and ended after its start (using its first/last event timestamps, or last update time if events carry no timestamps).
+- **Window:** Defaults to the last 7 days; override with `--since` and `--until` (date, RFC 3339 timestamp with its offset, or relative age). A session overlaps the window if it started before the window's end and ended after its start (using its first/last event timestamps, or last update time if events carry no timestamps).
 - **Filtering and pagination:** Accepts `--owner`, `--agent`, `--repo`, `--branch`, `--harness`, `--model`, `--label`, `--source`, `--limit` (`20`, max `100`), and `--after <cursor>`. Every session is verified against live bucket metadata before being returned.
 
 ### Reading events (`seshi sessions read`)
