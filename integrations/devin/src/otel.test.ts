@@ -142,25 +142,17 @@ describe("Devin CLI's events", () => {
     });
   });
 
-  it("say their prompts and replies are withheld when Devin's config turns content logging off", () => {
+  it("say nothing either way of what Devin's config leaves out, though it keeps the lengths", () => {
     // disable_user_prompt_logging and disable_tool_logging: the texts gone, their lengths kept.
-    const contents = each(groupsOf(fixture("content-off"))).map(([s, g]) => [
-      s.name,
+    const contents = each(groupsOf(fixture("content-off"))).map(([s, g]) =>
       adapter.content(s, g.resource),
-    ]);
-    expect(contents.filter(([name]) => name !== "tool_decision" && name !== "api_request")).toEqual(
-      [
-        ["session_start", "unknown"],
-        ["user_prompt", "withheld"],
-        // A reply that was only a tool call: no response, but its reasoning's length.
-        ["assistant_response", "withheld"],
-        // disable_tool_logging alone leaves prompts and replies to come.
-        ["tool_result", "unknown"],
-        ["tool_result", "unknown"],
-        ["assistant_response", "withheld"],
-        ["session_end", "unknown"],
-      ],
     );
+    expect(new Set(contents)).toEqual(new Set(["unknown"]));
+    // With content, the prompt, the replies and the tool results carry it.
+    const present = each(groupsOf(raw()))
+      .filter(([s, g]) => adapter.content(s, g.resource) === "present")
+      .map(([s]) => s.name);
+    expect(new Set(present)).toEqual(new Set(["user_prompt", "assistant_response", "tool_result"]));
   });
 });
 

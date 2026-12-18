@@ -1,12 +1,12 @@
 /** Devin CLI's OpenTelemetry events through `POST /otlp/v1/logs` with its content switches off
- * (`integrations/devin/testdata/otel/README.md`): what the receiver takes, and what it refuses
- * as a metadata-only sender's (F4.5). */
+ * (`integrations/devin/testdata/otel/README.md`): each batch is taken, and a session that never
+ * carried content is dropped once quiet (F4.5). */
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createApp, METADATA_ONLY_MESSAGE } from "@seshi/api";
+import { createApp } from "@seshi/api";
 import type { Instance } from "@seshi/instance";
-import { archiveId, listSpans } from "@seshi/store";
+import { archiveId, listSpans, readHealth, readMetadata } from "@seshi/store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bootInstance } from "../tooling/instance";
 import { ROOT } from "../tooling/testdata";
@@ -19,7 +19,6 @@ const fixture = (name: string): any =>
 const SESSION = "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow";
 const OWNER = "svc:devin";
 const ARCHIVE = archiveId(OWNER, "otlp-genai", SESSION);
-const TOOL_EVENTS = new Set(["api_request", "tool_decision", "tool_result"]);
 
 let booted: Awaited<ReturnType<typeof bootInstance>>;
 let instance: Instance;
@@ -63,14 +62,14 @@ interface LogRecord {
 const eventOf = (r: LogRecord) =>
   r.attributes.find((a) => a.key === "event.name")?.value.stringValue ?? "";
 
-/** The content-off export's model requests and tool events alone: what a batch holds between
- * two prompts. Their text is gone whichever switch is set. */
-function toolBatch() {
+/** The content-off export's records of these events alone. Their text is gone whichever of
+ * Devin's two switches left it out. */
+function batchOf(events: ReadonlySet<string>) {
   const all = fixture("content-off");
   let kept = 0;
   for (const resource of all.resourceLogs)
     for (const scope of resource.scopeLogs) {
-      scope.logRecords = scope.logRecords.filter((r: LogRecord) => TOOL_EVENTS.has(eventOf(r)));
+      scope.logRecords = scope.logRecords.filter((r: LogRecord) => events.has(eventOf(r)));
       kept += scope.logRecords.length;
     }
   return { request: all, kept };
@@ -78,7 +77,7 @@ function toolBatch() {
 
 describe("Devin CLI's events with content logging off", () => {
   it("takes a batch of tool events only: disable_tool_logging alone still sends prompts", async () => {
-    const { request, kept } = toolBatch();
+    const { request, kept } = batchOf(new Set(["api_request", "tool_decision", "tool_result"]));
     expect(kept).toBe(7);
     const response = await send(request);
     expect(response.status).toBe(200);
@@ -86,21 +85,27 @@ describe("Devin CLI's events with content logging off", () => {
     expect(await listSpans(booted.store, OWNER, ARCHIVE)).toHaveLength(kept);
   });
 
-  it("refuses a batch whose prompts and replies are switched off too", async () => {
-    const response = await send(fixture("content-off"));
+  it("takes a prompt without its text: disable_user_prompt_logging alone still sends tool output", async () => {
+    const { request, kept } = batchOf(new Set(["session_start", "user_prompt"]));
+    expect(kept).toBe(2);
+    const response = await send(request);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      partialSuccess: { rejectedLogRecords: "12", errorMessage: METADATA_ONLY_MESSAGE },
-    });
-    expect(await listSpans(booted.store, OWNER, ARCHIVE)).toHaveLength(0);
+    expect(await response.json()).toEqual({});
+    expect(await listSpans(booted.store, OWNER, ARCHIVE)).toHaveLength(kept);
   });
 
-  it("drops the session once quiet when no batch of it carried a prompt or reply", async () => {
-    expect((await send(toolBatch().request)).status).toBe(200);
+  it("with both switches off, takes each batch and drops the session once quiet", async () => {
+    const response = await send(fixture("content-off"));
+    expect(await response.json()).toEqual({});
+    expect(await listSpans(booted.store, OWNER, ARCHIVE)).toHaveLength(12);
     clock = new Date(clock.getTime() + 11 * 60_000);
     const record = await instance.jobs.runNow("assembler");
     expect(record.last_error).toBeUndefined();
     expect(record.last_summary).toMatchObject({ published: 0, empty: 1 });
     expect(await listSpans(booted.store, OWNER, ARCHIVE)).toHaveLength(0);
+    expect(await readMetadata(booted.store, OWNER, ARCHIVE)).toBeFalsy();
+    await instance.health.flush();
+    const health = await readHealth(booted.store, "devin");
+    expect(health.map((d) => d.counts.rejected)).toEqual([1]);
   });
 });

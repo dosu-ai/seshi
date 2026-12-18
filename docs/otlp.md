@@ -136,7 +136,7 @@ Devin CLI exports its events as OTLP logs: prompts, replies with the model's rea
    }
    ```
 
-Devin sends content by default. In the same block, `"disable_user_prompt_logging": true` omits prompts, replies, and reasoning, and `"disable_tool_logging": true` omits tool input and output; with both set, Seshi rejects the session. Use either this route or [hook capture](capture.md), not both, or each session is stored twice.
+Devin sends content by default. In the same block, `"disable_user_prompt_logging": true` omits prompts, replies, and reasoning, and `"disable_tool_logging": true` omits tool input and output. With both set, Seshi takes each batch, then drops the session once its `quiet_period` passes with no content, counting it under `rejected`. Use either this route or [hook capture](capture.md), not both, or each session is stored twice.
 
 A model request answered only by a tool call is not listed as an LLM call: Devin's request and reply share no ID, so Seshi pairs each reply with the last request its agent logged before it in the same turn.
 

@@ -78,12 +78,6 @@ function callOf(view: SpanView, part: SpanPart): LlmCall {
 const rejected = (view: SpanView) =>
   /^(reject|den)/i.test(view.attributes.string("decision") ?? "");
 
-/** The lengths Devin keeps for the prompts and replies `disable_user_prompt_logging` leaves out. */
-const LENGTHS: Readonly<Record<string, readonly string[]>> = {
-  user_prompt: ["prompt_length"],
-  assistant_response: ["response_length", "reasoning_length"],
-};
-
 function hasContent(view: SpanView, kind: string): boolean {
   const a = view.attributes;
   switch (kind) {
@@ -110,15 +104,13 @@ export const devinAttributes: SpanAttributeMapper = {
     return attr(view, "session.id");
   },
 
-  // A prompt's or reply's length with no text means it was withheld. Other events say nothing
-  // either way, a tool result without its text too: `disable_tool_logging` alone still sends
-  // prompts and replies, so a batch of tool events only is not a metadata-only sender's.
+  // An event without its text says nothing either way, though Devin keeps its length: with one
+  // of its two switches off, what the other sends may come in another batch. A session none of
+  // whose events carried any is dropped once quiet.
   content(view): SpanContent | undefined {
     const kind = devinKind(view);
     if (kind === undefined) return undefined;
-    if (hasContent(view, kind)) return "present";
-    const withheld = LENGTHS[kind]?.some((key) => (view.attributes.count(key) ?? 0) > 0);
-    return withheld ? "withheld" : "unknown";
+    return hasContent(view, kind) ? "present" : "unknown";
   },
 
   claims(view): Claims | undefined {
