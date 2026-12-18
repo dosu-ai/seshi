@@ -143,7 +143,9 @@ type Message =
 
 /** A part's entries as a Chat Completions conversation: one message per record, its tool calls
  * with made-up ids, and each tool result tied to the oldest open call of the same tool. Nothing
- * but roles, text, tool names and arguments goes in. */
+ * but roles, text, tool names and arguments goes in. Seshi's entries keep a tool result's tool
+ * name but not the id of the call it answers, so two calls of one tool whose results come back
+ * out of order are paired crosswise; the model still sees each result's text and tool name. */
 export function messagesOf(entries: readonly Entry[]): Message[] {
   const out: Message[] = [];
   const open: { id: string; tool: string | undefined }[] = [];

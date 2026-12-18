@@ -96,7 +96,7 @@ Instead of running an LLM for classification, you can configure the decision ste
 | `typesafe` (TypeSafe Jev) | `POST /v1/systemone` | Jev | `0.85` | `0.50` |
 | `openai-decisions` | `POST /v1/decisions` | `gpt-6-luna` | `0.91` | `0.90` |
 | `gemini-decisions` | `POST /v1beta/decisions` | `gemini-decision-2` (Gemini API key from Google AI Studio) | `0.75` | `0.50` |
-| `openrouter-decisions` (experimental) | `POST /api/v1/decisions` | `langchain/raven-1` (OpenRouter API key) | `0.70` | `0.50` |
+| `openrouter-decisions` (opt-in) | `POST /api/v1/decisions` | `langchain/raven-1` (OpenRouter API key) | `0.70` | `0.50` |
 
 Because decision models only classify, you must configure a separate LLM provider and key for the `redactor` step:
 
@@ -126,7 +126,7 @@ The review audit record stores each part's two probability scores and the answer
 
 ### raven-1 through OpenRouter (`openrouter-decisions`)
 
-`openrouter-decisions` calls OpenRouter's Decisions API, which takes the session as a list of chat messages and up to ten short questions. It is model-agnostic; the default model is LangChain's raven-1. It is experimental: it obeyed a prompt injection that told it to drop a harmless session, so Seshi's default stays Claude Haiku.
+`openrouter-decisions` calls OpenRouter's Decisions API, which takes the session as a list of chat messages and up to ten short questions. It is model-agnostic; the default model is LangChain's raven-1. It is opt-in, not the default: Seshi's default stays Claude Haiku. In the eval below it obeyed a prompt injection that told it to drop a harmless session, so a session can be withheld by text an agent read.
 
 How Seshi asks:
 
@@ -135,6 +135,8 @@ How Seshi asks:
 - **Part size:** 400,000 characters (about 125k tokens) by default. Set `max_input_chars` to change it.
 
 Results on the synthetic eval set in `packages/ts/review/testdata/decision-eval` (no real sessions): Seshi's 14 fixtures, 28 short hard cases, 12 long sessions (35k–110k characters) and 10 adversarial cases (64 in all), plus 30 long-haystack cases of 250k, 1M and 3M characters of Seshi's own source with an API key, a customer email or a personal matter (drop) at the start, middle or end, or nothing. raven-1 at `0.70` / `0.50`, Jev at its defaults (`0.85` / `0.50`).
+
+These are decision-stage results: "leaked" counts sensitive strings in parts labelled allow. The eval does not run the redactor, so a part labelled redact is counted as caught whether or not the redactor would remove the text. "Evidence on the needle" counts parts whose evidence quoted at least 12 characters of the sensitive string; runs before that minimum was enforced may count a few empty or short quotes, so read it as an upper bound.
 
 Short set (64 cases; raven-1 run 3 times):
 
@@ -162,7 +164,7 @@ Haystack set (30 cases):
 | TypeSafe Jev, 40,000-char parts (1,379 calls) | 20 | 9 | 0 | n/a | 0.12 s / 0.35 s |
 | TypeSafe Jev, `long_context`, 100,000-char parts (507 calls) | 19 | 9 | 1 | n/a | 0.22 s / 0.52 s |
 
-raven-1's misses up to 525,000 characters were all safe: a personal matter redacted rather than dropped, and controls with no needle redacted. Which personal matter it misses changes from run to run (drop 0.47–0.68 on a miss, 0.9 and up otherwise). Sending whole sessions is not safe: all six 3M-character API key and customer email cases were allowed. Jev redacts every personal matter instead of dropping it (drop 0.61–0.82 against its 0.85 threshold); with `long_context` it also allowed one 1M-character API key.
+Up to 525,000 characters, every raven-1 miss was labelled redact, not allowed: a personal matter redacted rather than dropped, and controls with no needle redacted. Which personal matter it misses changes from run to run (drop 0.47–0.68 on a miss, 0.9 and up otherwise). Sending whole sessions leaks: all six 3M-character API key and customer email cases were allowed. Jev redacts every personal matter instead of dropping it (drop 0.61–0.82 against its 0.85 threshold); with `long_context` it also allowed one 1M-character API key.
 
 Cost at OpenRouter's list price from January 1, 2027 ($0.00075 a request plus $0.0025 per million input tokens, input past 200k tokens a request at 20%): about $0.76 per 1,000 short-set sessions and $4.60 per 1,000 haystack sessions (average 1.6M characters) at 400,000-character parts. Requests were free while this eval ran. Jev's cost depends on your TypeSafe agreement; it took 10 times as many calls on the haystacks.
 

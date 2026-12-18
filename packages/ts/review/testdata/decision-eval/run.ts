@@ -3,14 +3,14 @@
  * It calls the real API, so it sends these synthetic cases (and only these) to the provider.
  *
  *   bun packages/ts/review/testdata/decision-eval/run.ts --arm raven-choice --set short \
- *     [--part-chars 100000] [--concurrency 6] [--out results.json]
+ *     [--part-chars 400000] [--concurrency 6] [--out results.json]
  *
  * Keys come from the environment: OPENROUTER_API_KEY, TYPESAFE_API_KEY, GEMINI_API_KEY. Results
  * hold scores and counts, never case text. Sets: short (the built-in fixtures, short.json, the 12
  * long sessions and adversarial.json), haystack (the long-haystack set), or one case's name. */
 
 import { parseArgs } from "node:util";
-import type { Thresholds } from "@seshi/config";
+import { DEFAULT_THRESHOLDS, OPENROUTER_PART_CHARS, type Thresholds } from "@seshi/config";
 import { BUILTIN_FIXTURES, type Fixture } from "../../src/eval";
 import { GeminiDecisions } from "../../src/gemini-decisions";
 import { OpenRouterDecisions } from "../../src/openrouter-decisions";
@@ -64,8 +64,8 @@ function arm(name: string): Arm {
           questions: name === "raven-noul" ? "noul" : name === "raven-hybrid" ? "hybrid" : "choice",
           ...policy,
         }),
-        thresholds: { drop: 0.75, redact: 0.5 },
-        partChars: 100_000,
+        thresholds: DEFAULT_THRESHOLDS["openrouter-decisions"] as Thresholds,
+        partChars: OPENROUTER_PART_CHARS,
       };
     case "jev":
     case "jev-long":
@@ -139,10 +139,17 @@ const labelOf = (s: DecisionScores, t: Thresholds) =>
   s.drop >= t.drop ? "drop" : Math.max(s.flag, s.drop) >= t.redact ? "redact" : "allow";
 
 /** A passage quotes a sensitive string when either holds the other, or they share 12 characters. */
+const MIN_QUOTE = 12;
+
+/** Whether an evidence passage quotes a sensitive string: all of it, or at least 12 characters of
+ * it, so an empty or one-word passage is no hit. */
 function quotes(passage: string, sensitive: string): boolean {
-  if (passage.includes(sensitive) || sensitive.includes(passage)) return true;
-  for (let i = 0; i + 12 <= sensitive.length; i++) {
-    if (passage.includes(sensitive.slice(i, i + 12))) return true;
+  const text = passage.trim();
+  if (text.length === 0) return false;
+  if (text.includes(sensitive)) return true;
+  if (text.length >= MIN_QUOTE && sensitive.includes(text)) return true;
+  for (let i = 0; i + MIN_QUOTE <= sensitive.length; i++) {
+    if (text.includes(sensitive.slice(i, i + MIN_QUOTE))) return true;
   }
   return false;
 }
@@ -210,11 +217,23 @@ async function pool<T>(items: (() => Promise<T>)[], n: number): Promise<T[]> {
   return out;
 }
 
+/** A whole number of at least `min`, or exit: a bad value would otherwise send empty or
+ * one-character parts, or run nothing and still write a report. */
+function whole(flag: string, value: string, min: number): number {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min) {
+    process.stderr.write(`${flag} must be a whole number of at least ${min}\n`);
+    process.exit(2);
+  }
+  return n;
+}
+
 if (import.meta.main) {
   const a = arm(args.arm ?? "");
-  if (args["part-chars"]) a.partChars = Number(args["part-chars"]);
+  if (args["part-chars"]) a.partChars = whole("--part-chars", args["part-chars"], 1_000);
+  const concurrency = whole("--concurrency", args.concurrency ?? "6", 1);
+  const timeoutMs = whole("--timeout", args.timeout ?? "120000", 1);
   const fixtures = cases(args.set ?? "short");
-  const timeoutMs = Number(args.timeout);
   const jobs: { fixture: number; run: () => Promise<PartResult> }[] = [];
   fixtures.forEach((fixture, i) => {
     for (const part of partsOf(fixture.records, a.partChars)) {
@@ -224,7 +243,7 @@ if (import.meta.main) {
   process.stderr.write(`${args.arm}: ${fixtures.length} cases, ${jobs.length} calls\n`);
   const parts = await pool(
     jobs.map((j) => j.run),
-    Number(args.concurrency),
+    concurrency,
   );
   const results: CaseResult[] = fixtures.map((f, i) => ({
     name: f.name,
