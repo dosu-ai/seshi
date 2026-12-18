@@ -30,7 +30,7 @@ Seshi ingests OpenTelemetry data over OTLP/HTTP at `POST /otlp/v1/traces` and `P
      -d '{"kind":"service","service":"console-prod","scopes":["sessions:write"],"label":"Claude Console"}'
    ```
 
-   The response displays the token once; Seshi stores only its hash.
+   The response displays the token once; Seshi stores only its hash. Anyone holding the token can read every session of its source, owner-only ones included: they are owned by `svc:<id>`, and an owner always reads its own.
 
 3. **Create the destination in the Claude Console.** Open your organization's OpenTelemetry settings and configure a new destination:
 
@@ -122,9 +122,9 @@ If a Claude Code session still has no content when its `quiet_period` expires (f
 
 Devin CLI exports its events as OTLP logs: prompts, replies with the model's reasoning, model requests, and tool calls with their output. Seshi stores one session per Devin session, including its subagents. Devin names a session uniquely on one install only, and the export does not say which install sent it, so one member's sessions of the same name on two machines are stored as one. Only local sessions are exported: a `devin --cloud` session sends nothing this way, and whether a team's `otel_export_configs` reaches Devin's cloud machines is untested.
 
-1. **Choose a service identity.** Every `sessions:write` token for a service can read all sessions that service owns, including owner-only sessions. For teams, keep the token on a trusted collector and authenticate clients individually. For direct export, [create a separate source and service per user](#set-up-a-claude-console-destination).
+1. **Create a source and mint a service token.** Follow steps 1 and 2 of [Set up a Claude Console destination](#set-up-a-claude-console-destination), using an ID such as `id = "devin"`.
 
-2. **Turn on the export in Devin's config.** For direct export, add an `otel` block to `~/.config/devin/config.json`. The `OTEL_EXPORTER_OTLP_*` variables alone do not turn it on.
+2. **Turn on the export in Devin's config.** Add an `otel` block to `~/.config/devin/config.json`, or to a team's `otel_export_configs`. The `OTEL_EXPORTER_OTLP_*` variables alone do not turn it on.
 
    ```json
    {
