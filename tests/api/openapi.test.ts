@@ -595,6 +595,10 @@ describe("the server honours it", () => {
     }
     expect((await call("GET", "/v1/changes")).status).toBe(200);
     expect((await call("GET", "/v1/changes?since=2020-01-01T00:00:00Z&limit=10")).status).toBe(200);
+    // Not July 2001, nor a time in whatever zone the server is in.
+    for (const since of ["7", "soon", "2020-01-01T00:00:00"]) {
+      expect((await call("GET", `/v1/changes?since=${since}`)).status, since).toBe(400);
+    }
     expect((await call("GET", "/v1/changes?limit=nope")).status).toBe(400);
 
     // Not there, no trace yet, gone.
@@ -1125,8 +1129,11 @@ describe("identity and access (X5)", () => {
     );
     expect(later.body).toMatchObject({ records: [] });
     expect((await call("GET", "/v1/admin/sources/gone/failed?since=soon", admin)).status).toBe(400);
-    // Not July 2001.
-    expect((await call("GET", "/v1/admin/sources/gone/failed?since=7", admin)).status).toBe(400);
+    // Not July 2001, nor a time in whatever zone the server is in.
+    for (const since of ["7", "2026-11-01T10:00:00"]) {
+      const records = await call("GET", `/v1/admin/sources/gone/failed?since=${since}`, admin);
+      expect(records.status, since).toBe(400);
+    }
     expect(
       (await call("GET", "/v1/admin/sources/upload/failed?after=elsewhere", admin)).status,
     ).toBe(400);
