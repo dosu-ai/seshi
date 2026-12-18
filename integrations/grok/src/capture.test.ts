@@ -414,6 +414,18 @@ describe("grok's installer", () => {
       expect(config()).toBe('[ui.status_line]\ntype = "disabled"\n');
     });
 
+    it("keeps the comments someone wrote in seshi's line when it goes", async () => {
+      await grokInstaller.install(context);
+      const mine = "# Session Capture, from seshi";
+      writeFileSync(configPath(context), config().replace("\n", `\n${mine}\n`));
+      await grokInstaller.uninstall(context);
+      expect(config()).toBe(`[ui.status_line]\n${mine}\n`);
+      expect(toml(config()).ui?.status_line).toEqual({});
+      // Put back, the line goes under them again.
+      await grokInstaller.install(context);
+      expect(config()).toContain(`[ui.status_line]\n${mine}\ntype = "command"`);
+    });
+
     it("still removes its hooks and skill when grok's config can't be read", async () => {
       await grokInstaller.install(context);
       writeFileSync(configPath(context), "[ui.status_line\nbroken");

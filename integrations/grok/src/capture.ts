@@ -344,7 +344,7 @@ const STATUS_LINE_HEADER = /^[ \t]*\[[ \t]*ui[ \t]*\.[ \t]*status_line[ \t]*\][ 
 
 /** The `[ui.status_line]` table in `text`: from its header to its last setting, with the comment
  * lines between. Comments and blank lines after that (`# MCP servers` over `[mcp.x]`) are the next
- * table's. */
+ * table's, unless it has no setting. */
 function statusLineBlock(text: string): { start: number; end: number; notes: string[] } | null {
   const lines = tomlLines(text);
   const i = lines.findIndex(({ line }) => STATUS_LINE_HEADER.test(line));
@@ -353,7 +353,10 @@ function statusLineBlock(text: string): { start: number; end: number; notes: str
   const rest = lines.slice(i + 1);
   const n = rest.findIndex(({ line }) => /^[ \t]*\[/.test(line));
   const body = n < 0 ? rest : rest.slice(0, n);
-  const last = body.findLastIndex(({ line }) => !/^[ \t]*(#.*)?\r?$/.test(line));
+  const setting = body.findLastIndex(({ line }) => !/^[ \t]*(#.*)?\r?$/.test(line));
+  // A table with no settings holds the comments right under its header.
+  const comments = body.findIndex(({ line }) => !/^[ \t]*#/.test(line));
+  const last = setting >= 0 ? setting : (comments < 0 ? body.length : comments) - 1;
   return {
     start: header.at,
     end: rest[last + 1]?.at ?? text.length,
@@ -392,7 +395,8 @@ function parsedStatusLine(text: string, path: string): Table | undefined {
 }
 
 /** `text` with `[ui.status_line]` set to `table` (removed when undefined), checked by parsing it
- * back; the rest of the file is left as written. */
+ * back; the rest of the file is left as written. A table that goes keeps the comments in it under
+ * its header, as an empty table, which grok reads as off. */
 export function withStatusLine(text: string, path: string, table: Table | undefined): string {
   const block = statusLineBlock(text);
   if (!block && parsedStatusLine(text, path) !== undefined) {
@@ -404,9 +408,11 @@ export function withStatusLine(text: string, path: string, table: Table | undefi
   // (on Windows) stays so; one that mixes endings gets its last line's, near where seshi writes.
   const notes = block?.notes ?? [];
   const eol = /\r\n[^\n]*$/.test(text) ? "\r\n" : "\n";
-  const written = table
-    ? `${["[ui.status_line]", ...notes, ...Object.entries(table).map(([key, value]) => `${key} = ${tomlValue(value)}`)].join(eol)}${eol}`
-    : "";
+  const settings = Object.entries(table ?? {}).map(
+    ([key, value]) => `${key} = ${tomlValue(value)}`,
+  );
+  const expected = table ?? (notes.length > 0 ? {} : undefined);
+  const written = expected ? `${["[ui.status_line]", ...notes, ...settings].join(eol)}${eol}` : "";
   let next: string;
   if (block) {
     let head = text.slice(0, block.start);
@@ -423,7 +429,7 @@ export function withStatusLine(text: string, path: string, table: Table | undefi
     // After one blank line, which uninstall takes away again.
     next = `${text}${text === "" ? "" : text.endsWith("\n") ? eol : eol + eol}${written}`;
   }
-  if (JSON.stringify(parsedStatusLine(next, path)) !== JSON.stringify(table)) {
+  if (JSON.stringify(parsedStatusLine(next, path)) !== JSON.stringify(expected)) {
     throw new Error(`could not edit [ui.status_line] in ${path} safely; edit it by hand`);
   }
   return next;
