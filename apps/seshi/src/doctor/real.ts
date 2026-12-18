@@ -10,6 +10,7 @@ import {
   readSpool,
   readState,
   resolveLabels,
+  sharedLogHistory,
   stateFacts,
   uploaderRunning,
 } from "@seshi/capture";
@@ -138,7 +139,8 @@ function uploaderRules(paths: CapturePaths, server: string | undefined): Redacti
 export async function realDeps(ctx: CommandContext, options: RealDepsOptions): Promise<DoctorDeps> {
   const host = options.host ?? hostOf(ctx);
   const { paths } = options;
-  const agents = new Map((await allCaptureAgents()).map((a) => [a.name, agentInfo(a, host)]));
+  const loaded = new Map((await allCaptureAgents()).map((a) => [a.name, a]));
+  const agents = new Map([...loaded].map(([name, a]) => [name, agentInfo(a, host)]));
   const snapshot = await captureRules(host, paths);
   const formats = buildFormats(await ctx.integrations());
   const cwd = options.cwd ?? process.cwd();
@@ -155,15 +157,21 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
   return {
     now: () => new Date(),
     state: () => readState(paths),
-    judge: (state, agent, entry) => {
-      const folder = entry?.cwd ?? (entry ? undefined : cwd);
+    judge: (state, agent, id, entry) => {
+      const capture = loaded.get(agent);
+      const shared =
+        capture &&
+        sharedLogHistory(capture, host, state, entry ?? { agent, session_id: id, first_seen: "" });
+      const view = shared?.state ?? state;
+      const subject = shared?.session ?? entry;
+      const folder = subject?.cwd ?? (entry ? undefined : cwd);
       return decide(
         {
           rules: snapshot.rules,
           ...(snapshot.error ? { rulesError: snapshot.error } : {}),
           place: placeOf(folder),
-          ...stateFacts(state, agent, entry, new Date()),
-          seen: otherFolders(state, agent, entry, folder).map(placeOf),
+          ...stateFacts(view, agent, subject, new Date()),
+          seen: otherFolders(view, agent, subject, folder).map(placeOf),
         },
         host.platform,
       );

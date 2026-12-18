@@ -2531,6 +2531,11 @@ describe("seshi upload (F8.1)", () => {
           }),
         });
         expect(JSON.parse(asked.out).message).toMatch(/^Session Capture ⏸/);
+        const doctor = await machine.seshi(
+          ["doctor", "--session", id, "--agent", "omp", "--json"],
+          { env },
+        );
+        expect(JSON.parse(doctor.out).sessions[0].evidence.decision.capture).toBe(false);
       }
       const pass = await machine.seshi(["daemon", "--once", "--json"], { env });
       expect(JSON.parse(pass.out).queued).toBe(0);
