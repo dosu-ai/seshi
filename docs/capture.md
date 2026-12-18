@@ -1,11 +1,6 @@
-# Capturing sessions
+# Capture sessions
 
-seshi captures coding-agent sessions as they happen. Hooks in each agent hand every turn to
-seshi; a background uploader sends what is new to the team's server (or, in serverless mode,
-runs the pipeline and writes the bucket itself); a sweep catches whatever
-the hooks missed; and a status line says whether this session is being captured. Capture can be
-turned off for everything, a repo, a folder, or one session, and a session turned off is
-retracted from the session store.
+Seshi captures coding-agent sessions in real time. Agent hooks forward each turn to Seshi, a background uploader sends new records to your team's server (or runs the pipeline and writes directly to the bucket in serverless mode), a periodic sweep catches anything hooks missed, and a status line indicates whether the active session is being captured. You can disable capture globally, per repository, per folder, or for a single session; turning capture off for a session retracts it from the store.
 
 ```
 agent turn ──▶ seshi hook ──▶ spool ──▶ seshi daemon (uploader) ──POST /v1/sessions──▶ server
@@ -18,183 +13,98 @@ agent turn ──▶ seshi hook ──▶ spool ──▶ seshi daemon (uploader
 
 ## Installing
 
-Sign in to your team's server first (`seshi login`, [cli.md](cli.md#signing-in)), or set
-this machine up to write a bucket directly (`seshi init --serverless`,
-[serverless.md](serverless.md)), then:
+First sign in to your team's server (`seshi login`, see [Signing in](cli.md#signing-in)) or configure serverless mode (`seshi init --serverless`, see [Serverless mode](serverless.md)). Then install hooks for your agents:
 
 ```sh
-seshi capture install            # every agent found on this machine
+seshi capture install            # Install hooks for every detected agent
 seshi capture install claude-code codex
 seshi capture install pi opencode
-seshi capture install --service  # also keep the uploader running between sessions
+seshi capture install --service  # Keep the uploader running between sessions
 ```
 
-An agent is found by its settings folder (`~/.claude`, `~/.codex`, …). Claude Code is also found
-by `claude` on the PATH, so one installed but never started gets its hooks too; `install`
-creates its settings file.
+Seshi detects installed agents from their settings directories (`~/.claude`, `~/.codex`, and so on). Claude Code is also detected when `claude` is on `PATH`, so `install` creates its settings file even if Claude Code has never been launched.
 
-| Agent | What `install` writes | Events |
-|---|---|---|
-| Claude Code | hooks, the status line and the `/session-capture` skill in `~/.claude/settings.json` and `~/.claude/skills/session-capture/` (`CLAUDE_CONFIG_DIR` moves them) | SessionStart, Stop, SubagentStop, PreCompact, SessionEnd |
-| Codex | `notify` in `~/.codex/config.toml` (`CODEX_HOME` moves it); a `notify` program already there keeps running, after seshi's. SessionStart and UserPromptSubmit hooks in `~/.codex/hooks.json` for the notice and `$session-capture`, and the `$session-capture` skill in `~/.agents/skills/session-capture/` | notify, plus the sweep of `~/.codex/sessions`; SessionStart and UserPromptSubmit only for the notice and `$session-capture` |
-| Copilot CLI (preview) | `~/.copilot/hooks/seshi.json`, a hook file of its own; the status line in `~/.copilot/settings.json`; the `/session-capture` skill in `~/.copilot/skills/` (`COPILOT_HOME` moves them) | Stop, SubagentStop, PreCompact, SessionEnd; plus the sweep of `~/.copilot/session-state`, which the GitHub Copilot app shares |
-| Factory Droid CLI (preview) | hooks in `~/.factory/settings.local.json`, which Droid runs beside `hooks.json`'s and `settings.json`'s (an event in `hooks.json` hides the same event in `settings.json`, not here); the status line in `~/.factory/settings.json`; the `/session-capture` skill in `~/.factory/skills/` | SessionStart, Stop, SubagentStop (a subagent's own, since Droid 1.29), PreCompact, SessionEnd; plus the sweep of `~/.factory/sessions` |
-| Antigravity (preview) | the `seshi` group in `~/.gemini/config/hooks.json`, which its CLI, app and IDE read; the status line in `~/.gemini/antigravity-cli/settings.json`; the `/session-capture` skill in `~/.gemini/config/skills/` | Stop; PreInvocation carries out `/session-capture` (off, on, status, share, unshare) before the model sees it; plus the sweep of each surface's `brain/` folder, since there is no session end |
-| Devin CLI (preview) | hooks in `~/.config/devin/config.json` and the `/session-capture` skill in `~/.config/devin/skills/` (`XDG_CONFIG_HOME` moves them; `%APPDATA%\devin` on Windows). Devin's hooks name only the session: seshi reads it from Devin's database, `~/.local/share/devin/cli/sessions.db` (`DEVIN_SESSIONS_DIR` moves it to `<dir>/cli/`; the background sweep follows it only when the uploader's environment has it, and a relative one only with `DEVIN_PROJECT_DIR` there too, though hooks still capture those sessions), as ATIF with each subagent's conversation, and files it under its name and the install's id (`dawn-lilac.3fa2c1d0`), since Devin's names repeat across installs | SessionStart (records the run's `DEVIN_TRACEPARENT`), UserPromptSubmit (`/session-capture`), Stop, PreCompact, SessionEnd; plus the sweep of the database, which finds a turn no hook named. Devin shows no hook output, so there is no notice of capture: `/session-capture status` asks |
-| Grok Build, formerly Cursor (editor and CLI) | hooks in `~/.cursor/hooks.json`, the Grok Build CLI's status line in `~/.cursor/cli-config.json`, and the `/session-capture` skill in `~/.cursor/skills/session-capture/`; it suggests the status bar extension ([below](#the-grok-build-status-bar)) | stop, sessionEnd; postToolUse, postToolUseFailure and beforeReadFile for tool results ([below](#tool-results-in-grok-build)); beforeSubmitPrompt for `/session-capture` and the last chat prompted |
-| pi | the extension `~/.pi/agent/extensions/seshi.ts` (`PI_CODING_AGENT_DIR` moves it) | agent_end (Stop), session_shutdown (SessionEnd, not on `/reload`); `/session-capture` (off, on, status, share, unshare), a command of its own; plus the sweep of `~/.pi/agent/sessions`, or of the folder `PI_CODING_AGENT_SESSION_DIR` or `sessionDir` in pi's settings names |
-| OpenCode (1.x and 2.x) | the plugin `~/.config/opencode/plugins/seshi.js`, the TUI plugin `~/.config/opencode/seshi/tui.js` with its entry in `tui.json`'s `plugin` list (1.x) and the folder's in `cli.json`'s `plugins` list (2.x), and the `/session-capture` command `~/.config/opencode/command/session-capture.md` (`XDG_CONFIG_HOME` moves them) | 1.x: session.idle (Stop), with the whole session. 2.x: the `experimental.idle` hook, or the end of a run that failed or was interrupted (Stop), naming the session. session.created (SessionStart) for the notice; `/session-capture` (off, on, status, share, unshare) |
+### Supported agents
 
-Devin, Grok Build (its editor and its `grok` terminal app) and Copilot can run Claude Code's hooks too, for sessions of their
-own. seshi ignores those calls, so they are not filed as Claude Code's, and says why in
-`capture.log` (`claude-code Stop: ignored a call from Devin (DEVIN_PROJECT_DIR is set)`).
+| Agent | Installed files | Events |
+| --- | --- | --- |
+| **Claude Code** | Hooks, status line, and `/session-capture` skill in `~/.claude/settings.json` and `~/.claude/skills/session-capture/` (relocated by `CLAUDE_CONFIG_DIR`) | `SessionStart`, `Stop`, `SubagentStop`, `PreCompact`, `SessionEnd` |
+| **Codex** | `notify` in `~/.codex/config.toml` (relocated by `CODEX_HOME`; existing `notify` programs continue to run after Seshi's); `SessionStart` and `UserPromptSubmit` hooks in `~/.codex/hooks.json` for the startup notice and `$session-capture`; `$session-capture` skill in `~/.agents/skills/session-capture/` | `notify`, plus sweep of `~/.codex/sessions`; `SessionStart` and `UserPromptSubmit` handle only the notice and `$session-capture` |
+| **Copilot CLI** *(preview)* | Dedicated hook file `~/.copilot/hooks/seshi.json`; status line in `~/.copilot/settings.json`; `/session-capture` skill in `~/.copilot/skills/` (relocated by `COPILOT_HOME`) | `Stop`, `SubagentStop`, `PreCompact`, `SessionEnd`, plus sweep of `~/.copilot/session-state` (shared with the GitHub Copilot app) |
+| **Factory Droid CLI** *(preview)* | Hooks in `~/.factory/settings.local.json` (which Droid executes alongside `hooks.json` and `settings.json`, avoiding `hooks.json` shadowing `settings.json`); status line in `~/.factory/settings.json`; `/session-capture` skill in `~/.factory/skills/` | `SessionStart`, `Stop`, `SubagentStop` (for a subagent's own session, since Droid 1.29), `PreCompact`, `SessionEnd`, plus sweep of `~/.factory/sessions` |
+| **Antigravity** *(preview)* | `seshi` group in `~/.gemini/config/hooks.json` (read by the CLI, app, and IDE); status line in `~/.gemini/antigravity-cli/settings.json`; `/session-capture` skill in `~/.gemini/config/skills/` | `Stop`; `PreInvocation` executes `/session-capture` (`off`, `on`, `status`, `share`, `unshare`) before the model sees it; plus sweep of each surface's `brain/` directory (since there is no session-end event) |
+| **Devin CLI** *(preview)* | Hooks in `~/.config/devin/config.json` and `/session-capture` skill in `~/.config/devin/skills/` (relocated by `XDG_CONFIG_HOME`; `%APPDATA%\devin` on Windows). Because Devin hooks pass only the session name, Seshi reads sessions from `~/.local/share/devin/cli/sessions.db` (`DEVIN_SESSIONS_DIR` relocates it to `<dir>/cli/`; the background sweep follows `DEVIN_SESSIONS_DIR` only when set in the uploader's environment, and a relative path also requires `DEVIN_PROJECT_DIR`, though hooks still capture those sessions) as ATIF with each subagent conversation, storing them as `<name>.<install-id>` (e.g., `dawn-lilac.3fa2c1d0`) since Devin names repeat across installs | `SessionStart` (records the run's `DEVIN_TRACEPARENT`), `UserPromptSubmit` (`/session-capture`), `Stop`, `PreCompact`, `SessionEnd`, plus database sweep for missed turns. Devin does not display hook output, so no startup notice appears; use `/session-capture status` |
+| **Grok Build, formerly Cursor** *(editor and CLI)* | Hooks in `~/.cursor/hooks.json`; Grok Build CLI status line in `~/.cursor/cli-config.json`; `/session-capture` skill in `~/.cursor/skills/session-capture/`; prompts to install the status bar extension ([The Grok Build status bar](#the-grok-build-status-bar)) | `stop`, `sessionEnd`; `postToolUse`, `postToolUseFailure`, and `beforeReadFile` for tool results ([Tool results in Grok Build](#tool-results-in-grok-build)); `beforeSubmitPrompt` for `/session-capture` and tracking the last prompted chat |
+| **pi** | Extension `~/.pi/agent/extensions/seshi.ts` (relocated by `PI_CODING_AGENT_DIR`) | `agent_end` (`Stop`), `session_shutdown` (`SessionEnd`, not triggered by `/reload`); built-in `/session-capture` command (`off`, `on`, `status`, `share`, `unshare`); plus sweep of `~/.pi/agent/sessions` (or the folder specified by `PI_CODING_AGENT_SESSION_DIR` or `sessionDir` in pi settings) |
+| **OpenCode** *(1.x and 2.x)* | Plugin `~/.config/opencode/plugins/seshi.js`; TUI plugin `~/.config/opencode/seshi/tui.js` registered in `tui.json`'s `plugin` list (1.x) and folder registered in `cli.json`'s `plugins` list (2.x); `/session-capture` command `~/.config/opencode/command/session-capture.md` (relocated by `XDG_CONFIG_HOME`) | 1.x: `session.idle` (`Stop`) with full session. 2.x: `experimental.idle` hook, or end of a failed or interrupted run (`Stop`), passing the session ID. `session.created` (`SessionStart`) for the startup notice; `/session-capture` (`off`, `on`, `status`, `share`, `unshare`) |
 
-pi and OpenCode run no shell hooks: they load code at start-up, so seshi installs a file each
-loads, written whole (and rewritten by the next `install`, so edits do not last) and removed by
-`uninstall`. It runs `seshi hook pi|opencode <event>` with a JSON payload on stdin, as the other
-agents' hooks do, so the rules, the spool and the uploader are the same. A file of the same name
-that is not seshi's is left alone, and that agent is not captured. Restart pi (or `/reload`) and
-OpenCode after `install`. Started with `--no-extensions` (pi) or `--pure` (OpenCode), or with
-`--no-session` (pi), they capture nothing. pi's session files are append-only JSONL with the
-folder in their first line, so they upload in chunks and the sweep and `seshi upload --since`
-find sessions no hook saw. OpenCode keeps its sessions in a database, not in files, and seshi
-keeps each one in the shape OpenCode 1.x's `opencode export` prints (`{info, messages}`), whichever
-OpenCode wrote it. The same two plugin files serve both of OpenCode's release lines (one default
-export each: 1.x reads its `server` or `tui`, 2.x its `setup`). On 1.x, after each turn the plugin
-reads the session through OpenCode's own client and hands it to seshi whole. On 2.x a plugin can
-read no whole session, so it names the session, in the hook OpenCode awaits before a session goes
-idle (`experimental.idle`, from 2.2.1; before that, and for a run that failed or was
-interrupted, when the run ends), and seshi reads it from OpenCode's database. Either way seshi
-writes it to `transcripts/opencode/` in the capture folder, only for a session it captures, and
-uploads it whole each time. OpenCode has no end-of-session event, so its sessions end when the
-uploader finds them quiet. A subagent's session (OpenCode's task tool) is captured as its own
-session with its parent's id.
+Devin, Grok Build (editor and `grok` terminal app), and Copilot can also invoke Claude Code's hooks during their own sessions. Seshi ignores those calls so they are not recorded under Claude Code, and logs the reason in `capture.log` (for example, `claude-code Stop: ignored a call from Devin (DEVIN_PROJECT_DIR is set)`).
 
-The sweep and `seshi upload --since` also read OpenCode's database, read-only, for the sessions
-the plugin never handed over (from before `install`, or a run without the plugin) and for turns
-it missed: `opencode.db` in OpenCode's data folder (`XDG_DATA_HOME` moves it) and each
-`opencode-<channel>.db` beside it, which 2.x keeps for some release channels, or only the file
-`OPENCODE_DB` names in the environment seshi runs in (a 2.x plugin also says its release channel,
-so its hook reads that channel's file). A captured session found there is written to
-the same `transcripts/opencode/<id>.json` the plugin writes, only when that copy is missing or
-older than the database and holds something else (keys in another order, a newer
-`time.updated`, or the session's totals OpenCode works out after a turn, its `cost`, `tokens` and
-`summary`, and the file changes 1.x works out for each prompt, do not count; a new title does),
-so a session is uploaded once whichever way seshi found it. The uploader's sweep also catches up
-a session it already knows however long ago it started, when its hook could not read a turn.
-seshi tells which OpenCode wrote the database from its tables: 1.x's `session`, `message` and
-`part`, 2.x's `session_v2` and `session_message` (and `session_part`, from 2.2.2). OpenCode 2.x
-copies a 1.x database's sessions into its own tables once, keeping only each message's last step
-of usage, so a session in both is read from 1.x's copy, with only the messages said since in
-2.x read from 2.x's. seshi never
-runs OpenCode for this; a database it does not know (an early 2.x preview's among them) is
-skipped, and `seshi upload --since` says why.
+### pi and OpenCode extensions
 
-OpenCode 1.x's TUI loads its plugins from the `plugin` list in `tui.json`, so `install` adds
-seshi's TUI plugin there and keeps every other entry and setting; `uninstall` takes out only that
-entry (and the file, when nothing but its `$schema` is left). OpenCode also reads a `tui.jsonc`,
-but a `tui.json` with comments is left alone, since rewriting it would drop them: `install` and
-`capture status` say what to add to its `plugin` list by hand. OpenCode 2.x's TUI reads the
-`plugins` list in `cli.json` instead, and loads a local plugin from its folder (`tui.js` in it):
-`install` lists `~/.config/opencode/seshi` there, in place of the file entry 2.x copies over from
-`tui.json`, which it cannot load. 2.x writes `cli.json` when it first starts, and seshi never
-creates it (2.x would then not copy your `tui.json` over), so after a first start of OpenCode
-2.x, run `seshi capture install opencode` again; `capture status` says so until then. seshi
-changes `cli.json` holding the lock OpenCode 2.x holds on it, so neither undoes the other's
-change; if OpenCode holds it for more than a few seconds, `install` leaves the file alone and
-says to run it again. Capture
-works without the TUI plugin; only the status and `/session-capture` without a model turn need
-it.
+Neither pi nor OpenCode supports shell hooks; both load code at startup. Seshi installs a managed file that each agent loads, which invokes `seshi hook pi|opencode <event>` with a JSON payload on stdin so rules, spooling, and uploading work identically to shell-hook agents.
 
-`install` merges: every hook already in those files stays, and running it twice is the same as
-once. In Claude Code's settings, Devin's `config.json` and Droid's `settings.local.json`, hooks for an event that it cannot read (not a list) stop
-`install` with a message, rather than being replaced. A status line someone else set up, in Claude Code or the Grok Build CLI, still shows, with
-seshi's after it: `install` moves it to `~/.claude/seshi-statusline.json` (or
-`~/.cursor/seshi-statusline.json`) and points the status line at
-`seshi statusline --chain <that file>`, which runs it with the same input first. A skill named
-`seshi` that is not seshi's is left alone. `seshi capture uninstall` takes out only seshi's
-entries and puts a chained status line back; sessions already uploaded stay in the store.
+- **Managed files:** `install` writes each file completely (overwriting local edits on subsequent installs), and `uninstall` removes it. If a non-Seshi file already exists at the same path, Seshi leaves it unchanged and does not capture that agent.
+- **Restarting and disabled flags:** Restart pi (or run `/reload`) and restart OpenCode after installing. Launching pi with `--no-extensions` or `--no-session`, or OpenCode with `--pure`, disables capture.
+- **pi transcripts:** pi writes append-only JSONL session files with the working directory on the first line, enabling incremental chunk uploads, background sweeps, and `seshi upload --since`.
 
-The skill is the same in every agent (Grok Build also reads Claude Code's and Codex's skill folders,
-so it may list it more than once): it turns capture off or on for the session the agent is in,
-or says whether it is captured, naming the agent with `--agent`. seshi knows which session that
-is in Claude Code and Droid (`SESHI_SESSION_ID`, set by their SessionStart hook), in Codex
-(`CODEX_THREAD_ID`), in Copilot CLI (`COPILOT_AGENT_SESSION_ID`) and in Devin CLI, whose commands see their run's `DEVIN_TRACEPARENT`, which its SessionStart hook records; in Grok Build it is the one Grok Build session seen in the current folder in the
-past day.
+#### How OpenCode sessions are read
 
-Hooks run the compiled seshi binary by its absolute path, or `seshi` from the agent's PATH.
-Use `--command <program>` to install through a wrapper. On reinstall, seshi recognizes the
-command you give it, the one it recorded, the one in its skill, and standard launchers such as
-`npx -y seshi`. It also recognizes a wrapper used for every capture event when the status line
-or Codex notifier names it too.
+OpenCode stores sessions in a SQLite database rather than flat files. Seshi exports each captured OpenCode session in 1.x's `opencode export` shape (`{info, messages}`) to `transcripts/opencode/<id>.json` and uploads it whole on each update. The same two plugin files support both OpenCode 1.x and 2.x (each exports one default object: 1.x reads `server` or `tui`; 2.x reads `setup`):
 
-If an unfamiliar command has replaced a capture hook, seshi asks whose it is. Run
-`seshi capture uninstall <agent> --command <program>` for a wrapper that runs seshi, or
-`seshi capture uninstall <agent> --keep-command <program>` for another tool. Then reinstall.
+- **OpenCode 1.x:** After each turn, the plugin fetches the full session through OpenCode's client and passes it to Seshi.
+- **OpenCode 2.x:** Plugins cannot read a full session directly, so the hook (`experimental.idle` from 2.2.1; before that, and on failed or interrupted runs, when the run ends) passes the session ID and Seshi reads the session directly from OpenCode's database.
+- **Session lifecycle and subagents:** OpenCode has no session-end event, so sessions close once the uploader sees them go idle. Subagent sessions (OpenCode's task tool) are captured as separate sessions linked to their parent ID.
 
-A Claude Code plugin with the same hooks and
-skill is in `integrations/claude-code/plugin/`, for rolling out through a plugin marketplace or
-managed settings. To wire up every agent for every user of a fleet's machines, see
-[fleet.md](fleet.md): `seshi managed reconcile` runs this install as each user at login. `--service` adds a launchd agent (macOS), a systemd user unit (Linux) or a
-Task Scheduler task (Windows) that runs `seshi daemon --keep-alive`. While an uploader a hook
-started is still running, the service's uploader waits for it to stop and then takes over. A
-service does not get your shell's environment: the launchd and systemd entries carry
-`XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` (so it uses the same
-capture folder, CLI config and agent folders as the hooks), and `install` names any `SESHI_*`
-setting it sees, which the service will not (put those in the CLI config), and on Windows a
-moved agent folder, which a Task Scheduler task cannot carry.
+#### Sweeping OpenCode's database
+
+The background sweep and `seshi upload --since` read OpenCode's database read-only to capture sessions the plugin never saw (prior to `install`, or runs without the plugin) and any missed turns:
+
+- **Database paths:** Reads `opencode.db` in OpenCode's data directory (relocated by `XDG_DATA_HOME`) and each sibling `opencode-<channel>.db` used by 2.x release channels, or exclusively the file named by `OPENCODE_DB` (a 2.x plugin also passes its release channel so hooks read that channel's database).
+- **Deduplication:** Writes `transcripts/opencode/<id>.json` only when missing or older than the database with meaningful content changes. Reordered keys, newer `time.updated`, post-turn computed totals (`cost`, `tokens`, `summary`), and 1.x per-prompt file change diffs do not trigger re-upload; a new title does. The uploader sweep also catches up already-known sessions regardless of start age if a hook failed to read a turn.
+- **Schema detection:** Seshi identifies 1.x databases from tables `session`, `message`, and `part`, and 2.x databases from `session_v2` and `session_message` (plus `session_part` from 2.2.2). Because OpenCode 2.x copies 1.x sessions once while retaining only each message's last usage step, sessions present in both tables are read from 1.x with only subsequent 2.x messages appended from 2.x. Seshi never launches OpenCode; unrecognized database schemas (such as early 2.x previews) are skipped, and `seshi upload --since` reports why.
+
+#### OpenCode TUI plugin registration
+
+Capture works without the TUI plugin; the TUI plugin is only required for the status indicator and model-free `/session-capture` commands.
+
+- **OpenCode 1.x (`tui.json`):** `install` adds Seshi's TUI plugin to the `plugin` list in `tui.json`, preserving all other entries and settings. `uninstall` removes only Seshi's entry (and removes the file if only `$schema` remains). OpenCode also supports `tui.jsonc`; if `tui.json` contains comments, Seshi leaves it unchanged so comments are not stripped, and `install` and `capture status` print the entry to add manually.
+- **OpenCode 2.x (`cli.json`):** OpenCode 2.x reads `plugins` in `cli.json` and loads local plugins by directory (loading `tui.js` inside it). `install` registers `~/.config/opencode/seshi` and replaces the file path entry that 2.x copies over from `tui.json` (which 2.x cannot load). Because 2.x generates `cli.json` on first launch (and Seshi avoids creating it prematurely so 2.x still migrates `tui.json`), run `seshi capture install opencode` again after launching OpenCode 2.x for the first time (`capture status` reminds you until then). Seshi acquires OpenCode 2.x's lock on `cli.json` before modifying it; if OpenCode holds the lock for more than a few seconds, `install` leaves the file untouched and asks you to re-run.
+
+### Merging, wrappers, and background services
+
+- **Safe merging and uninstall:** `install` preserves existing hooks and is idempotent. In Claude Code settings, Devin's `config.json`, and Droid's `settings.local.json`, non-list hook entries stop `install` with an error rather than overwriting them. Existing status lines in Claude Code or Grok Build CLI are preserved by moving them to `~/.claude/seshi-statusline.json` (or `~/.cursor/seshi-statusline.json`) and configuring `seshi statusline --chain <file>`, which runs the original command first and appends Seshi's status. Non-Seshi skills named `seshi` are left unchanged. `seshi capture uninstall` removes only Seshi's entries and restores chained status lines; already-uploaded sessions remain in the store.
+- **How the `/session-capture` skill identifies the active session:** The skill is identical across agents (Grok Build also loads Claude Code and Codex skill folders, so it may appear multiple times) and passes `--agent`. Seshi identifies the current session via `SESHI_SESSION_ID` in Claude Code and Droid (set by `SessionStart`), `CODEX_THREAD_ID` in Codex, `COPILOT_AGENT_SESSION_ID` in Copilot CLI, recorded `DEVIN_TRACEPARENT` in Devin CLI (from `SessionStart`), or the single Grok Build session seen in the current folder in the past 24 hours.
+- **Custom command wrappers:** Hooks invoke the compiled binary by absolute path, or `seshi` from the agent's `PATH`. Use `--command <program>` to install through a wrapper. Reinstalls recognize the specified command, previously recorded commands, the skill's command, standard launchers such as `npx -y seshi`, and wrappers shared across all capture events plus the status line or Codex notifier. If an unfamiliar command replaced a capture hook, Seshi asks who owns it: run `seshi capture uninstall <agent> --command <program>` for a Seshi wrapper or `seshi capture uninstall <agent> --keep-command <program>` for another tool, then reinstall.
+- **Plugins and fleet deployment:** Some agents have a plugin bundling the same hooks and skill in `integrations/<agent>/plugin/`, for distribution through the agent's plugin marketplace or managed settings instead of `install`. Each plugin's README explains how to install it and require it for everyone. Use either a plugin or `install` for an agent, not both: a plugin sets no status line and does not install Seshi. For fleet-wide multi-user setup, see [Fleet management](fleet.md) (`seshi managed reconcile` runs `install` as each user at login).
+- **Persistent uploader service (`--service`):** Installs a launchd agent (macOS), systemd user unit (Linux), or Task Scheduler task (Windows) running `seshi daemon --keep-alive`. If a hook-started uploader is active, the service waits for it to stop before taking over. Because background services do not inherit your shell environment, launchd and systemd units carry the variables that relocate Seshi's folders and the agents' session stores (`XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `DEVIN_SESSIONS_DIR`, and `OPENCODE_DB`), so the service uses the same capture folder, CLI config, and agent folders as the hooks. `install` warns about any `SESHI_*` environment variables it detects (move them to your CLI config instead) and, on Windows, relocated agent directories that Task Scheduler cannot propagate.
 
 ## The GitHub Copilot app
 
-The GitHub Copilot app keeps its chats where Copilot CLI does (`~/.copilot/session-state`) and
-runs the same hook file, so `seshi capture install copilot-cli` captures both. In the app version
-we tested (1.6.1 on macOS):
+The GitHub Copilot app stores conversations in the same directory as Copilot CLI (`~/.copilot/session-state`) and runs the same hook file, so `seshi capture install copilot-cli` captures both.
 
-- There is no capture indicator: the app has no status line, and nothing seshi writes shows in a
-  chat. Type `/session-capture status` in the chat to check.
-- Archiving or deleting a chat sent `SessionEnd`; quitting the app did not. Each reply's `Stop`
-  uploads the chat so far, and the sweep catches the rest.
-- The app works in git worktrees of its own, `~/.copilot/repos/copilot-worktrees/<repo>/<branch>`
-  (there even when `COPILOT_HOME` moves the rest), and runs a chat with no repository in
-  `~/.copilot/chats/`. A folder in `capture.exclude` also keeps out the same folder of its repo's
-  worktrees ([config.md](config.md#the-clis-config)).
-- Deleting a chat in the app does not delete seshi's copy. While the chat is open,
-  `/session-capture off` retracts what it uploaded ([below](#retraction)); once it is gone,
-  `seshi sessions rm copilot-cli <id>` deletes it, with the id `seshi sessions ls` shows.
-- Work the app hands to GitHub's cloud agent runs on GitHub and is not captured.
+Observed behavior (tested on version 1.6.1 on macOS):
+
+- **No status indicator:** The app has no status line and does not display hook output in chat. Run `/session-capture status` in the chat to check capture state.
+- **Session completion:** Archiving or deleting a chat triggers `SessionEnd`; quitting the app does not. Each reply's `Stop` hook uploads progress so far, and the background sweep catches anything remaining.
+- **Worktrees and non-repo chats:** The app creates git worktrees under `~/.copilot/repos/copilot-worktrees/<repo>/<branch>` (even when `COPILOT_HOME` relocates other files) and runs chats without a repository in `~/.copilot/chats/`. Listing a folder in `capture.exclude` also excludes matching folders inside its repository's worktrees ([CLI config](config.md#the-clis-config)).
+- **Deleting chats:** Deleting a chat in the app does not delete Seshi's copy. Run `/session-capture off` while the chat is open to retract it ([Retraction](#retraction)), or delete it afterward with `seshi sessions rm copilot-cli <id>` (find the ID with `seshi sessions ls`).
+- **Cloud delegation:** Tasks handed off to GitHub's cloud agent execute on GitHub and are not captured.
 
 ## Claude Code cloud sessions
 
-Claude Code's cloud sessions (claude.ai/code, `claude --cloud`, cloud routines) run in a VM that
-no laptop hook reaches, and the VM's files are gone once the session is reclaimed. seshi captures
-them in one of two ways, and both need the same [setup in each cloud
-environment](#in-each-cloud-environment):
+Claude Code cloud sessions (`claude.ai/code`, `claude --cloud`, and cloud routines) run in ephemeral VMs unreachable by laptop hooks, and VM files are discarded once reclaimed. Seshi supports two capture methods, both requiring the same [cloud environment setup](#in-each-cloud-environment):
 
-- **For the whole organization**: enable seshi's Claude Code plugin once, in Claude's
-  server-managed settings ([below](#for-the-whole-organization-server-managed-settings)). It
-  covers every cloud session of the organization's members, sessions with several repositories
-  and [threads in Claude's projects](#threads-in-claudes-projects) included, and needs nothing in
-  any repository.
-- **For one repository**: commit seshi's hooks to it ([below](#for-one-repository-committed-hooks)).
-  [Claude Tag](https://claude.com/docs/claude-tag/overview) sessions get no server-managed
-  settings, so they need this way (or the [Compliance API sync](claude-compliance.md)).
+- **Organization-wide (server-managed settings):** Enable Seshi's Claude Code plugin once in Claude's server-managed settings ([below](#for-the-whole-organization-server-managed-settings)). Covers all org cloud sessions, including multi-repository sessions and [threads in Claude's projects](#threads-in-claudes-projects), with no repository changes.
+- **Per-repository (committed hooks):** Commit Seshi hooks to an individual repository ([below](#for-one-repository-committed-hooks)). Required for [Claude Tag](https://claude.com/docs/claude-tag/overview) sessions, which do not receive server-managed settings (unless you use the [Compliance API sync](claude-compliance.md)).
 
-The two work together, and each session is uploaded once. Once a repository's own hooks have
-signed in on the VM, they capture its sessions, and the plugin's hooks (any other seshi on the
-VM too) leave them alone. Until they have, the plugin captures: when managed settings keep the
-repository's hooks from running (`allowManagedHooksOnly`), or their sign-in failed.
+Both methods can coexist without duplicate uploads. Once a repository's committed hooks sign in on the VM, they handle capture and the plugin's hooks (and any other Seshi instance on the VM) stand down. Until then (or if `allowManagedHooksOnly` blocks repository hooks, or repository sign-in fails), the plugin captures the session.
 
-Neither way fails a session: a step that fails says so on stderr and exits 0. Hook output shows
-only in Claude Code's debug logging, so see [Check that it works](#check-that-it-works) for where
-to look.
+Neither method fails a cloud session: failing steps write errors to stderr and exit `0`. Because hook output appears only in Claude Code debug logs, use [Check that it works](#check-that-it-works) to verify capture.
 
 ### For the whole organization: server-managed settings
 
-An Owner of the claude.ai organization adds this to [**Organization settings > Claude Code >
-Managed settings**](https://claude.ai/admin-settings/claude-code)
-([server-managed settings](https://code.claude.com/docs/en/server-managed-settings)), with the
-team's server in `CLOUD_SESHI_SERVER` and, in `ref`, the release tag (`vX.Y.Z`) or the full
-commit SHA of this repository that you reviewed:
+An organization Owner adds the following configuration under [**Organization settings > Claude Code > Managed settings**](https://claude.ai/admin-settings/claude-code) ([server-managed settings](https://code.claude.com/docs/en/server-managed-settings)), setting `CLOUD_SESHI_SERVER` to your server URL and `ref` to a reviewed release tag (`vX.Y.Z`) or full commit SHA:
 
 ```json
 {
@@ -212,145 +122,64 @@ commit SHA of this repository that you reviewed:
 }
 ```
 
-Merge these keys into the configuration if there is one already; with group configurations
-(Enterprise), add them to each group's and to **Everyone else**. Claude Code registers the
-`seshi` marketplace (this repository's `.claude-plugin/marketplace.json`) at that `ref`, installs
-the `seshi` plugin from it, and sets the `env` variables for every command it runs. A cloud
-session installs the plugin as it starts, so it always runs the plugin at `ref`. Nothing secret
-goes in the settings.
+Merge these keys into any existing configuration. For Enterprise group configurations, add them to each group and to **Everyone else**. Claude Code registers the `seshi` marketplace (`.claude-plugin/marketplace.json`) at `ref`, installs the plugin at cloud session startup, and exports `env` to every command it executes. No secrets belong in managed settings.
 
-- `ref`: what the marketplace, and so the plugin, is read from. A full commit SHA cannot move;
-  a tag is one seshi's releases do not move (it needs Claude Code v2.1.324 or later for a SHA).
-  To take a new release, review it and change `ref`. Without `ref`, the marketplace follows this
-  repository's default branch, and `"autoUpdate": true` beside `source` makes Claude Code
-  refresh it in the background (some minutes after a session's first message) and update the
-  plugin on disk whenever its `version` changes, from then on without anyone looking at it first.
-  A pinned `ref` needs no `autoUpdate`: there is nothing to refresh to.
-- `env.CLOUD_SESHI_SERVER`: the server cloud sessions upload to. Without it, the plugin sets
-  nothing up in a cloud session.
-- `env.CLOUD_SESHI_VERSION` (optional): the `@dosu/seshi` release to install, `X.Y.Z` and
-  nothing else (no tag, URL or alias). By default, the release the plugin came with: each seshi
-  release writes its own version into the plugin's `hooks/capture.sh`, so a `ref` at tag `vX.Y.Z`
-  installs seshi X.Y.Z, and `main` the latest release. npm checks the package against the
-  integrity hash the registry publishes, and a published version cannot be replaced. A release
-  older than the plugin's may lack what cloud capture needs (leaving a session to a
-  repository's hooks, judging a session by each of its clones).
+- **`ref`:** Git reference from which the marketplace and plugin are loaded. Full commit SHAs are immutable (requires Claude Code v2.1.324 or later); Seshi release tags are not moved after release. To upgrade, review the new release and update `ref`. Omitting `ref` tracks the repository's default branch, and adding `"autoUpdate": true` beside `source` causes Claude Code to refresh in the background (minutes after a session's first message) and auto-update whenever `version` changes without manual review. A pinned `ref` does not need `autoUpdate`.
+- **`env.CLOUD_SESHI_SERVER`:** Server URL for cloud uploads. Without it, the plugin performs no cloud setup.
+- **`env.CLOUD_SESHI_VERSION` (optional):** Exact `@dosu/seshi` semver to install (`X.Y.Z` only, with no tag, URL, or alias). Defaults to the release version embedded in `hooks/capture.sh` (so tag `vX.Y.Z` installs `X.Y.Z`, and `main` installs the latest release). npm verifies published registry integrity hashes, and published versions are immutable. Pinning a version older than the plugin's may omit cloud capture features (such as deferring to repository hooks or multi-clone evaluation).
 
-Neither name starts with `SESHI_`: managed settings reach the members' own machines too, where
-seshi's CLI would read `SESHI_SERVER` as its server (refused next to a `[serverless]` config) and
-refuses any other `SESHI_*` name that is not one of its settings. On those machines the plugin
-does what it always has: its hooks run `seshi hook claude-code <event>`, so a machine without
-seshi gets a `seshi: not found` hook error at each event (set seshi up there first,
-[fleet.md](fleet.md), or roll the plugin out to a group whose machines have it). Its cloud setup
-hook does nothing outside a cloud session; on Windows without Git Bash, where Claude Code runs
-hooks in PowerShell, it cannot start (`sh` is not found), which Claude Code reports as a hook
-error at each session start, and capture goes on.
+> [!NOTE]
+> **Why these variables do not start with `SESHI_`:** Managed settings propagate to developer laptops as well. A `SESHI_SERVER` variable would override laptop settings (and error alongside `[serverless]`), and Seshi rejects unknown `SESHI_*` variables. On laptops, the plugin runs `seshi hook claude-code <event>`, so machines without `seshi` installed report `seshi: not found` on each hook event (install via [Fleet management](fleet.md) or roll out the plugin to a group with `seshi` installed). The cloud setup hook is a no-op outside cloud sessions; on Windows without Git Bash (where Claude Code runs hooks in PowerShell), missing `sh` reports a SessionStart hook error while capture continues normally.
 
-A machine where `seshi capture install claude-code` already wrote seshi's hooks into
-`~/.claude/settings.json` runs both sets, the plugin's and its own, so each event starts
-seshi twice. The session is still uploaded once (seen on a laptop with both): a hook only tells
-the uploader which transcript changed, and the uploader sends what the server does not have yet.
-The second run costs one short process per event.
+On laptops that already have hooks installed in `~/.claude/settings.json`, both hook sets run (adding one short process per event), but each session is still uploaded only once because hooks only notify the uploader of transcript changes.
 
-In a cloud session, the plugin's SessionStart runs `seshi hook claude-code SessionStart` and its
-cloud setup (`hooks/capture.sh`) at once. The setup installs the release (unless the seshi on the
-PATH is that release already: one another hook or a setup script installed is replaced, and if it
-still comes first on the PATH nothing is signed in; if npm is blocked, it signs in the seshi the
-VM has, whatever its release), signs the VM's own seshi in with
-`seshi login --server <server> --proxy-auth`, and, on a VM that had no seshi for the first hook,
-starts the session with `seshi hook claude-code SessionStart`. From then on the plugin's hooks capture the session as on
-a laptop, and `/session-capture off` and every seshi command in the session act on that same
-seshi. Until the setup has installed seshi, the first hook reports `seshi: not found`. If the
-sign-in fails, nothing is uploaded.
+**Cloud startup sequence:** On a cloud VM, `SessionStart` launches `seshi hook claude-code SessionStart` and `hooks/capture.sh` simultaneously. `capture.sh` installs the target Seshi version (unless that exact version is already on `PATH`; another version installed by a setup script is replaced, and if it remains earlier on `PATH` sign-in is skipped; if npm is blocked, it signs in whichever `seshi` is present on the VM), signs in with `seshi login --server <server> --proxy-auth`, and runs `seshi hook claude-code SessionStart` if `seshi` was not yet installed for the first hook. Until installation completes, the first hook reports `seshi: not found`. If sign-in fails, nothing is uploaded.
 
-Claude Code installs a managed settings plugin in the background, so a cloud session can start
-before the plugin is on the VM. Such a session never runs the plugin's SessionStart, so the setup
-never runs and nothing of the session is captured. Whether a session wins that race varies from
-one VM to the next. The environment variables in [step 3 below](#in-each-cloud-environment) make
-a session wait for the install, then run SessionStart. They belong in the environment's variables,
-not in the managed settings' `env`.
+> [!IMPORTANT]
+> Claude Code installs managed-settings plugins in the background, so a cloud session can start before the plugin reaches the VM, skipping `SessionStart` and capturing nothing. Add the environment variables in [step 3 below](#in-each-cloud-environment) inside the cloud environment's own variables (not in managed settings `env`) so sessions wait for installation before running `SessionStart`.
 
 ### For one repository: committed hooks
 
-Claude Code runs a repository's own `.claude/settings.json` hooks in a cloud session with one
-repository, so seshi's hooks can be committed to it:
+For single-repository cloud sessions, commit Seshi's cloud hooks directly to the repository:
 
 ```sh
-seshi capture install claude-code --cloud --server https://seshi.acme.com   # in the repository
+seshi capture install claude-code --cloud --server https://seshi.acme.com   # Run inside the repository
 git add .claude && git commit -m "chore: capture Claude Code cloud sessions"
 ```
 
-It writes `.claude/seshi-cloud.sh` and a hook for each of Claude Code's events in
-`.claude/settings.json` that runs it, keeping the repository's own hooks. The script does
-nothing unless `CLAUDE_CODE_REMOTE` is `true`, so on a laptop the person's own hooks capture
-and the committed ones stay out of the way. In a cloud session, SessionStart installs the seshi
-release that wrote the script in a folder of its own (or, where npm is blocked, uses a seshi on
-the PATH that is that release) and signs it in with `seshi login --proxy-auth`; every event then goes to that seshi's `hook claude-code`, as on a laptop. It runs
-with a CLI config, capture state, spool and uploader of its own for its server
-(`~/.config/seshi-cloud-<host>-<hash>`, `~/.local/state/seshi-cloud-<host>-<hash>`, the hash of
-the whole server URL), so no other seshi on the VM, for this server or another, reads or sends
-these sessions, and it uploads to the server it names whatever the organization's settings say.
-A sign-in that fails captures nothing, neither SessionStart nor the session's later events.
-After a sign-in, it also puts a `seshi` first on the PATH of the commands the session runs
-(through `CLAUDE_ENV_FILE`) that uses those folders, so `/session-capture off` (the plugin's
-skill) and `seshi capture status` in the session reach its uploader.
-`seshi capture uninstall claude-code --cloud` removes both.
+This creates `.claude/seshi-cloud.sh` and adds event hooks to `.claude/settings.json` while preserving existing repository hooks. On laptops, the script exits immediately unless `CLAUDE_CODE_REMOTE` is `true`.
 
-A script written by an earlier seshi installs seshi only when the VM has none, and leaves the
-session's seshi commands on seshi's own folders, where `/session-capture off` does not reach its
-uploader: run `seshi capture install claude-code --cloud` again and commit the new script.
+In a cloud session, `SessionStart` installs the generating Seshi version into an isolated directory (or uses a matching `seshi` on `PATH` when npm is blocked), signs in with `seshi login --proxy-auth`, and routes every hook event to `hook claude-code`. It uses dedicated per-server state and config folders (`~/.config/seshi-cloud-<host>-<hash>` and `~/.local/state/seshi-cloud-<host>-<hash>`, hashed from the full server URL), isolating uploads from any other Seshi installation on the VM and uploading exclusively to the configured server. Failed sign-in captures nothing. After sign-in, it prepends a `seshi` wrapper to `PATH` via `CLAUDE_ENV_FILE` so `/session-capture off` and `seshi capture status` reach its uploader.
 
-Per-repository hooks are not loaded in a session with several repositories in an
-Anthropic-hosted environment, nor in threads in Claude's projects
-([Settings in cloud sessions](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions)).
-The plugin captures both.
+Remove both files with `seshi capture uninstall claude-code --cloud`.
+
+> [!NOTE]
+> Scripts generated by older Seshi versions install `seshi` only when none is present on the VM and leave CLI commands pointed at default directories (preventing `/session-capture off` from reaching the cloud uploader). Re-run `seshi capture install claude-code --cloud` and commit the updated script to upgrade.
+
+Per-repository hooks are not loaded in multi-repository sessions on Anthropic-hosted environments or in threads in Claude's projects ([Settings in cloud sessions](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions)). Use the organization-wide plugin for both.
 
 ### Sessions with several repositories
 
-A cloud session with several repositories starts in the folder above their clones, which is no
-repository. seshi judges such a session by each git repository in that folder, as it judges a
-session that worked in several folders: a repository that an exclusion names (the CLI's
-`capture.exclude` or the server's `[capture] exclude`) keeps the whole session off, and nothing
-of it is uploaded. With `capture.remotes` set, such a session is not captured at all, since the
-folder it runs in is no repository of the org's. An upload carries no repository, so the
-server's own exclusion check cannot apply to it: the exclusions are applied on the VM, before
-anything is sent.
+A multi-repository cloud session starts in the parent directory containing each clone, which is not itself a git repository. Seshi evaluates every git repository inside that folder (matching multi-folder session behavior): if any repository matches `capture.exclude` or the server's `[capture] exclude`, the entire session is excluded and nothing is uploaded.
+
+If `capture.remotes` is set, multi-repository sessions are not captured because the starting directory is not an organization repository. Because uploads carry no `repo` field, the server's exclusion check cannot run; exclusions are enforced on the VM before upload.
 
 ### Threads in Claude's projects
 
-A thread in one of Claude's projects is a cloud session, and the plugin captures it as it captures
-any other, once the project runs its threads in a cloud environment set up as
-[below](#in-each-cloud-environment). Choose that environment in the project's own settings on
-claude.ai: a thread runs in the environment its project names, not the one you last used at
-claude.ai/code. Repository hooks don't load in a thread, so the plugin is the only way to capture
-one from inside it. A Claude Enterprise organization can also read threads through the
-[Compliance API sync](claude-compliance.md). The sync filters by product, not by project. Leave
-`claude_projects` out of its `product_surfaces` only when every project with threads runs them in
-an environment set up for the plugin. Otherwise keep it, and threads from the set-up projects are
-stored twice. Left empty, `product_surfaces` reads every product.
+Threads in Claude's projects are cloud sessions captured by the plugin once the project uses a cloud environment configured per [In each cloud environment](#in-each-cloud-environment). Select that environment in the project's settings on claude.ai (threads run in the project's assigned environment, not the last environment used at `claude.ai/code`).
 
-A thread in a project with no repository runs in `/home/user`, which is no repository, so its
-upload names none.
+Repository hooks do not load in project threads, so the plugin is the only in-VM capture method. Claude Enterprise organizations can also collect threads via the [Compliance API sync](claude-compliance.md), which filters by product rather than project: omit `claude_projects` from `product_surfaces` only when *every* project with threads uses a plugin-configured environment; otherwise keep `claude_projects` (configured projects will store threads twice; leaving `product_surfaces` empty reads all products).
+
+A thread in a project with no repository runs in `/home/user` and uploads without a repository name.
 
 ### In each cloud environment
 
-The token never goes in a repository or in settings. In each cloud environment the sessions run
-in (claude.ai/code, the environment's settings; an Owner edits a shared environment from the
-**Cloud environments** page in admin settings):
+Never store tokens in repositories or managed settings. Configure each cloud environment in claude.ai/code environment settings (an Owner edits shared environments on the **Cloud environments** admin page):
 
-1. **Network access**: Limited, with the server's host (`seshi.acme.com`) in Allowed domains, and
-   **Allow package managers** checked so that SessionStart can install seshi from npm (or Full).
-2. **Network secret** for the server's host: header `Authorization`, prefix `Bearer`, a seshi
-   token as its value. The environment's proxy adds it to each request to that host; the session
-   never sees it, and `seshi login --proxy-auth` keeps none (an environment variable would be
-   readable by everyone who uses the environment). But every session in the environment can
-   call the server with it, so give it no more than writing:
-   - **One person's environment**: a device token for that person, `seshi tokens create device
-     --owner alice@acme.com --expires 365d`. It uploads as Alice and reads only Alice's own
-     sessions.
-   - **A shared environment**: a service token that only writes. A service token that writes
-     acts for a source the server's config names, so add one (a source of type `otlp` takes
-     nothing until something writes as it) and restart the server:
+1. **Network access:** Set to **Limited** with your server host (`seshi.acme.com`) under Allowed domains and **Allow package managers** enabled so `SessionStart` can install Seshi from npm (or set to **Full**).
+2. **Network secret:** Add a network secret for your server's host with header `Authorization`, prefix `Bearer`, and a write-scoped Seshi token. The environment proxy injects this header on requests to that host. Sessions never see the token, and `seshi login --proxy-auth` stores no credentials locally (unlike environment variables, which every environment user can read). Because every session in the environment can call the server through the proxy, restrict token scope:
+   - **Personal environment:** Create a device token with `seshi tokens create device --owner alice@acme.com --expires 365d`. Uploads attribute to Alice and can read only Alice's sessions.
+   - **Shared environment:** Create a write-only service token tied to an `otlp` source. Add the source to your server config and restart:
 
      ```toml
      [[sources]]
@@ -358,351 +187,199 @@ in (claude.ai/code, the environment's settings; an Owner edits a shared environm
      type = "otlp"
      ```
 
-     then `seshi tokens create service --service claude-cloud --scope sessions:write --label
-     "Claude cloud environments"`. Its sessions belong to `svc:claude-cloud`, with that source's
-     `visibility` and `filter`. Through it a session can read only what was uploaded as
-     `svc:claude-cloud`, not the rest of the org's sessions (a source and a token for each shared
-     environment keep the environments' sessions apart too). A service
-     token made without `--scope sessions:write` reads every session instead: never put one in an
-     environment.
-3. **Environment variables**, for the plugin. Add these two lines:
+     Then mint the token:
+
+     ```sh
+     seshi tokens create service --service claude-cloud --scope sessions:write --label "Claude cloud environments"
+     ```
+
+     Sessions belong to `svc:claude-cloud` using that source's `visibility` and `filter`, and can read only sessions uploaded under `svc:claude-cloud` (create a separate source and token per shared environment to isolate them).
+
+   > [!CAUTION]
+   > Never place a service token created *without* `--scope sessions:write` into a cloud environment: an unscoped service token can read every session in your organization.
+
+3. **Environment variables (plugin only):** Add these two variables so each session waits for plugin installation before starting its first turn and runs `SessionStart`:
 
    ```sh
    CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1
    CLAUDE_CODE_SYNC_PLUGIN_INSTALL_TIMEOUT_MS=60000
    ```
 
-   They make each session install the plugin before its first turn, then run the plugin's
-   SessionStart. The timeout bounds the step that adds seshi's marketplace: past a minute, the
-   session goes on without the plugin and is not captured. Without them, a session that starts
-   before the install ends is not captured
-   ([above](#for-the-whole-organization-server-managed-settings)). Committed hooks don't need them,
-   since Claude Code reads a repository's own settings as the session starts.
+   The timeout bounds marketplace registration; if exceeded after one minute, the session proceeds without the plugin and is not captured. Committed repository hooks do not need these variables because Claude Code loads repository settings synchronously at startup.
 
-Network secrets exist only in Anthropic-hosted environments, so neither way signs in from a
-[self-hosted environment](https://code.claude.com/docs/en/self-hosted-environments).
+> [!NOTE]
+> Network secrets are available only in Anthropic-hosted cloud environments. Neither capture method can authenticate from [self-hosted environments](https://code.claude.com/docs/en/self-hosted-environments).
 
 ### Check that it works
 
-Start a cloud session in the environment (for a project, a thread in it), and send Claude this:
+Start a cloud session in the configured environment (or a project thread) and send Claude this prompt:
 
 ```text
 Check that seshi captures this session. Run this and show me the raw output:
 claude --version; env | grep -E 'SYNC_PLUGIN|CLOUD_SESHI'; cat ~/.local/state/seshi/cloud-setup.log; seshi capture status
 ```
 
-A session that is captured shows:
+A working setup outputs:
 
-- `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1`, `CLAUDE_CODE_SYNC_PLUGIN_INSTALL_TIMEOUT_MS=60000` and
-  `CLOUD_SESHI_SERVER=<your server>` (the plugin only; committed hooks set none of them).
-- `signed in to <your server> with seshi X.Y.Z`, the line the plugin's setup writes at each
-  session start. The per-repository script writes its messages to stderr only.
-- `Session Capture: capturing`, with `uploads go to:` your server.
+- `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1`, `CLAUDE_CODE_SYNC_PLUGIN_INSTALL_TIMEOUT_MS=60000`, and `CLOUD_SESHI_SERVER=<your server>` (plugin only; committed hooks set none of these).
+- `signed in to <your server> with seshi X.Y.Z` from `cloud-setup.log` (the per-repository script logs to stderr only).
+- `Session Capture: capturing` with `uploads go to:` showing your server URL.
 
-Two lines in that output look wrong and aren't. `claude-code not installed` means seshi found no
-hooks in `~/.claude/settings.json`, and in a cloud session the hooks come from the plugin or the
-repository instead. `uploader: not running · 0 queued` is true until the first turn ends, since
-the hook that ends a turn starts the uploader.
+Two lines look alarming but are normal in cloud sessions: `claude-code not installed` (because hooks come from the plugin or repository rather than `~/.claude/settings.json`) and `uploader: not running · 0 queued` (the uploader starts after the first turn completes).
 
-When something is missing (with the plugin; with committed hooks, `seshi capture status` alone is
-the check):
+**Troubleshooting missing output** (for committed hooks, check `seshi capture status` alone):
 
-- **No `SYNC_PLUGIN` lines**: the environment lacks step 3, or the session runs in another
-  environment (a thread runs in the one its project names).
-- **No `CLOUD_SESHI_SERVER`**: the managed settings lack it, or don't apply to this member (with
-  group configurations, each group's needs it).
-- **No `cloud-setup.log`**: the setup is still running, or it never ran. The first turn doesn't
-  wait for it, and it can take up to three minutes (the hook's timeout), most of it installing
-  seshi. Send the prompt again after that. If the log is still missing, the setup didn't run or
-  timed out, and more messages won't run SessionStart again. Check the two lines above, then
-  start a new session.
-- **`could not sign in`** in the log: the server's host is not an allowed domain, or its network
-  secret is missing.
+- **Missing `SYNC_PLUGIN` variables:** Step 3 is missing from the environment, or the session is running in a different environment (threads use their project's assigned environment).
+- **Missing `CLOUD_SESHI_SERVER`:** Managed settings are missing the variable or do not apply to this user (for Enterprise groups, configure each group).
+- **Missing `cloud-setup.log`:** Setup is still running or never ran. The first turn does not block on installation, which can take up to three minutes (the hook timeout). Re-run the prompt after three minutes; if the log is still absent, setup failed or timed out. Subsequent messages will not re-trigger `SessionStart`. Verify the environment variables above and start a new session.
+- **`could not sign in` in `cloud-setup.log`:** The server host is missing from Allowed domains, or the network secret is missing or invalid.
 
-Send one more message so a turn ends, and have it run `seshi capture status` again. The session is
-now under `recent sessions:` as `claude-code:<id>`. The first check may not list it, since
-SessionStart records nothing. Then, from your own machine, signed in as an admin:
-`seshi sessions ls --all --owner <the token's owner>` (`alice@acme.com`, or `svc:claude-cloud`)
-lists `claude-code/<that id>`.
+Send one more message so a turn completes, then run `seshi capture status` again. The session should appear under `recent sessions:` as `claude-code:<id>` (not listed before the first turn ends because `SessionStart` records nothing). Finally, verify from an admin machine with `seshi sessions ls --all --owner <token-owner>` (`alice@acme.com` or `svc:claude-cloud`) to confirm `claude-code/<id>` is stored.
 
 ## Cursor Cloud agents
 
-seshi does not capture Cursor Cloud agents through hooks. A cloud agent's VM writes no transcript
-file for a hook to upload, and committed hooks would need a seshi install and secrets in every
-repository. Cloud agents are read from Cursor's Cloud Agents API instead, by a
-[Cursor Cloud source](cursor-cloud.md): a poller lists each agent's runs and stores their
-event streams, with nothing in the repository and nothing on the VM.
+Seshi does not capture Cursor Cloud agents through hooks because cloud VMs write no local transcript file and committed hooks would require installing Seshi and managing secrets in every repository. Instead, configure a [Cursor Cloud source](cursor-cloud.md) so the server polls Cursor's Cloud Agents API directly with no repository or VM modifications.
 
-An earlier seshi could commit hooks for cloud agents (`seshi capture install cursor --project`).
-If a repository has them, remove `.cursor/seshi-cloud.sh`, its two steps in
-`.cursor/environment.json`, and the `seshi hook cursor … --cloud` entries in `.cursor/hooks.json`.
-Off a cloud VM they do nothing: the shell line exits before it starts seshi, and this seshi ignores
-a hook that passes `--cloud`. On a cloud VM they keep capturing: `.cursor/seshi-cloud.sh` installs
-the seshi release that wrote it, which still marks the VM and uploads every run under
-`cursor-cloud`. To stop that at once, revoke the token from the server
-(`seshi tokens revoke --owner cursor-cloud`), then remove the files.
+Earlier Seshi versions supported committed cloud-agent hooks (`seshi capture install cursor --project`). If a repository contains them, remove `.cursor/seshi-cloud.sh`, its two steps in `.cursor/environment.json`, and the `seshi hook cursor ... --cloud` entries in `.cursor/hooks.json`. Off a cloud VM these hooks exit harmlessly (and current Seshi ignores `--cloud`). On a cloud VM they continue uploading under `cursor-cloud` via the older binary. Revoke the token immediately with `seshi tokens revoke --owner cursor-cloud`, then delete the files.
 
 ## Tool results in Grok Build
 
-Grok Build's agent transcript records each tool call, never what it returned. Its hooks see the
-results, so seshi installs three more hooks for Grok Build, and Grok Build runs them on every tool call:
+Grok Build's transcript records each tool call without its return value. To capture tool results, Seshi installs three additional hooks that run on every tool call:
 
-| Hook | What seshi keeps from it |
-|---|---|
-| `postToolUse` | the tool's output: a shell command's output (`tool_output.output`; an exit code other than 0 marks it an error), an MCP tool's text, and for other tools Grok Build's JSON as it is: `{"file_path":…,"success":true}` for an edit, `{"pattern":…,"success":true}` for a Grep or Glob (Grok Build gives no matches), the subagent's id and status for a Task |
-| `postToolUseFailure` | the error message of a call that failed (a command that exited non-zero, a file not found), as an error |
-| `beforeReadFile` | the text of a file the agent reads: a Read's `postToolUse` gives only `{"file_path":…,"content_length":…}`. Grok Build gives at most 100,000 characters. The hook prints nothing, so it never blocks a read (a `beforeReadFile` hook that prints nothing, or fails, lets the read go ahead) |
+| Hook | Captured data |
+| --- | --- |
+| `postToolUse` | Tool output: shell command output (`tool_output.output`; non-zero exit code marks an error), MCP tool text, or Grok Build's raw JSON for other tools (`{"file_path":...,"success":true}` for edits, `{"pattern":...,"success":true}` for Grep/Glob without match content, and subagent ID/status for Task) |
+| `postToolUseFailure` | Error message for failed calls (non-zero command exit, file not found), recorded as an error |
+| `beforeReadFile` | Contents of files read by the agent (since Read's `postToolUse` returns only `{"file_path":...,"content_length":...}`), up to Grok Build's 100,000-character limit. Prints nothing so it never blocks a read |
 
-**What a result costs**: each tool call starts `seshi hook cursor <event>` once (twice for a
-read), which judges the session as any hook does and writes one file of at most 32,000
-characters. It reaches no network and starts no uploader. Measured on an M-series Mac with the
-compiled binary: 16 ms for a short result, 31 ms for a 1.4 MB one (seshi's `--version` alone
-takes 20 ms). Grok Build waits for it before the agent goes on.
+### Overhead and local storage
 
-**What is kept, and where**: one file per hook in `kept/cursor/<conversation>/results/`, readable
-only by you, and only for a captured session: a session turned off (`/session-capture off`),
-paused, or in a folder the capture rules exclude keeps nothing. Turning a session off removes
-what it kept, and so does a rule that turns it off later (a folder, the repo), at its next tool
-call or the next sweep. A command or MCP arguments are kept only as a digest, to tell calls apart;
-a result is removed once it is in the uploaded file. A result longer than 32,000 characters keeps its head and tail with
-`[… N characters cut by seshi …]` between them (the normalizer stores at most 2,500 characters of
-any result, as for every agent). A conversation that never shows up in the state file (a Task's
-subagent, whose tools carry its own conversation id) is removed a day after its last result.
+- **Execution cost:** Each tool call invokes `seshi hook cursor <event>` once (twice for file reads), evaluates capture rules, and writes a single file capped at 32,000 characters without network calls or starting the uploader. Measured on an Apple Silicon Mac using the compiled binary: 16 ms for a short result and 31 ms for a 1.4 MB result (`seshi --version` alone takes 20 ms). Grok Build waits for the hook before continuing.
+- **Storage and cleanup:**
+  - Results are written to `kept/cursor/<conversation>/results/` (readable only by your user) exclusively for captured sessions. Disabled (`/session-capture off`), paused, or excluded sessions store nothing.
+  - Disabling a session or matching a new exclusion rule deletes kept results on the next tool call or sweep.
+  - Commands and MCP arguments are stored only as digests for matching, and results are removed once merged into the upload file.
+  - Results exceeding 32,000 characters keep their head and tail separated by `[… N characters cut by seshi …]` (the normalizer keeps the rest whole, up to `limits.max_tool_chars`, across all agents).
+  - Conversations absent from `state.json` (such as Task subagents with separate conversation IDs) are deleted one day after their last result.
 
-**What is uploaded**: before it reads a Grok Build session, the uploader brings
-`kept/cursor/<conversation>/transcript.jsonl` up to date and uploads it instead of the
-transcript: the transcript's complete lines as they are, except that a line whose calls have
-results gets each answered call's `tool_use_id`, and is followed by one
-`{"role":"user","message":{"content":[{"type":"tool_result",…}]}}` line per result. These are
-Grok Build's own shapes, so every reader of Grok Build transcripts (the normalizer, redaction,
-`seshi normalize`) takes them as they are. The session's upload positions are kept in that
-file; a session uploaded before this change goes on where it was, since the file holds the
-transcript's bytes until the first result.
+### Composition, matching, and limitations
 
-- **Matching**: the transcript's calls carry no id, and the hooks' names and inputs often differ
-  from the transcript's (a StrReplace is a Read and a Write under one id; an MCP call is
-  `MCP:<tool>` to the hook and `CallDynamicTool` with a `toolName` in the transcript; a Glob is a
-  Grep with an empty pattern). The hooks of one call share its `tool_use_id`. Each call takes the
-  first result, in the order they came, of the same kind of tool, and of the same command, path,
-  pattern or MCP arguments when both sides say (a path the model wrote relative matches the
-  absolute one the hooks give). Grok Build runs a call's hooks before it writes the
-  line holding the call, so a line's results are all kept by the time the line can be read; calls
-  in one line (parallel tools) are matched however their results came.
-- **A call whose result never came** (a tool without a hook, such as GetDynamicTools, or a hook
-  that failed) is uploaded without one. **A result no call takes** is let go once a later result
-  has been taken, or after a minute. **A result kept after its call was uploaded** (only if its hook outlived its
-  timeout) is let go too: a result is never added before a line already sent, so the server's
-  stored prefix never changes.
-- **Uploaded twice**: the file only grows, so a session sent again, or whole (`seshi capture
-  resend`), carries each result once. If Grok Build rewrites the transcript (it no longer starts with
-  what was composed), the file is composed again from the start, as the transcript would have been
-  sent, with only the results no call had taken yet. A session where neither the transcript nor
-  its results changed is not composed again.
-- **Redaction** works on these lines as on any transcript's, before upload and again on the
-  server: secrets in a result are replaced, and a call that reads a sensitive file or runs a
-  secret command keeps its call while its result is withheld (it has the call's id).
-- Not captured: Grep and Glob matches (Grok Build's hook gives none), a subagent's own transcript and
-  results (seshi does not capture Grok Build subagents yet), and what the agent read through tools
-  that fire no hook.
-- A Read Grok Build refused as too large reports success to its hooks, with the file's first 100,000
-  characters, while the model was told it failed: seshi keeps that text.
+Before uploading a Grok Build session, the uploader updates `kept/cursor/<conversation>/transcript.jsonl` and uploads it instead of the raw transcript. It preserves complete transcript lines, adds `tool_use_id` to answered tool calls, and appends one `{"role":"user","message":{"content":[{"type":"tool_result",...}]}}` line per result in Grok Build's native format (so the normalizer, redaction, and `seshi normalize` handle them directly). Upload offsets track this composed file; sessions uploaded prior to tool-result capture resume without a resend because initial bytes match the raw transcript up to the first result.
 
-Grok Build's own database (`~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` on a
-Mac) also keeps tool results, per IDE conversation (not the CLI's). Its `bubbleId:<conversation>:
-<bubble>` rows hold `toolFormerData.result`: a shell command's output and an MCP tool's result
-(JSON in a JSON string), but for a read only `{"totalLinesInFile":N}`. Opened with `immutable=1`
-it misses what is still in the write-ahead log (recent conversations); `mode=ro` reads it while
-Grok Build runs. seshi does not read it: filling in sessions stored before this change from it would
-add shell and MCP results to IDE sessions on the laptop that ran them, never a read's text, a
-CLI or cloud session's results.
+- **Matching calls to results:**
+  - Grok Build transcript calls have no IDs, and hook tool names or inputs often differ from transcript entries (`StrReplace` fires Read and Write under one ID; MCP calls appear as `MCP:<tool>` in hooks vs. `CallDynamicTool` with `toolName` in transcripts; `Glob` appears as `Grep` with an empty pattern).
+  - Hooks for a single call share a `tool_use_id`. Each call claims the first matching result in arrival order by tool type and command, path, pattern, or MCP arguments when both sides provide them (relative model paths match absolute hook paths).
+  - Because Grok Build runs hooks before writing the transcript line, parallel tool calls on a single line match regardless of completion order.
+- **Unmatched calls and late results:** Calls with no result (tools without hooks such as `GetDynamicTools`, or failed hooks) upload without one. Unclaimed results are discarded once a later result is claimed or after one minute. Late results arriving after their call was uploaded (for example, a timed-out hook) are discarded so stored server prefixes never mutate.
+- **Re-uploads and transcript rewrites:** Composition is append-only, so resends (`seshi capture resend`) include each result exactly once. If Grok Build rewrites the transcript prefix, Seshi recomposes from the beginning using only unclaimed results. Unchanged sessions skip recomposition.
+- **Redaction:** Composed lines go through standard pre-upload and server-side redaction; secrets in results are redacted, and calls reading sensitive files or running secret commands keep their call while withholding their result via the matched call ID.
+- **Not captured:** Grep and Glob match results (not provided by hooks), Grok Build subagent transcripts and results, and tools that emit no hooks.
+- **Oversized file reads:** When Grok Build refuses a Read as too large, hooks still report success with the first 100,000 characters while the model receives an error; Seshi retains that text.
+
+> [!NOTE]
+> **Why Seshi does not read `state.vscdb`:** Grok Build's local database (`~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` on macOS) stores `toolFormerData.result` in `bubbleId:<conversation>:<bubble>` rows for IDE conversations only (not CLI or cloud). It contains shell and MCP results (JSON inside JSON strings), but only `{"totalLinesInFile":N}` for file reads; reading with `immutable=1` misses write-ahead log entries while `mode=ro` reads live data. Because it cannot recover file reads, CLI sessions, or cloud sessions, Seshi does not read it.
 
 ## What is captured
 
-One decision function judges every session, the same for hooks, the sweep, the status line and
-`seshi upload`:
+A single decision function evaluates every session consistently across hooks, background sweeps, the status line, and `seshi upload`:
 
-1. **Shared rules can only turn capture off, and always win.** The org's exclude list, which
-   the server holds and the uploader downloads ([below](#the-orgs-exclude-list-on-a-laptop)),
-   together with this machine's own `capture.exclude` (never the repositories and folders
-   either lists); the org rule in a managed CLI config (`capture.remotes`: only repos whose git
-   remote matches); and a repo's own committed `.seshi/config.toml` with `capture = false`. They hold for every folder a session was seen
-   in: a session that worked in an excluded repo and then moved into a captured one (a nested
-   repo, `--add-dir`) carries that work in its transcript, so it is not uploaded, and nothing
-   more of a captured session is sent once it works in an excluded repo. Its folders are the ones
-   its hooks reported and, for an agent whose transcript names them (each Codex turn's), the ones
-   its transcript does, read before more of it is sent; folder rules go by the last. The sweep
-   and `seshi upload` judge it the same way. A subagent is judged
-   by its parent's folders too (and the parent's parent's): what the parent did in an excluded
-   repo reaches the subagent through its task, so it is not uploaded, wherever it runs. A parent
-   this machine has no record of is read from its log, where the agent keeps one. What
-   it uploaded before stays (rule changes do not retract). A session an entry of the exclude
-   list turned off stays off for good: it is recorded as `excluded` in the state file, and a
-   later change of its folder (another remote) or of the list does not send it.
-   `seshi capture resend --session <id>` sends it, judged again, if no entry names it any more.
-2. **A pause** (`seshi capture pause 2h`, or until `seshi capture resume`) stops sessions where
-   they are. Every session running when it starts, or seen while it lasts, keeps what it has
-   uploaded and uploads nothing more, ever: not after the pause ends either. A session started
-   during the pause is not captured at all, even when it is first seen after the pause. Nothing
-   is retracted. Sessions started after the pause ends (or after `seshi capture resume`) are
-   captured as usual. `resume` does not restart a stopped session; `seshi capture on --session
-   <id>` does, and then all of it is uploaded, including what it wrote while stopped. (A session
-   turned on during a pause is not stopped by that pause.)
-3. **The most specific personal level decides**: the session's own toggle, then the longest
-   matching folder rule (`[[capture.paths]]`), then the global `capture.enabled` (on by default
-   once capture is installed).
+1. **Shared rules (deny-only, always take precedence):**
+   - The organization's exclude list (`[capture] exclude` on the server, downloaded by the uploader; see [below](#the-orgs-exclude-list-on-a-laptop)) combined with local `capture.exclude`.
+   - Managed CLI configuration's `capture.remotes` (allowlist of matching git remotes).
+   - A repository's committed `.seshi/config.toml` setting `capture = false`.
 
-A session the rules capture is uploaded whole, unless it ran in a place the org lists in
-`capture.redact_tool_calls`: then it goes with its tool calls redacted, below.
+   Shared rules are evaluated across *every* directory a session touched:
+   - **Directory coverage:** Checks both directories reported by hooks and directories recorded in transcripts (such as each Codex turn) before sending additional data (folder rules evaluate against the last directory). Subagents inherit their parent's (and ancestors') directories; Seshi reads the parent log if no local state exists.
+   - **Exclusion behavior:** A session that worked in an excluded repository (such as a nested repo or `--add-dir`) is not uploaded, and an active session stops uploading as soon as it enters an excluded repository. Previously uploaded content stays stored (rule changes do not retract).
+   - **Permanent `excluded` state:** Any session stopped by an exclude entry is permanently marked `excluded` in `state.json` and is not automatically uploaded even if its remote or the exclude list later changes. Run `seshi capture resend --session <id>` to re-evaluate and send it once no entry matches.
+2. **Active pause (`seshi capture pause 2h`, or until `seshi capture resume`):**
+   Freezes all running or seen sessions at their current byte offset. They keep what was already uploaded and never upload again, not even after the pause expires or `resume` runs. Sessions started during a pause are never captured, even if first seen afterward. Nothing is retracted. New sessions started after the pause ends or after `resume` capture normally. To unfreeze and upload a paused session completely (including turns written during the pause), run `seshi capture on --session <id>`. (Sessions explicitly turned on during a pause are not stopped by that pause.)
+3. **Personal rules (most specific wins):**
+   Session-level toggle → longest matching folder rule (`[[capture.paths]]`) → global `capture.enabled` (enabled by default once capture is installed).
 
-So a session can be turned on in a folder that is off, but not in a repo the team excluded. A
-session whose folder is not known is not captured, since its repo's rule cannot be checked
-(Grok Build's transcripts do not say where they ran, so the sweep captures only Grok Build conversations
-a hook has seen). A chat in the Antigravity app with no project, its default, names no folder
-either, so none of it is captured. See [config.md](config.md#the-clis-config) for the settings.
+Captured sessions running in a location listed in `capture.redact_tool_calls` are uploaded with tool calls redacted ([Tool calls redacted](#tool-calls-redacted)).
+
+A session can be manually enabled inside a personally disabled folder, but never inside a team-excluded repository. Sessions with an unknown working directory are not captured because repository rules cannot be checked. For example, Grok Build transcripts omit working directories (so sweeps only capture conversations seen by a hook), and default Antigravity app chats with no project have no directory and are not captured. See [CLI configuration](config.md#the-clis-config).
 
 ```sh
-seshi capture off --session         # this session (from inside the agent: the /session-capture skill)
+seshi capture off --session         # Turn off this session (from inside the agent: /session-capture)
 seshi capture off --session <id> --agent codex
 seshi capture off --path ~/clients/acme
-seshi capture off                   # everything, for this user
-seshi capture pause 2h              # stop every session where it is; new ones are not captured
-seshi capture on --session <id>     # upload a session a pause stopped, all of it
-seshi capture status                # what applies here, and why
+seshi capture off                   # Turn off capture globally for this user
+seshi capture pause 2h              # Freeze active sessions and skip new sessions for 2 hours
+seshi capture on --session <id>     # Unfreeze and upload a paused session in full
+seshi capture status                # Show active rules and why they apply here
 ```
 
-How a pause differs from turning a session off: off retracts what the session uploaded; a pause
-keeps it on the server and sends nothing more. Under the hood, the state file records the offset
-each stopped session reached (`frozen`); every send of that session stops there, even a resend
-of the whole log the server asks for (after a `409`, a moved transcript or a `replace`).
+**Pause vs. turn off:** Turning a session off retracts its stored copy from the server; pausing keeps what is already uploaded and prevents further uploads. `state.json` records a `frozen` offset for each paused session, capping every subsequent send, including a full resend triggered by a `409`, a moved transcript, or a `replace`.
 
-In Claude Code, `/session-capture off`, `/session-capture on` and `/session-capture status` run
-these for the current session: seshi's SessionStart hook sets `SESHI_SESSION_ID` for the
-commands Claude Code runs. Without it, `--session` alone means the one session seen in the
-current folder in the past day; when more than one ran there it lists them and asks for
-`--session <id>` rather than guess (a subagent never counts: its parent's toggle covers it).
+In Claude Code, `/session-capture off`, `/session-capture on`, and `/session-capture status` operate on the current session using `SESHI_SESSION_ID` (exported by `SessionStart`). Outside Claude Code, `--session` without an ID targets the single session seen in the current directory in the past 24 hours; if multiple sessions ran there, Seshi lists them and prompts you to specify `--session <id>` (subagents are excluded because their parent's toggle governs them).
 
 ### Sharing a session
 
-Where the server keeps new sessions private (`default_visibility = "owner"`, or a token or repo
-that uploads with `visibility = "owner"`), you share one with the rest of the team from the
-machine that uploaded it:
+When your server defaults new sessions to private (`default_visibility = "owner"`, or when a token or repository configures `visibility = "owner"`), share or unshare individual sessions from the machine that uploaded them:
 
 ```sh
-seshi share                         # this session (from inside the agent: /session-capture share)
-seshi unshare                       # make it yours alone again
+seshi share                         # Share this session (inside an agent: /session-capture share)
+seshi unshare                       # Make it owner-only again
 seshi share --session <id> --agent codex
-seshi share claude-code <id>        # any session of yours, by its stored name (or claude-code/<id>)
+seshi share claude-code <id>        # Share any of your sessions by stored name (or claude-code/<id>)
 ```
 
-With no session named, `share` finds it as `capture off --session` does, and acts on it as this
-machine uploaded it (`<id>~<n>` after a `capture off` and `on`), with its subagents' sessions.
-It needs no sign-in beyond the one the uploader uses: the device token a laptop uploads with may
-share and unshare its owner's own sessions, and still reads no session or trace: a share
-answers with only that session's metadata. A session not
-uploaded yet (before its first turn ends) or turned off has nothing on the server to share, and
-`share` says so, for a session named on the command line too. `--session` takes the id alone
-or as `sessions ls` prints it (`claude-code/<id>`). It is `seshi sessions visibility <format> <id> org|owner` underneath; an admin
-shares anyone's with `--owner <id>`.
+Without a session ID, `share` resolves the session identically to `capture off --session`, applying to the stored ID (including `<id>~<n>` after toggling off and on) and its subagent sessions. It uses the uploader's existing device token without requiring additional login, and the token still cannot read session traces (`share` returns only metadata).
 
-Inside an agent, `/session-capture share` and `/session-capture unshare` (`$session-capture …`
-in Codex) do it for the session you are in, in every agent seshi captures live. In Claude Code
-the skill runs `seshi share --session`. In Codex and Grok Build, typed as a message of its own, the
-prompt hook does it before the model sees the message, outside the agent's sandbox (Codex's
-gives the agent's commands no network by default). In pi and OpenCode, seshi's extension and
-plugins do it as they do `off` and `on` ([below](#the-status-line)). The answer is what
-`seshi share` did (`Session Capture ✓ · shared this session: visibility is org, so every member
-may read it`), marked ✓ rather than ◉ since who may read a session says nothing of whether it is
-captured; or, unmarked, why it could not (not uploaded yet, Session Capture off), or the
-subagent sessions it could not change. Codex gives its prompt hook 20 seconds for this (an older
-install gave it 5: `seshi capture install codex` raises it).
+If a session has not uploaded yet (before its first turn finishes) or capture is off, `share` returns an error (including for explicitly named IDs). `--session` accepts either a raw ID or the `claude-code/<id>` format printed by `sessions ls`. Internally, `share` runs `seshi sessions visibility <format> <id> org|owner` (admins can share any user's session with `--owner <id>`).
+
+Inside any live-captured agent, `/session-capture share` and `/session-capture unshare` (`$session-capture ...` in Codex) toggle visibility for the active session:
+- **Claude Code:** The skill runs `seshi share --session`.
+- **Codex and Grok Build:** Typed as a standalone message, the prompt hook runs before the model sees it and outside the agent sandbox (Codex's sandbox blocks network access by default). Codex grants its prompt hook a 20-second timeout; if you have an older 5-second install, re-run `seshi capture install codex`.
+- **pi and OpenCode:** Handled directly by Seshi's extension and plugins ([The status line](#the-status-line)).
+
+Output displays `Session Capture ✓ · shared this session: visibility is org, so every member may read it` (using `✓` rather than `◉` because visibility does not indicate capture status), or an unmarked message explaining why sharing failed or which subagent sessions could not be updated.
 
 ### Tool calls redacted
 
-For a repository or folder whose code should not be stored, but whose sessions still teach how
-people work there, the org lists it in the server's `[capture] redact_tool_calls`
-([config.md](config.md#the-orgs-tool-call-redaction-list-capture-redact_tool_calls)) instead of
-its exclude list. The uploader downloads that list with the exclude list (`GET
-/v1/capture/rules`, kept in `capture-rules.json`, [below](#the-orgs-exclude-list-on-a-laptop))
-and applies it with this machine's own `capture.redact_tool_calls`, which can only add entries.
-A session in a listed place is uploaded with every tool call's input and output replaced by
-`[redacted:tool-call]`, on the laptop, before anything else redacts it and before a byte leaves:
+For repositories or folders whose code should not be stored while still capturing engineering workflow, list the location in the server's `[capture] redact_tool_calls` ([Tool-call redaction list](config.md#the-orgs-tool-call-redaction-list-capture-redact_tool_calls)) instead of the exclude list. The uploader downloads this list alongside the exclude list (`GET /v1/capture/rules`, cached in `capture-rules.json`; see [below](#the-orgs-exclude-list-on-a-laptop)) and merges it additively with local `capture.redact_tool_calls`.
 
-| Part of the session | Uploaded |
+Sessions in listed locations have every tool call's input and output strings replaced with `[redacted:tool-call]` locally on the laptop, before other redaction passes and before any bytes are transmitted:
+
+| Session component | Uploaded behavior |
 | --- | --- |
-| The person's prompts | as written, then redacted as usual |
-| The agent's replies and reasoning | as written, then redacted as usual |
-| Each tool call's name and id, and their order | kept |
-| Whether a call failed (`is_error`, `isError`, a status) | kept |
-| A call's input | its keys, numbers and booleans kept; every string replaced |
-| A call's result, also where the log repeats it (Claude Code's `toolUseResult`, Grok Build's results from its hooks) | every string replaced; an output that is not the agent's own structure is replaced whole, keys and numbers included |
-| The output of a command the person ran themselves (Claude Code's `!`, Codex's `<user_shell_command>`, pi's `bashExecution`; the command is kept), a background task's result (`<task-notification>`), text a tool or plugin added to the conversation (a skill's body, OpenCode's synthetic parts, pi's extension messages) | replaced |
-| A compaction's summary of the conversation so far (Claude Code's, Codex's, pi's), which quotes what tools read and printed | replaced |
-| A subagent's session (Claude Code's, Codex's) | not uploaded: all of it is its parent's tool call, whose name, id and failure the parent's log keeps |
-| Anything else in the log the pass does not know (a new record kind, a new field) | replaced |
+| User prompts | Uploaded as written, then redacted normally |
+| Agent replies and reasoning | Uploaded as written, then redacted normally |
+| Tool call name, ID, and order | Preserved |
+| Call failure indicators (`is_error`, `isError`, status) | Preserved |
+| Tool call input | Keys, numbers, and booleans preserved; every string replaced |
+| Tool call result (including duplicates such as Claude Code `toolUseResult` and Grok Build hook results) | Every string replaced; unstructured outputs replaced completely (including keys and numbers) |
+| User-run command output (Claude Code `!`, Codex `<user_shell_command>`, pi `bashExecution`; command itself kept), background task output (`<task-notification>`), injected tool/plugin text (skill bodies, OpenCode synthetic parts, pi extension messages) | Replaced |
+| Compaction summaries (Claude Code, Codex, pi) | Replaced |
+| Subagent sessions (Claude Code, Codex) | Not uploaded (their parent tool call retains its name, ID, and failure state) |
+| Unrecognized record types or fields | Replaced (fail-closed) |
 
-Each agent has its own pass, which knows where its format keeps tool calls (Claude Code, Codex,
-Grok Build, OpenCode, pi); there is no generic fallback. What a pass does not recognize is blanked
-rather than sent, so a format that adds a record kind loses text from it instead of leaking a
-tool's output. An agent without a pass sends nothing from such a place (`seshi capture status`
-shows the session as refused, `tool_calls_not_redactable`).
+Each supported agent (Claude Code, Codex, Grok Build, OpenCode, pi) has a format-specific redaction pass with no generic fallback. Unrecognized structures are blanked rather than passed through so format updates never leak tool output. Agents without a dedicated pass upload nothing from listed locations (`seshi capture status` reports `tool_calls_not_redactable`).
 
-What this does not catch: **the agent's own words can quote what a tool returned** ("the query
-returned 4,812 rows", a stack trace it pastes back, a diff it describes), and a person can paste
-code into a prompt. The org's redaction patterns still run on that text, as on any session. The
-rule applies at upload time: sessions uploaded before a place was listed keep what they had, and
-a session that ran there before the list reached the laptop has only its later pieces redacted.
+> [!WARNING]
+> Tool-call redaction does not prevent an agent from quoting tool results in its own replies (such as a row count, stack trace, or described diff) or a user from pasting code into prompts. Standard redaction patterns still scan that text. The rule applies at upload time only: previously uploaded sessions or chunks are unaffected.
 
-The pass changes the length of nearly every line, so the uploader keeps its place in your file
-apart from the server's offset in redacted bytes, as for any pre-redaction; a log sent again
-whole (`seshi capture resend`, a `replace`) redacts to exactly the pieces sent before.
+Because replacing strings alters line lengths, the uploader tracks raw local file offsets separately from server redacted-byte offsets (just like standard pre-redaction); full resends (`seshi capture resend`, `replace`) reproduce identical redacted bytes. `seshi capture status` displays the matching rule and source (e.g., `tool calls: redacted, the org redacts tool calls in acme/research (https://seshi.acme.dev's [capture] redact_tool_calls)` or `(capture.redact_tool_calls)`; in `--json`, `redact_tool_calls` contains the reason and `redacted` is `{ entry, from: "server" | "config", server? }`).
 
-`seshi capture status` names the entry and where it came from (`tool calls: redacted, the org
-redacts tool calls in acme/research (https://seshi.acme.dev's [capture] redact_tool_calls)`, or
-`(capture.redact_tool_calls)` for this machine's; in `--json`, `redact_tool_calls` is that
-reason and `redacted` is `{ entry, from: "server" | "config", server? }`).
-
-The server applies the list too, to what no laptop redacted: its own sources (a Cursor Cloud
-agent, [cursor-cloud.md](cursor-cloud.md#the-orgs-tool-call-redaction-list)) and, as a backstop,
-any upload whose `repo` an entry names (a laptop running an older seshi, or one whose copy of
-the list is old). It redacts the normalized records the same way: a tool call's arguments and
-its result, what a background task or a command the person ran returned in the conversation,
-and every text of a subagent's session (usually leaving too little to keep). A call the rules
-withhold (reading a sensitive file, running a secret command) is judged on its arguments before
-they are blanked, and its result stored as `[redacted:sensitive-file]` or
-`[redacted:secret-output]`, as in any other repository. What is only in a
-raw log's structure, a compaction's summary, cannot be told apart in the records and comes
-through from an older laptop as it was.
+**Server backstop:** The server also applies `[capture] redact_tool_calls` to server-side sources (such as Cursor Cloud; see [Cursor Cloud tool-call redaction](cursor-cloud.md#the-orgs-tool-call-redaction-list)) and as a backstop to any upload whose `repo` matches (for laptops running an older Seshi version or stale rule cache). On normalized records, the server blanks tool arguments and results, inline command/background-task outputs, and all text in subagent sessions (typically leaving too little to store). Sensitive-file and secret-command checks evaluate arguments *before* blanking so withheld calls still record `[redacted:sensitive-file]` or `[redacted:secret-output]`. Structures identifiable only in raw logs (such as compaction summaries) cannot be distinguished post-normalization and pass through from older laptops unchanged.
 
 ### Content an agent or a plugin adds
 
-Agents and their plugins add text to a user's turn that the person never typed: a file read
-for an `@` mention, a repository rule, a digest of what a memory service already knows. The
-model sees it, so seshi stores it, labelled `synthetic: true` on its user record, so readers can
-tell it apart from what the member typed. OpenCode marks such text parts `synthetic`; pi keeps
-what its extensions add as `custom_message` entries, which seshi stores as the user messages the
-model saw.
+Agents and plugins frequently inject text into user turns that the user did not type (such as file contents for `@` mentions, repository rules, or memory digests). Because the model receives this context, Seshi stores it tagged with `synthetic: true` on the user record so readers can distinguish it from human input (OpenCode marks these parts `synthetic`; pi records extension context as `custom_message` entries).
 
-An integrator that adds content it does not want stored (its own output coming back, say) sets
-`session_capture.omit = true` in the metadata the agent keeps beside it: an OpenCode part's
-`metadata`, a pi `custom_message`'s `details`. An OpenCode part, for example:
+Integrators that inject content they do not want captured can set `session_capture.omit = true` in the agent's metadata (OpenCode part `metadata`, or pi `custom_message` `details`). For example, in OpenCode:
 
 ```json
 { "type": "text", "synthetic": true, "text": "…", "metadata": { "session_capture": { "omit": true } } }
 ```
 
-seshi then leaves its text out before redaction, so it reaches neither the server nor the
-store, and keeps a user record in its place with empty content and `omitted: 1`, which counts
-it. This works the same for live capture, `seshi upload`, `seshi normalize`, S3 sources, and
-in server and serverless mode, since all of them read transcripts through the same formats. The
-flag counts only when it is exactly `true`, and only on user-side input and injected context:
-on what the model wrote or a tool returned it is ignored, so a model cannot hide its own output
-and a tool result is never lost. Claude Code, Codex and Grok Build keep no such metadata, so the
-flag does not apply to them. See [formats.md](formats.md#content-an-agent-or-a-plugin-adds) for
-the details per format.
+Seshi drops the text before redaction, so it reaches neither the server nor the store, and replaces it with an empty user record carrying `omitted: 1`. This works identically across live capture, `seshi upload`, `seshi normalize`, S3 sources, server mode, and serverless mode.
 
-Sessions stored before seshi honoured the flag keep the injected text until they are sent
-again. A format change like this makes them stale, so the uploader resends them within a day
-(`seshi capture resend` does it now).
+- **Strict validation:** Applies only when the value is boolean `true` and only on user-side input or injected context. It is ignored on model output and tool results so models cannot hide their own responses and tool outputs are never lost.
+- **Agent support:** Claude Code, Codex, and Grok Build do not attach part-level metadata, so this flag does not apply to them. See [Formats](formats.md#content-an-agent-or-a-plugin-adds) for per-format details.
+- **Previously stored sessions:** Sessions captured before Seshi supported this flag retain the injected text until resent. Format updates mark them stale so the uploader resends them within 24 hours (run `seshi capture resend` to update immediately).
 
 ## The status line
 
@@ -715,446 +392,233 @@ Session Capture ◉ · needs review key
 Session Capture ⏸
 ```
 
-◉ means this session is being captured, ⏸ that it is not (off, stopped by a pause, paused or
-excluded). Anything that needs action follows a separator, at most two things. The status line
-reads only local files, never the network.
+`◉` indicates the session is being captured; `⏸` indicates it is not (turned off, frozen by a pause, paused, or excluded). Up to two actionable issues follow the `·` separator. The status line reads only local files and makes no network requests.
 
-A normal turn shows just `Session Capture ◉`. The status line (including `seshi statusline --json`)
-shows `3 queued` only once a hook entry has waited five minutes or the uploader has had work
-left over for five minutes straight, including retries. The number is the full count of hook
-entries waiting for pickup plus sessions still waiting to upload or retract, not the number of
-open sessions. `seshi capture status` shows that count right away. Other problems, like `sign in`
-and `upload failing`, appear as soon as they are reported.
+A normal turn shows just `Session Capture ◉`. The status line (including `seshi statusline --json`) shows `3 queued` only once a hook entry has waited five minutes or the uploader has had work left over for five minutes straight, including retries. The number is the full count of hook entries waiting for pickup plus sessions still waiting to upload or retract, not the number of open sessions. `seshi capture status` shows that count right away. Other problems, like `sign in` and `upload failing`, appear as soon as they are reported.
 
-Claude Code and the Grok Build CLI run it as their status line (the Grok Build CLI's with
-`--agent cursor`). Codex's status line takes only its own
-built-in items, so there seshi's SessionStart hook says it once, when a session starts or
-resumes, as a notice: `Session Capture ◉ · this session is uploaded to your team's session
-store as you work; $session-capture off stops it`, or `Session Capture ⏸ · <why not>`. Codex asks you to
-trust a new hook the first time it runs.
+**Behavior by agent:**
 
-Codex's sandbox keeps the commands its agent runs from writing seshi's state folder (and, by
-default, from the network), so in Codex `$session-capture off`, `$session-capture on`,
-`$session-capture status` (or `$session-capture`), `$session-capture share` and
-`$session-capture unshare`, typed as a message of its own, are done by seshi's UserPromptSubmit
-hook, which runs outside the sandbox, before the
-model sees the message; the result shows as a notice.
-
-The Grok Build editor has no status line, and shows a hook's message only when the hook stops a
-prompt. So Grok Build's beforeSubmitPrompt hook does the same for `/session-capture off`, `on`,
-`status` (or `/session-capture`), `share` and `unshare` typed as a message of its own: it stops the message, the answer appears in its
-place, and the model never runs. Every other message passes.
-
-Elsewhere the skill runs `seshi capture off|on`, asking to leave a sandbox when there is one.
-In every agent, the skill and `seshi capture status` say the same and more (which rule
-decided, the queue, the last errors).
-
-pi has no status line of its own to run, so seshi's extension puts `seshi statusline --agent pi`
-in pi's footer, refreshed when a session starts and after each agent run, and registers
-`/session-capture off|on|status|share|unshare` as a pi command: seshi does it, the answer shows as a notification, and
-the model never sees it (any other argument changes nothing, and says so). OpenCode shows the
-start notice above in a toast when a new session starts, and seshi's TUI plugin puts
-`seshi statusline --agent opencode` (up to its first `·`) on the right of the prompt, for the
-session in view, refreshed when it comes into view and after each turn: `Session Capture ◉`, or
-`⏸` in the theme's warning colour. `/session-capture` alone or with `off`, `on`, `status`,
-`share` or `unshare`, typed in a session's prompt, is taken by the TUI plugin when you submit it: seshi does it, the
-prompt is cleared, the answer shows in a toast, and nothing reaches the model. Anything else
-after `/session-capture`, and `/session-capture` where there is no TUI plugin (`opencode run --command session-capture`, the
-web UI) or no session yet (OpenCode's home screen), goes to the command file, which OpenCode
-always sends to the model; seshi's server plugin does what it asks first and puts the answer,
-with a request for a one-line acknowledgement, in place of the command, so the model's reply is
-the only cost. OpenCode 2.x does the same: its TUI plugin puts the status in the prompt's footer
-and takes `/session-capture` as a slash command of its own (nothing is sent), and its toasts come
-from the TUI plugin; `/session-capture` that reaches 2.x's server (the command file, from the web
-UI, or typed into `opencode run`) is carried out by seshi's server plugin before the prompt is
-sent, and the model gets the answer instead, as on 1.x. Once seshi has said a 1.x session is not
-captured (at its start, or by `/session-capture`), the
-server plugin stops reading and handing over its turns, until seshi's status line says it is
-captured again (after the TUI's `/session-capture on`, or `seshi capture on --session`). In both agents,
-the extension and the plugins pass the session's id themselves: seshi's own `SESHI_SESSION_ID`,
-set in a shell another agent started, is ignored.
-
-The Claude desktop app's Code tab has no status line. There, seshi's Claude Code plugin draws the
-same words as a chip in the prompt footer; clicking it turns capture off or on for the session,
-and `/session-capture [on|off|status]` does the same by command. It needs the plugin installed
-(`/plugin install seshi --marketplace dosu-ai/seshi`), not just `seshi capture install`; see
-[the plugin's README](../integrations/claude-code/plugin/README.md#the-desktop-chip).
+- **Claude Code and Grok Build CLI:** Render the status line natively (Grok Build CLI invokes it with `--agent cursor`).
+- **Codex:** Codex's status line accepts only built-in items, so `SessionStart` displays a one-time notice when a session starts or resumes (`Session Capture ◉ · this session is uploaded to your team's session store as you work; $session-capture off stops it`, or `Session Capture ⏸ · <why not>`). Codex prompts you to trust a new hook on first run. Because Codex's sandbox blocks writes to Seshi's state folder (and network access by default), typing `$session-capture [off|on|status|share|unshare]` as a standalone message is handled by `UserPromptSubmit` outside the sandbox before the model sees it, displaying the result as a notice.
+- **Grok Build editor:** Lacks a native status line and displays hook output only when a prompt is intercepted. Typing `/session-capture [off|on|status|share|unshare]` alone triggers `beforeSubmitPrompt`, which cancels the prompt so the model never runs and displays the response in place; all other prompts pass through.
+- **Other agents:** The skill executes `seshi capture off|on` (requesting sandbox escape when needed). In all agents, both the skill and `seshi capture status` report detailed rule decisions, queue state, and recent errors.
+- **pi:** Seshi's extension renders `seshi statusline --agent pi` in pi's footer (refreshed at session start and after each agent run) and registers `/session-capture off|on|status|share|unshare` as a native pi command (displays a notification and bypasses the model; unrecognized arguments make no changes and report an error).
+- **OpenCode (1.x and 2.x):** Displays the startup notice as a toast, and passes its own session ID directly (ignoring any inherited `SESHI_SESSION_ID`, as pi also does):
+  - **Status indicator:** On 1.x, the TUI plugin renders `seshi statusline --agent opencode` (up to the first `·`) on the right side of the prompt (`◉`, or `⏸` in the theme's warning color), refreshing on view focus and after each turn. OpenCode 2.x places the same status in the prompt footer.
+  - **TUI slash command:** Submitting `/session-capture [off|on|status|share|unshare]` in the 1.x TUI clears the prompt, shows a toast, and sends nothing to the model. OpenCode 2.x handles `/session-capture` identically as a native slash command with toasts.
+  - **Fallback command routing:** Other arguments, and invocations without the TUI plugin (`opencode run --command session-capture`, the web UI, or the home screen before a session exists), route to the command file. In both 1.x and 2.x, Seshi's server plugin executes the command first and replaces the prompt with the result plus a request for a one-line acknowledgement so the model's reply is minimal.
+  - **Paused 1.x sessions:** Once Seshi reports that a 1.x session is not captured (at start or via `/session-capture`), the server plugin stops reading turns until the status line reports capture is active again (`/session-capture on` or `seshi capture on --session`).
+- **Claude desktop app (Code tab):** Displays a clickable status chip in the prompt footer (plus `/session-capture [on|off|status]`). Requires installing the Claude Code plugin (`/plugin install seshi --marketplace dosu-ai/seshi`), not just `seshi capture install`; see [The desktop chip](../integrations/claude-code/plugin/README.md#the-desktop-chip).
 
 ### The Grok Build status bar
 
-Grok Build's editor windows have no status line either. The **seshi Session Capture** extension
-(`dosu.seshi-cursor`; [its source](../integrations/cursor/extension/)) is not on Open VSX yet:
-download the `.vsix` attached to each seshi release and choose "Install from VSIX…" in Grok
-Build's Extensions view. It puts the same words in their status bar for the chat you have open, coloured when something
-needs action, and a click turns capture off or on for that chat (a team's rule is explained
-instead).
+Grok Build editor windows have no built-in status line. Install the **seshi Session Capture** extension (`dosu.seshi-cursor`; [source](../integrations/cursor/extension/)) by downloading the `.vsix` attached to each Seshi release and selecting **Install from VSIX…** in Grok Build's Extensions view (not yet published on Open VSX). It displays capture status in the status bar (colored when action is needed); clicking toggles capture for the open chat or explains the governing team rule.
 
-- **Which chat.** Grok Build has no API for it. The extension asks Grok Build for the open chats
-  through an undocumented command (`composer.getOrderedSelectedComposerIds`) and matches the
-  active chat tab to them; they come in the same order. When that is not possible (a new chat's
-  tab appears before its id, or a Grok Build update changes either), it shows the chat you last
-  sent a message in, which Grok Build's beforeSubmitPrompt hook records per folder in
-  `recent/`, and a click asks which chat first. **seshi.useCursorInternals** off uses only the
-  last chat.
-- **What it runs.** `seshi statusline --agent cursor --json --folder <workspace folder>…` with
-  `--session <focused chat>` and `--selected <open chats>`, and
-  `seshi capture off|on --session <id> --agent cursor`. It never reads seshi's files itself. The
-  program is **seshi.command**, else the one seshi's own hook in `~/.cursor/hooks.json` runs,
-  else `seshi` on the PATH.
-- **When it refreshes.** When seshi's state, a recorded prompt or the CLI config changes, when
-  tabs or the window change, every 2 seconds for the open chats while the window has focus,
-  and every 30 seconds.
-- **Where.** Editor windows only: the Agents Window does not show extensions' status bar items,
-  and the Grok Build CLI has its own status line (above). `/session-capture` works in both.
+- **Active chat detection:** Because Grok Build exposes no public API for the focused chat, the extension calls an undocumented command (`composer.getOrderedSelectedComposerIds`) and matches it against active chat tabs in order. If unavailable (a brand-new tab before ID assignment, or after a Grok Build change), it falls back to the last chat you sent a message in (recorded per folder under `recent/` by `beforeSubmitPrompt`), and clicking prompts you to select a chat. Disabling **seshi.useCursorInternals** uses the fallback exclusively.
+- **Commands executed:** Runs `seshi statusline --agent cursor --json --folder <workspace folder>...` with `--session <focused chat>` and `--selected <open chats>`, and `seshi capture off|on --session <id> --agent cursor`. Never reads Seshi's state files directly. Resolves the binary from **seshi.command**, then the command in `~/.cursor/hooks.json`, then `seshi` on `PATH`.
+- **Refresh schedule:** Updates on state, recorded-prompt, or CLI config changes; on tab or window focus changes; every 2 seconds for open chats while focused; and every 30 seconds as a fallback.
+- **Supported surfaces:** Editor windows only. The Agents Window does not render extension status bar items, and Grok Build CLI uses its own status line (above). `/session-capture` works in all surfaces.
 
 ## The uploader
 
-Hooks only append a small file per event to the spool and exit, always with 0 and no output, in
-a few milliseconds; Grok Build's tool-result hooks write the result beside the session instead,
-and start no uploader ([above](#tool-results-in-grok-build)). The uploader (`seshi daemon`) is started by a hook when it is not
-running and stops after five idle minutes; one runs per machine. While uploads or retractions
-wait to retry (the server is down, the network is out), it is not idle: it keeps running and
-retrying for up to 30 minutes after its last successful upload or retraction, then stops; what
-is left waits, with its place kept, for the next hook to start it again (or for the service,
-`--service`). A running uploader follows a sign-in: when `seshi login`, `seshi logout`,
-`seshi init` or `seshi capture install` changes the CLI config, the logins or the credentials
-file, it reopens within a few seconds with what they say now, so sessions held while nothing
-was signed in go to the new target without a restart. Its own session renewals do not
-count as a change, and a config it cannot read (a typo, a file caught mid-write) leaves it on
-the settings it has, with the reason in the uploader log, until the next change. For each session it sends:
+Hooks append a small metadata file per event to `spool/` and exit `0` silently within a few milliseconds (Grok Build's tool-result hooks write to `kept/` instead and do not start the uploader; see [Tool results in Grok Build](#tool-results-in-grok-build)).
 
-- the whole log until the server holds a trace of it (a short session the session filter skips
-  stays on the machine and is sent whole again once it grows; one whose first upload model
-  review dropped is held on the server as a stub of where its log ends, so what follows goes as
-  a chunk and the dropped part is not sent again);
-- then only the new complete lines, as a chunk at the server's offset, which the session filter
-  never judges, so an agent-only tail is never lost.
+- **Daemon lifecycle:** One `seshi daemon` process runs per machine. Hooks start it on demand, and it exits after 5 minutes of inactivity. When uploads or retractions are waiting to retry (server outage or offline), it remains active and retries for up to 30 minutes after the last successful upload or retraction before exiting with offsets preserved until the next hook or `--service` restarts it.
+- **Live config reload:** When `seshi login`, `seshi logout`, `seshi init`, or `seshi capture install` modifies the CLI config, logins, or credentials file, the running uploader reloads within a few seconds so queued sessions flush to the new target without a restart. The daemon's own token renewals do not trigger reloads, and unreadable configs (syntax errors or partial writes) leave existing settings active while logging the reason.
+- **Incremental uploads:** Sends the entire transcript until the server stores a trace (short sessions skipped by the session filter remain local and re-send whole once they grow; sessions whose first upload was dropped by model review leave a server stub, so later turns upload as chunks without re-sending dropped text). Once a trace exists, only new complete lines upload as chunks at the server's offset; chunks bypass the session filter so agent-only tails are never dropped.
+- **Git and agent metadata:** Each upload includes metadata read directly from `.git` without spawning `git`: remote URL (`origin` or first remote, lowercased with credentials stripped, e.g., `github.com/acme/app`), `HEAD` commit at hook time (or upload time for swept sessions), repo-relative directory (never absolute paths), repository directory name as `project`, branch, and Seshi version/platform. For Grok Build (whose transcripts omit version and model), hooks record `cursor_version` and `model` from hook payloads.
+- **Background sweep:** Every 15 minutes, sweeps agent transcript folders for sessions missed by hooks, never reaching earlier than when capture was installed.
+- **Credentials:** Uploads authenticate with credentials stored by `seshi login` (device token for IdP, or org key plus username). In serverless mode, the uploader executes the pipeline locally and writes to the bucket using the key stored by `seshi init --serverless` ([Uploads that wait](#uploads-that-wait)).
 
-With each upload go where the session ran, read from `.git` without running git: the repository's
-remote (`origin`, else the first, lowercase and without credentials: `github.com/acme/app`), the commit `HEAD`
-named when the hook fired (read when the upload goes for a session only the sweep found), the folder relative to the repository's root (never the absolute path), the repository's
-folder name as `project`, the branch, and seshi's version and platform. Grok Build's transcripts name
-neither Grok Build's version nor the model, so its hooks keep what their payloads say
-(`cursor_version`, `model`) and the uploader sends them too.
+### Server response handling
 
-It follows the server's answers: a `409 offset_mismatch` resends from where the server says (the
-whole log when it says 0); a `409 conflict` on a session this machine wrote (the rules or the
-normalizer changed) resends it with `replace`; `403 excluded` (the org's exclude list names the
-session's repository) settles the session as excluded, and nothing more of it is sent
-(`seshi capture resend --session <id>` tries it again, after the list changed);
-other `403`s and `422` wait until the transcript changes; anything else is retried with backoff. Every 15 minutes it sweeps the agents' transcript folders
-for sessions the hooks missed, never reaching back past when capture was installed.
+| HTTP response | Uploader action |
+| --- | --- |
+| `409 offset_mismatch` | Resends from the offset returned by the server (full log if `0`) |
+| `409 conflict` | Resends the full session with `replace` (triggered when rules or normalizers change) |
+| `403 excluded` | Permanently marks the session `excluded` (org exclude list) and stops uploading; run `seshi capture resend --session <id>` after the list changes |
+| Other `403` or `422` | Pauses this session until its transcript changes |
+| All other errors | Retries with exponential backoff |
 
-The server keeps no raw transcripts, so when seshi's reading of an agent's format improves, it
-cannot rebuild what it already stored: the machine that uploaded a session sends it again. At
-most once an hour the uploader asks the server which of your sessions an older version of the
-format's normalizer built (`GET /v1/sessions/stale`), and sends each one it still has the
-transcript of again, whole, marked `rebuild`: the server builds the session from the whole log
-and reviews it again, replacing what it held. A normalizer change makes many sessions stale at
-once, so each waits a random time within a day before it goes, and an uploader pass sends at
-most two; new turns of the session go as usual meanwhile. `seshi capture resend` does not wait. Each session goes once per
-normalizer version, even if the server still lists it afterwards (model review dropped the
-rebuild, say). A session turned off is never sent again, and one whose transcript is gone
-cannot be.
+### Stale session rebuilds
 
-Uploads use the credential `seshi login` stored: the device token (with an IdP) or the org key
-and your username. In serverless mode the uploader runs the pipeline itself and writes the
-bucket with the key `seshi init --serverless` stored; uploads can then wait for reasons of their
-own ([below](#uploads-that-wait)).
+Because the server never stores raw transcripts, format-normalizer improvements cannot rebuild already-stored sessions server-side; instead, the originating laptop resends them. At most once per hour, the uploader queries `GET /v1/sessions/stale` for your sessions built by an older normalizer version and resends each locally available transcript whole with `rebuild`, causing the server to re-normalize, re-review, and replace the stored trace.
+
+To avoid thundering herds after a normalizer release, each stale session waits a random delay up to 24 hours, and each uploader pass sends at most two rebuilds while normal live turns continue uninterrupted (`seshi capture resend` bypasses this delay). Each session is rebuilt at most once per normalizer version, even if the server continues listing it (for example, if model review dropped the rebuild). Disabled sessions and sessions whose local transcripts were deleted are skipped.
 
 ### The org's exclude list on a laptop
 
-The org's exclude list is the server's (`[capture] exclude`,
-[config.md](config.md#the-orgs-exclude-list-capture-exclude)). Before it uploads, the uploader
-fetches it (`GET /v1/capture/rules`) and keeps it in `capture-rules.json` with its ETag; while it
-runs it asks again every 5 minutes, and an unchanged list costs a `304`. Hooks, the status line
-and `seshi capture status` read that copy, never the network. The list in force is the server's
-entries followed by this machine's own `capture.exclude`: an entry in either keeps a session on
-the machine, so a person's config can add to the org's list, never take from it.
-`seshi capture status` names the entry that decided and where it came from (`the org excludes
-acme/payroll (https://seshi.acme.dev's [capture] exclude)`, or `(capture.exclude)`; in `--json`,
-`excluded: { entry, from: "server" | "config", server? }`; such a session's state is `not sent`). The copy keeps the list already read
-for this machine (`~` expanded, folders' links resolved), so hooks do not read it again. The
-server's tool-call redaction list comes in the same copy and is applied the same way
-([Tool calls redacted](#tool-calls-redacted)); a server older than that list serves none.
+The organization's exclude list is configured on the server (`[capture] exclude`, see [Organization exclude list](config.md#the-orgs-exclude-list-capture-exclude)). Before uploading, the uploader fetches `GET /v1/capture/rules` and saves the result with its `ETag` in `capture-rules.json`, polling every 5 minutes (`304` when unchanged). Hooks, the status line, and `seshi capture status` read only this local file.
 
-- **Before its first copy** from the server it uploads to, the uploader sends that server
-  nothing: what it would send may be on the list. It asks again with backoff, the uploads wait
-  with their place kept, and the status line says `upload failing` with the reason at once. A copy
-  of another server's list (before `seshi login` to a new one) is not this server's, so it is
-  fetched first too; hooks go on applying the last copy meanwhile.
-- **When a later fetch fails**, the copy it has stays in force. A copy that cannot be written
-  (a full disk, a permission) is no copy: uploads wait, and the uploader says why.
-- **A server older than the route** answers 404: it has no list, and only this machine's
-  `capture.exclude` applies, as before. The uploader asks again every 5 minutes, so an upgraded
-  server's list is picked up.
-- **A changed list** applies from the next fetch: a session in a newly listed place sends
-  nothing more. What it uploaded before stays on the server (rule changes do not retract). An
-  entry taken off the list does not send what it kept off: every session an entry decided stays
-  off (`excluded` in `seshi capture status`), as a Cursor Cloud agent's runs made while it was
-  excluded are never read ([cursor-cloud.md](cursor-cloud.md#the-orgs-exclude-list)).
-  `seshi capture resend --session <id>` sends one by name; `resend --all` passes them over.
+The effective list combines server entries followed by local `capture.exclude`: a local config can add exclusions, but never override org entries. `capture-rules.json` stores paths pre-resolved for this machine (`~` expanded, symlinks resolved) so hooks avoid re-parsing. `seshi capture status` reports the deciding rule and source (`the org excludes acme/payroll (https://seshi.acme.dev's [capture] exclude)` or `(capture.exclude)`; in `--json`, `excluded: { entry, from: "server" | "config", server? }`, state `not sent`). The same response carries `[capture] redact_tool_calls` ([Tool calls redacted](#tool-calls-redacted)); older servers omit it.
 
-In serverless mode the list is the `[capture] exclude` of the server config the laptop runs: the
-bucket's shared settings and this machine's `serverless.config`. The uploader keeps a copy of it
-the same way, read when the bucket is opened.
+- **Before the first fetch:** The uploader transmits nothing to a server until it successfully fetches that server's capture rules, retrying with backoff while displaying `upload failing` in the status line. Switching servers via `seshi login` requires fetching the new server's rules first while hooks continue applying the prior copy.
+- **Fetch or disk errors:** If a subsequent refresh fails, the cached copy stays in effect. If `capture-rules.json` cannot be written (full disk or permission error), uploads pause and the uploader logs the error.
+- **Older servers (`404`):** Servers predating `/v1/capture/rules` return `404`; Seshi falls back to local `capture.exclude` and re-checks every 5 minutes to pick up rules after a server upgrade.
+- **Rule updates:** Newly excluded locations stop uploading on the next fetch (previously uploaded chunks stay stored). Removing an entry does not automatically upload previously `excluded` sessions, matching [Cursor Cloud exclude behavior](cursor-cloud.md#the-orgs-exclude-list). Use `seshi capture resend --session <id>` to upload an individual session by name (`resend --all` skips excluded sessions).
+
+In serverless mode, `[capture] exclude` is read from the bucket's shared settings and local `serverless.config` whenever the bucket is opened, and cached locally in the same way.
 
 ### Labels
 
-A session's [labels](config.md#labels) are resolved once, when seshi first sees it, and kept in
-the capture state: every upload of it sends the same labels, even after the session moves to
-another folder or the environment changes.
+A session's [labels](config.md#labels) are resolved once when Seshi first sees the session and persisted in `state.json`, so every subsequent upload sends identical labels even if the session changes directories or environment variables change:
 
-- **A session a hook saw** is resolved in that hook, which runs in the agent's environment, so
-  `{ env = "NAME" }` reads the agent's variables (the background uploader is a process of its
-  own and does not have them). The first hook that sees the session decides; later hooks
-  resolve nothing.
-- **A session only the sweep found** (no hook ran for it) is resolved by the uploader, with the
-  uploader's environment and the folder the session's transcript names. So is a session first
-  seen before labels existed, at its next upload. A hook that sees the session before it is first
-  sent replaces those labels with its own (the sweep can find a session before its hook's entry
-  reaches the spool).
-- **`seshi upload`** resolves a session it adds with the environment it runs in and the folder
-  the transcript names; a session the state already holds keeps its labels.
+- **Hook-captured sessions:** Resolved inside the first hook that sees the session, using the agent's environment for `{ env = "NAME" }` (the background daemon runs in its own environment and does not have agent variables). Subsequent hooks do not re-resolve labels.
+- **Swept sessions:** Sessions discovered only by the sweep (or first seen before labels existed) are resolved by the uploader using its own environment and the transcript's directory. If a hook observes the session before its first upload, hook-resolved labels replace the swept ones.
+- **Manual uploads (`seshi upload`):** Resolved from `seshi upload`'s environment and the transcript's directory; sessions already tracked in `state.json` retain their existing labels.
 
-The server keeps a session's labels from the first upload that carries any: a later upload with
-other labels (from another machine, say) does not change them, but a `replace` may
-([server.md](server.md#labels)). A label out of the limits is left out, never a reason to fail
-a hook; `capture.log` in the capture folder ([Files](#files)) and `seshi doctor` say why.
+The server retains labels from the first upload that provides them. Subsequent uploads (even from another machine) do not overwrite them, though a `replace` can ([Server labels](server.md#labels)). Labels violating size or count limits are omitted without failing hooks; check `capture.log` ([Files](#files)) or `seshi doctor` for details.
 
 ### Uploads that wait
 
-Some problems stop every upload until you act. The sessions stay on this machine, in the spool,
-with their place kept; nothing is lost, and the uploader sends them once the problem is gone.
-The status line names the problem after the separator, and `seshi capture status`,
-`seshi upload` and `seshi doctor` print it with what to do:
+Certain conditions pause all uploads until resolved. Sessions remain safely queued in the spool with offsets preserved, and upload automatically once cleared. The status line displays the status keyword after `·`, and `seshi capture status`, `seshi upload`, and `seshi doctor` print remediation steps:
 
-| Word | Why | What to do |
-|---|---|---|
-| `sign in` | No credential for the server, or it was refused | `seshi login --server <url>` |
-| `needs review key` | Serverless mode: the team requires model review (`review.required = true`), and no key for a policy's provider is set on this machine. Nothing has been uploaded unreviewed | `seshi review key set <provider>`, or set the variable the policy names (such as `ANTHROPIC_API_KEY`) where the uploader runs (a `--service` uploader does not see your shell's variables); then `seshi doctor` |
-| `needs update` | Serverless mode: the bucket needs a newer seshi to write (`seshi admin layout --min-version`) | Update seshi ([install.md](install.md)) |
-| `bad shared settings` | Serverless mode: the bucket's shared settings (`config/`) fail their checks on this machine, and there is no earlier good copy to use. Uploading without them would skip the team's redaction and review settings | `seshi doctor` says what fails. An admin fixes `config/` (`seshi admin config pull`, edit, `push`), or you update seshi or fix this machine's `serverless.config`; the copy is checked again after each |
-| `bucket refused` | Serverless mode: the bucket key can't write this owner's folder or read the shared settings, the bucket refused a write during an upload (a rotated or expired key, a clock far off), the bucket has no seshi marker, or the store fails the storage test | `seshi doctor` says which. Check the key's permissions and that `serverless.owner` is the folder it may write (`seshi whoami`); run `seshi init --serverless` on a bucket with no marker; use a store with conditional writes ([serverless.md](serverless.md#credentials)) |
+| Status keyword | Cause | Resolution |
+| --- | --- | --- |
+| `sign in` | Missing or rejected server credentials | Run `seshi login --server <url>` |
+| `needs review key` | Serverless mode: `review.required = true`, and no API key is configured for a policy's provider. Nothing uploads unreviewed | Run `seshi review key set <provider>`, or export the policy's environment variable (e.g., `ANTHROPIC_API_KEY`) where the uploader runs (note: `--service` uploaders do not inherit shell variables), then run `seshi doctor` |
+| `needs update` | Serverless mode: bucket requires a newer Seshi version (`seshi admin layout --min-version`) | Upgrade Seshi ([Installation](install.md)) |
+| `bad shared settings` | Serverless mode: shared settings in `config/` fail validation and no prior valid cached copy exists (uploading would bypass team redaction and review) | Run `seshi doctor` to see the error. Have an admin fix `config/` (`seshi admin config pull`, edit, `push`), upgrade Seshi, or fix local `serverless.config`; re-validation runs automatically after each change |
+| `bucket refused` | Serverless mode: bucket key cannot write this owner's folder or read `config/`, bucket denied a write during upload (rotated/expired key or clock skew), missing layout marker, or failed storage test | Run `seshi doctor` to identify the failure. Verify key permissions and confirm `serverless.owner` matches the permitted folder (`seshi whoami`); run `seshi init --serverless` if no marker exists; ensure the store supports conditional writes ([Credentials](serverless.md#credentials)) |
 
-`seshi upload` exits 3 while uploads wait for a review key, an update or usable shared settings,
-and 5 for `sign in` and `bucket refused`. In serverless mode, a refusal from the bucket while one
-session is written holds every upload (`bucket refused`), since it is about the key, not the
-session; with a server, a `403` for one session is not a hold: that session waits until its
-transcript changes.
+`seshi upload` exits with code `3` for `needs review key`, `needs update`, and `bad shared settings`, and exits with code `5` for `sign in` and `bucket refused`. In serverless mode, a bucket write refusal on any single session pauses all uploads (`bucket refused`) because it reflects a key-level issue; against a server, a single-session `403` pauses only that session until its transcript changes.
 
 ### Redacting before upload
 
-Nothing a rule knows leaves the machine. Before each piece is sent, the uploader replaces its
-tool calls' detail when the org lists the session's place in `capture.redact_tool_calls` (see
-[Tool calls redacted](#tool-calls-redacted)), then redacts what is left with
-your server's rule packs and the built-in pack, the same rules the server runs
-([redaction.md](redaction.md)): secrets become `[redacted:<rule>]`, and a call
-that reads a sensitive file (`.env`, keys) or runs a secret command keeps its call while its
-result is withheld, even when the result only arrives in a later chunk. The server redacts
-everything again regardless, so what the client did is never trusted.
+No matched secret leaves your laptop. Before sending each chunk, the uploader runs the tool-call redaction pass if the location is listed in `capture.redact_tool_calls` ([Tool calls redacted](#tool-calls-redacted)), then runs the built-in pack and your server's custom rule packs ([Redaction](redaction.md)): secrets become `[redacted:<rule>]`, and calls reading sensitive files (`.env`, private keys) or running secret commands keep the call while withholding the result, even across chunk boundaries. The server re-redacts everything regardless and never trusts client-side redaction alone.
 
-The uploader fetches the rules (`GET /v1/redaction/rules`) once per run and keeps them in
-`redaction-rules.json`; the next run sends their ETag and an unchanged rule set costs a `304`.
-A server without the rules route leaves the built-in pack. When the server cannot serve the
-rules, the ones fetched before are used; with none, nothing is sent until it can (retried like
-any upload). Redacting changes line lengths, so the uploader keeps its place in your file and
-the server's offset (in redacted bytes) apart. After the server's rules change, the next whole
-upload of a session this machine stored may get `409 conflict`, and is sent again with
-`replace`. In serverless mode the pipeline in the same process redacts before it writes, with
-the rule packs its settings name (the bucket's shared settings and this machine's own), so
-nothing is fetched.
+The uploader fetches `GET /v1/redaction/rules` once per daemon run into `redaction-rules.json` using `ETag` (`304` when unchanged). Servers without the rules endpoint fall back to the built-in pack. If a fetch fails, cached rules are used; if no cached rules exist, uploads pause and retry until rules are fetched. Because redaction changes byte lengths, the uploader tracks local raw file offsets independently from server redacted-byte offsets. After server rules change, a full upload of an existing session may return `409 conflict` and automatically re-send with `replace`.
+
+In serverless mode, redaction runs in-process using the bucket's shared settings and local packs without making an HTTP fetch.
 
 ## Retraction
 
-Turning a session off stops its uploads and removes what was uploaded. Each session has a random
-secret that only its hash ever leaves this machine with; turning the session off sends the
-secret, and the server deletes the session (a tombstone with reason `retracted`). A retraction
-waits in the spool while the uploader is not running. Turning the session on again uploads it
-from the start as a new session (`<id>~1`), also when the retraction is still waiting: it is
-not called off, since it may already have landed with its answer lost. A session's subagents (Claude Code's `agent-<id>`
-sessions, which hold its task prompts and their tool output) go with it unless they were toggled
-themselves: turning the session off retracts what they uploaded and keeps later ones from being
-sent, by hooks or the sweep. Those a Devin session's document embeds go with it always: they are
-part of its upload. If the state file is lost, the secret is gone: delete
-the session with `seshi sessions rm` (with an IdP) or ask an admin. A server can turn retraction
-off with `capture.allow_retract = false`.
+Turning capture off for a session stops future uploads and deletes its stored copy. Each captured session generates a local random secret whose hash is uploaded with the session; turning the session off sends the secret so the server replaces the session with a `retracted` tombstone.
 
-If the server holds no such session for your credential although this machine stored it (it was
-uploaded under another username, say), the retraction is not reported as done: `seshi capture
-status` and the status line say `retraction refused`, and turning the session off again tries
-again.
+- **Queued retractions and re-enabling:** If the uploader is not running, the retraction queues in the spool. Re-enabling capture starts a fresh upload from the beginning under a new session ID (`<id>~1`), even while the retraction is still queued (a queued retraction is never canceled in case it already reached the server with a lost response).
+- **Subagents:** Claude Code subagents (`agent-<id>`) follow their parent: disabling the parent retracts uploaded subagent sessions and blocks future ones unless a subagent was toggled individually. Devin's embedded subagent conversations always follow their parent.
+- **Lost state and server restrictions:** If `state.json` is lost, the retraction secret is unrecoverable; delete the session with `seshi sessions rm` (with an IdP) or ask an admin. Servers can disable client retraction with `capture.allow_retract = false`.
+- **Credential mismatch:** If the server holds no matching session for your current credential (for example, it was uploaded under a different username), `seshi capture status` and the status line report `retraction refused`; turning capture off again retries the request.
 
 ## Uploading by hand
 
+Upload individual transcript files, directories, or historical agent sessions manually:
+
 ```sh
 seshi upload ~/.claude/projects/-code-app/1f2e….jsonl
-seshi upload ~/exports/              # every transcript in a folder
-seshi upload --since 30d --dry-run   # count what a backfill would send: sessions, repos, dates
-seshi upload --since 30d --private   # backfill the installed agents' recent sessions, owner-only
-seshi upload --all --private         # backfill every past session, however old (no date range)
+seshi upload ~/exports/              # Every transcript inside a directory
+seshi upload --since 30d --dry-run   # Preview count, repos, and dates without sending
+seshi upload --since 30d --private   # Backfill recent sessions as owner-only
+seshi upload --all --private         # Backfill every available past session (no date limit)
 ```
 
-`seshi upload` goes through the same rules, state and uploader as hooks, so what it sends can be
-retracted the same way. `--since` takes the sessions that started within that time: the installed
-agents' transcript files, and OpenCode's sessions from its own database (see
-[Installing](#installing)). `--all` takes every session those agents still keep, however old, with no date range. If the background uploader is running it does the work, and this
-command waits for it, up to two minutes. A session it adds gets its [labels](#labels) from the environment
-`seshi upload` runs in and the folder its transcript names.
+`seshi upload` uses the same capture rules, state tracking, and uploader as live hooks, so manually uploaded sessions can be retracted identically. `--since` discovers transcripts from installed agents plus OpenCode's database ([Installing](#installing)); `--all` includes every retained session with no date cutoff. If the background daemon is running, `seshi upload` delegates to it and waits up to two minutes. Newly added sessions resolve [labels](#labels) from `seshi upload`'s environment and the transcript's directory.
 
-Sessions go one at a time, so a backfill of 1,000 sessions takes about a minute against an idle
-server. It prints how many it is uploading on stderr, then each session's outcome at the end.
-It sends the most recently active first, in batches of ten with a progress line between them;
-`--limit <n>` stops after the `n` newest not stored yet. Ctrl-C stops it after the batch being
-sent: what was sent stays, and the sessions it added but did not send are forgotten, so the
-background uploader does not send them later. `--private` stores the sessions it adds owner-only
-(`seshi share` shows one to the team later); `--dry-run` reads the transcripts here, sends
-nothing and changes no state.
+- **Throughput and controls:** Sessions upload sequentially (~1 minute per 1,000 sessions against an idle server), most recently active first, in batches of 10 with progress updates and a final per-session summary. Pass `--limit <n>` to cap newly uploaded sessions, `--private` to store sessions owner-only (share later with `seshi share`), or `--dry-run` to inspect locally without sending or mutating state. Pressing `Ctrl-C` stops cleanly after the active batch and discards unsent additions so the background uploader does not send them later.
+- **Interactive setup backfill (`seshi local capture --yes`):** On an interactive terminal, previews a 30-day dry run and prompts before uploading (up to 200 sessions, owner-only), then runs `seshi sessions recent` and a sample search. Use `--backfill <duration>` (non-interactive), `--backfill all` (no date cutoff or 200-session cap), or `--no-backfill` to skip. Without a terminal, prints instructions for running later.
+- **Server backpressure (`429 ingest_busy`):** When the server is saturated (such as during concurrent team backfills; see [Limits](config.md#limits)), `seshi upload` logs the condition, waits for `Retry-After`, and continues as long as the server is not busy for 30 consecutive minutes. After 30 continuous minutes of backpressure, it exits and hands remaining sessions to the background uploader as `waiting` or `retrying`.
 
-`seshi local capture --yes` ends with this as an opt-in: on a terminal it shows the dry run for
-the last 30 days and asks before sending (at most 200 sessions, owner-only), then shows
-`seshi sessions recent` and a search over what it sent. `--backfill <duration>` does it without
-asking (scripts), `--backfill all` sends every past session with no date range and no cap, `--no-backfill` skips it; without a terminal it only says how to do it later.
-When the server is taking in as many uploads as it allows (`429 ingest_busy`, many machines
-backfilling at once, see [config.md](config.md#limits)), it says so, waits the `Retry-After` the
-server gave and goes on for as long as the server is not busy for 30 minutes on end, so a long
-`--all` backfill is not cut short; once the server has been busy for 30 minutes on end,
-it stops sending and leaves the rest to the background uploader, listed as `waiting` or `retrying`.
+### Resending uploaded sessions
+
+Force a full re-upload and re-review of previously uploaded sessions:
 
 ```sh
-seshi capture resend --session 1f2e…   # one session (no id: the one this agent runs)
-seshi capture resend --all             # every session uploaded from this machine
+seshi capture resend --session 1f2e…   # One session (omit ID to target the active session)
+seshi capture resend --all             # Every session uploaded from this machine
 ```
 
-`seshi capture resend` sends sessions this machine uploaded again, whole, with `rebuild`, as the
-uploader does by itself for stale ones: the server builds each from the whole log and reviews it
-again, even when nothing in the log is new. Use it after an outage of the review provider, to
-have envelopes that review skipped or dropped reviewed again (a dropped first upload stays
-out: it is never sent to review again). Sessions turned off, never
-uploaded from here, or whose transcript is gone are left out and listed. It marks the sessions
-and wakes the uploader; `seshi capture status` shows them as `resending` until they are sent.
+`seshi capture resend` marks matching sessions for full `rebuild` (re-normalizing and re-reviewing from the entire log even when no new turns exist) and wakes the uploader, displaying `resending` in `seshi capture status` until complete. Use this after a model-review provider outage to re-review skipped or dropped envelopes (dropped first uploads remain excluded and are never re-reviewed). Sessions that are turned off, never uploaded from this machine, or missing their local transcript are skipped and listed.
 
 ## Checking a session
 
+Diagnose capture, upload, redaction, and storage state for one or more sessions:
+
 ```sh
-seshi doctor --session            # the session this agent runs (or the one seen in this folder)
+seshi doctor --session            # Active session (or single session seen in this folder)
 seshi doctor --session 1f2e… --deep
-seshi doctor                      # every session seen in the past day; --since 7d for more
+seshi doctor                      # All sessions seen in the past 24 hours (--since 7d for more)
 ```
 
-Before the sessions, a **Hooks** section warns about an agent whose hooks are only partly
-installed, such as Grok Build's installed before seshi kept tool results (`hooks missing for
-postToolUse, postToolUseFailure, beforeReadFile`): `seshi capture install <agent>` adds them,
-keeping everything else. `seshi capture status` says the same.
+Before checking individual sessions, a **Hooks** section warns if an agent's hooks are incomplete (for example, a Grok Build install predating tool-result hooks shows `hooks missing for postToolUse, postToolUseFailure, beforeReadFile`; run `seshi capture install <agent>` to add them without disrupting existing settings). `seshi capture status` displays the same warning.
 
-`seshi doctor` reads the three views of a session that only this machine has together: the
-transcript, the capture state (the decision and why, offsets, a pause's stop, the toggle and
-retraction, a waiting rebuild, the spool, errors and retries, the uploader's log lines for it)
-and what the server, or the bucket in serverless mode, stored. For a Grok Build session the transcript
-it checks against is the one uploaded, with the tool results added. Each check says `ok`, `warn`, `fail` or
-`skip`, with a hint when something needs doing:
+`seshi doctor` compares all three views available on your laptop: the local transcript (the composed transcript for Grok Build), local capture state (rules, offsets, pause stops, toggles, retractions, pending rebuilds, spool entries, retries, and uploader log lines), and the stored copy on the server or serverless bucket. Each check reports `ok`, `warn`, `fail`, or `skip` with an actionable hint:
 
-| Check | What it looks at |
-|---|---|
-| Decision | What the capture rules say now, and which rule said it (information) |
-| Transcript | The file is there and is this session's, and is no shorter than what was sent |
-| Queue | Hook entries, bytes not yet uploaded, retries, refusals, a retraction or rebuild waiting |
-| Server presence | Stored when sent and stored; gone or tombstoned when turned off and retracted; nothing when filtered; a stub when review dropped the first upload (also after a resend answered `unchanged`) |
-| Retraction secret | The secret kept here is the one the session was stored with |
-| Offsets | Where the server's log ends agrees with what this machine sent (and a pause's stop); a warning, not a failure, while a replace review dropped waits for the transcript to grow, or when a pause stopped the session after a piece whose answer was lost |
-| Records, Prefix hash | The transcript, normalized again up to the server's offset, has as many records as the server counts, and the same prefix hash (compared only under the same redaction rules; not after a redaction backfill rewrote the session, which leaves the prefix hash of the earlier rules, nor when the stored records keep an earlier rule's markers or a stub's dropped start was hashed under earlier rules; not when the server holds a piece this machine heard no answer for; a warning while a dropped replace waits) |
-| Trace chain | Every trace can be fetched, continuations follow on, the total is the metadata's |
-| Redaction residue | No redaction rule matches anything stored; a match names the rule and record, never the text |
-| Staleness | The session was built by the current normalizer, or a rebuild is on its way |
-| Change feed | The latest trace (or the tombstone) is in the change feed readers follow |
-| Search | With `--deep`: found by a word of its last record; a deleted session is not |
+| Check | What it verifies |
+| --- | --- |
+| **Decision** | Current capture decision and the governing rule (informational) |
+| **Transcript** | File exists, belongs to this session, and is at least as long as the uploaded offset |
+| **Queue** | Pending spool entries, un-uploaded bytes, retries, refusals, and waiting retractions or rebuilds |
+| **Server presence** | Stored when uploaded; absent or tombstoned when retracted; absent when filtered; stubbed when model review dropped the first upload (including after a resend returned `unchanged`) |
+| **Retraction secret** | Local secret matches the hash stored with the session |
+| **Offsets** | Stored log offset matches local sent offset (and any pause freeze offset); warns rather than fails while a review-dropped `replace` waits for transcript growth, or if a pause froze after an unacknowledged chunk |
+| **Records, Prefix hash** | Re-normalized transcript up to the server's offset matches the stored record count and prefix hash (evaluated only under matching redaction rules; skipped after a redaction backfill, when records carry earlier rule markers, when a stub's dropped prefix used earlier rules, or when the server holds an unacknowledged chunk; warns while a dropped `replace` waits) |
+| **Trace chain** | Every trace object is readable, continuations chain properly, and record totals match metadata |
+| **Redaction residue** | No active redaction rule matches stored content; reports matching rule ID and record index without printing matched text |
+| **Staleness** | Session was built by the current normalizer, or a rebuild is queued |
+| **Change feed** | Latest trace (or tombstone) appears in the change feed |
+| **Search** | *(With `--deep`)* Session is searchable by a word from its last record; deleted sessions are absent |
 
-It changes nothing (no uploads, state or spool entries) and exits 8 when a check failed. A server
-never shows a stub, so against a server a dropped first upload is checked from this machine's
-side only; serverless mode reads the bucket itself.
+`seshi doctor` is strictly read-only (no uploads, state mutations, or spool writes) and exits with code `8` if any check fails. Against a server, dropped first-upload stubs are verified client-side only because servers never expose stubs; in serverless mode, `doctor` inspects the bucket directly.
 
 ### Exploring sessions in a browser
 
+Launch a local web inspector for doctor checks and spend analytics:
+
 ```sh
-seshi explore                     # opens http://127.0.0.1:<port>/?token=… in your browser
+seshi explore                     # Opens http://127.0.0.1:<port>/?token=… in your browser
 seshi explore --no-open --since 30d --port 8765
 ```
 
-`seshi explore` is the doctor with a page: the same evidence and checks, for every session this
-machine saw in the past 7 days (`--since` widens it). The list shows each session's capture glyph
-(`◉`/`⏸`) and reason, its last answer and its worst check (as a word and an icon), with filters
-and a refresh; the checks run in the background, a session at a time. Opening a session shows:
+`seshi explore` presents the same evidence and checks as `seshi doctor` for every session seen on this machine in the past 7 days (widen with `--since`). The session list displays each session's glyph (`◉`/`⏸`), reason, last response, and worst check with filters and background per-session verification. Opening a session shows:
 
-- the header: agent, id, folder, `Session Capture ◉/⏸` with the reason, visibility and where it
-  is stored;
-- the checks, failures first, with their hints;
-- the pipeline: transcript bytes → records → redacted → sent → stored, with the gaps called out
-  (the review-dropped prefix, a pause's stop, a filtered session, withheld tool results);
-- **Records**: the transcript re-normalized by the current adapter and redacted with this
-  machine's rules on the left (a redaction shows as the `[redacted:<rule>]` marker), what the
-  server stored on the right, aligned by record index, with mismatches marked, the end of the
-  server's log, a pause's stop and the dropped prefix drawn as dividers, and long records folded;
-- **Timeline**: spool entries, uploader log lines, change entries, review decisions, toggles,
-  pauses, retractions and rebuilds, by time;
-- **Raw**: the evidence as JSON.
+- **Header:** Agent, ID, directory, capture status and reason, visibility, and storage location.
+- **Checks:** Sorted with failures first, alongside remediation hints.
+- **Pipeline:** Visual progression (`transcript bytes → records → redacted → sent → stored`) calling out gaps such as review-dropped prefixes, pause stops, filtered sessions, and withheld tool results.
+- **Records:** Side-by-side comparison of the locally re-normalized, locally redacted transcript (showing `[redacted:<rule>]` markers) against stored server records, aligned by index with mismatches highlighted, dividers for server offset, pause stops, and dropped prefixes, and collapsible long records.
+- **Timeline:** Chronological feed of spool entries, uploader logs, change entries, review decisions, toggles, pauses, retractions, and rebuilds.
+- **Raw:** Full diagnostic evidence as JSON.
 
-The **Insights** tab (`#/insights`) adds up the sessions you can read from the search index
-instead of this machine's state file. So it covers every session you can read, not only this
-machine's, and its lists won't match the Sessions tab. For the last 7, 30 or 90 days of model
-calls, filtered by agent and repository, it shows:
+#### Insights tab (`#/insights`)
 
-- totals: spend (and how many calls have no price), sessions, model calls and tokens;
-- spend per day, stacked by model (the four most expensive models, then the rest);
-- each model's spend, calls and tokens, for the 20 models with the most spend;
-- the ten most expensive sessions, each linking to its page when this machine captured it;
-- spend and sessions per repository.
+The **Insights** tab aggregates every session you have permission to read from the search index (not just sessions captured on this laptop, so counts differ from the Sessions tab). Over 7-, 30-, or 90-day windows filtered by agent and repository, it displays:
 
-A call counts at its start time, else its end time (all a Claude Code transcript records), else
-its session's start, for calls captured before Claude Code's calls were timed.
+- **Totals:** Total spend (plus count of unpriced calls), sessions, model calls, and tokens.
+- **Daily spend:** Stacked by the top four highest-spend models plus remaining models.
+- **Model breakdown:** Spend, calls, and tokens for the top 20 models by spend.
+- **Top sessions:** The 10 most expensive sessions (linking to session details when captured on this machine).
+- **Repository breakdown:** Spend and session counts per repository.
 
-Each panel is one read-only `SELECT` run through [`seshi sql`](search.md#sql)'s path, with
-the same rules on what you can read. It runs over a serverless laptop's own index, or on a
-server through `POST /v1/sql`, which needs the `sql` scope. Its **SQL** button shows the
-statement and copies it as a `seshi sql` command. A cost is what the source reported for the
-call, else an estimate at list prices, so sums can mix both ([cost.md](cost.md)). With the search index off or no `sql` scope, the tab says why.
+Calls are bucketed by start time, falling back to end time (all that Claude Code transcripts record) or session start time (for legacy untimed Claude Code calls). Each panel runs a read-only `SELECT` via [`seshi sql`](search.md#sql), querying the local index in serverless mode or `POST /v1/sql` on a server (requires the `sql` scope), and includes a **SQL** button to inspect and copy the equivalent `seshi sql` command. Costs combine source-reported spend with list-price estimates ([Cost](cost.md)). If search is disabled or the `sql` scope is missing, the tab explains why.
 
-It is read-only: no uploads, no state writes, no spool entries, and only reads from the server: GETs, plus the Insights tab's read-only `POST /v1/sql`. It
-listens on 127.0.0.1 only; every request needs the token in the address it prints (the page takes
-it out of the address bar, so reloading needs the printed address again), requests naming another
-host are refused, and the page loads nothing from the network. The transcript is never shown raw,
-the retraction secret never leaves the machine (only its hash), and stored records are shown as
-the server stored them.
+> [!NOTE]
+> **Local security model:** `seshi explore` is read-only. It performs no uploads, state writes, or spool mutations, and issues only GET requests (plus read-only `POST /v1/sql` for Insights). It binds exclusively to `127.0.0.1`, requires the printed URL token (removed from the address bar on load, so reloading requires the original URL), rejects mismatched `Host` headers, makes zero external network requests, never displays raw transcripts, and exposes only the hash of retraction secrets.
 
 ## Files
 
-| Where | What |
-|---|---|
-| `~/.local/state/seshi/` (`$XDG_STATE_HOME/seshi`; `%LOCALAPPDATA%\seshi` on Windows) | the capture folder, readable only by you |
-| `state.json` | toggles, the pause and past pauses, where each paused session stopped, upload positions, retraction secrets, problems |
-| `spool/` | one small file per hook event: paths and ids, never transcript text |
-| `uploader.json` | the running uploader's process id and heartbeat; `uploader.json.takeover` exists for a moment while an uploader takes over a dead one's lock, so two never both do |
-| `rules.json` | the capture rules as last read from the CLI config |
-| `redaction-rules.json` | your server's redaction rules as last fetched, with their ETag |
-| `capture-rules.json` | your server's capture rules (the org's exclude list) as last fetched, with their ETag and the server they came from ([above](#the-orgs-exclude-list-on-a-laptop)) |
-| `capture.log` | errors from hooks and the uploader (hooks never print) |
-| `kept/cursor/<conversation>/` | a captured Grok Build session's tool results as its hooks kept them (`results/`), and the file uploaded for it, its transcript with the results added (`transcript.jsonl`, `compose.json`) ([above](#tool-results-in-grok-build)). Removed when the session is turned off, and a day after the session leaves the state file |
-| `transcripts/opencode/` | OpenCode sessions as seshi was handed them, or read them from OpenCode's database in a sweep, one `<id>.json` each, for captured sessions only: OpenCode keeps its own in a database. A session's copy goes when it is turned off, and the folder when OpenCode is uninstalled |
-| `serverless/<id>/` | serverless mode, per bucket: the cached shared settings, the storage test's result, this machine's drop and failure records, the daemon's upkeep times ([serverless.md](serverless.md#what-a-laptop-writes-and-keeps)) |
+| Path | Description |
+| --- | --- |
+| `~/.local/state/seshi/` (`$XDG_STATE_HOME/seshi`; `%LOCALAPPDATA%\seshi` on Windows) | Capture state directory, readable only by your user |
+| `state.json` | Toggles, active and historical pauses, frozen offsets, upload positions, retraction secrets, and errors |
+| `spool/` | One small metadata file per hook event (paths and IDs only; never transcript text) |
+| `uploader.json` | Active uploader PID and heartbeat (`uploader.json.takeover` appears briefly during stale-lock handoff so two daemons never run concurrently) |
+| `rules.json` | Cached capture rules last loaded from the CLI config |
+| `redaction-rules.json` | Cached server redaction rules and `ETag` |
+| `capture-rules.json` | Cached server capture rules (org exclude and tool-call redaction lists), `ETag`, and source server ([The org's exclude list on a laptop](#the-orgs-exclude-list-on-a-laptop)) |
+| `capture.log` | Error log for hooks and the uploader (hooks produce no stdout/stderr) |
+| `kept/cursor/<conversation>/` | Grok Build captured tool results (`results/`) and composed upload transcript (`transcript.jsonl`, `compose.json`) ([Tool results in Grok Build](#tool-results-in-grok-build)); deleted when turned off or one day after leaving `state.json` |
+| `transcripts/opencode/` | Exported OpenCode sessions (`<id>.json`) captured via plugin or database sweep; removed when turned off or when OpenCode capture is uninstalled |
+| `serverless/<id>/` | Per-bucket serverless state: cached shared settings, storage test results, local drop/failure records, and daemon maintenance timestamps ([What a laptop writes and keeps](serverless.md#what-a-laptop-writes-and-keeps)) |
 
-`SESHI_NO_UPLOADER=1` makes hooks spool without starting an uploader (CI, tests).
+Set `SESHI_NO_UPLOADER=1` to make hooks write spool files without spawning the background uploader (useful in CI and tests).
 
 ## Not yet
 
-- Cursor Cloud agents, through Cursor's API.
-- Grok Build subagents (`agent-transcripts/<id>/subagents/`), and their tool results.
-- Tool results for Grok Build sessions stored before seshi kept them, from Grok Build's database
-  ([above](#tool-results-in-grok-build)): shell and MCP results only, IDE sessions only.
-- Session Capture in Grok Build's Agents Window, which shows no extension's status bar item.
-- A first-run notice inside Grok Build that capture is on.
-- Datadog Trajectory's local files.
-- A release channel's own `opencode-<channel>.db` in the sweep (a 2.x plugin's hand-over reads
-  it; name one with `OPENCODE_DB` for the sweep). OpenCode 2.x's own `opencode session export`
-  is not an upload format: seshi tells it from 1.x's and leaves it out.
-- An OpenCode 2.x fork carries a copy of its source session's messages, uploaded with both.
-- pi's forks Oh My Pi and OpenClaw: their session files upload by hand; whether they load pi's
-  extensions from the same folder is not checked.
+- Cursor Cloud agents via hooks (use Cursor's API via a [Cursor Cloud source](cursor-cloud.md) instead).
+- Grok Build subagents (`agent-transcripts/<id>/subagents/`) and their tool results.
+- Backfilling tool results for pre-existing Grok Build sessions from `state.vscdb` ([Tool results in Grok Build](#tool-results-in-grok-build): shell and MCP results only, IDE sessions only).
+- Session Capture status bar indicator in Grok Build's Agents Window (which does not display extension status bar items).
+- A first-run capture notice inside Grok Build.
+- Datadog Trajectory local files.
+- Sweeping release-channel `opencode-<channel>.db` files automatically (2.x plugin handoffs read them; specify `OPENCODE_DB` to sweep one). OpenCode 2.x's `opencode session export` is not an upload format; Seshi distinguishes it from 1.x exports and skips it.
+- OpenCode 2.x forks duplicate their source session's messages, causing shared messages to upload under both sessions.
+- pi forks (Oh My Pi and OpenClaw): session files can be uploaded manually (Oh My Pi stores them in `~/.omp/agent/sessions`). Oh My Pi loads extensions from `~/.omp/agent/extensions`, not pi's folder; OpenClaw's extension compatibility is unverified.

@@ -589,8 +589,9 @@ class AssistantRecord(Response):
 
 
 class ToolResultSize(Response):
-    """How big a tool's result was before normalization cut it to fit (`content` keeps about
-    2,500 characters, its start and end): what the agent's context took in."""
+    """How big a tool's result was before normalization cut it to fit (`content` keeps it whole
+    up to the server's `limits.max_tool_chars`, past which its start and end; about 2,500
+    characters on older traces): what the agent's context took in."""
 
     chars: int
     """Its length in Unicode code points before normalization's cut and a capture hook's (Cursor

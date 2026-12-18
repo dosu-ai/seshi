@@ -95,6 +95,10 @@ export interface SpanPart {
   /** What the span says went in: system instructions and input messages, as records. A chat
    * request repeats the conversation so far; the assembler keeps only what is new. */
   input?: NormalizedRecord[];
+  /** Set when the input is the one new message a logged event carries (Claude Code's
+   * `user_prompt`), to that kind of event. Two events of a kind are two messages, even in the
+   * same words, so the assembler never takes one for a repeat of the other. */
+  input_event?: string;
   /** What came out: the response's messages, as records. */
   output?: NormalizedRecord[];
   /** The tool call an `execute_tool` span ran; written out only when no message already

@@ -1,0 +1,13 @@
+{
+  "name": "seshi",
+  "owner": {
+    "name": "Dosu"
+  },
+  "plugins": [
+    {
+      "name": "seshi",
+      "source": "./integrations/copilot-cli/plugin",
+      "description": "Session Capture for GitHub Copilot CLI: the capture hooks and the /session-capture skill."
+    }
+  ]
+}

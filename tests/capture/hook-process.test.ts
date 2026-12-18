@@ -44,11 +44,13 @@ async function seshi(args: string[], stdin: string) {
 }
 
 describe("the hook process", () => {
-  const payload = () =>
+  // Each call a different event: the same payload moments later is a copy, which spools nothing.
+  const payload = (turn = 0) =>
     JSON.stringify({
       session_id: "s1",
       transcript_path: join(home, "s.jsonl"),
       cwd: join(home, "code"),
+      turn,
     });
 
   it("exits 0 silently and spools, quickly", async () => {
@@ -59,8 +61,8 @@ describe("the hook process", () => {
       err: "",
     });
     const times: number[] = [];
-    for (let i = 0; i < 3; i++)
-      times.push((await seshi(["hook", "claude-code", "Stop"], payload())).ms);
+    for (let i = 1; i <= 3; i++)
+      times.push((await seshi(["hook", "claude-code", "Stop"], payload(i))).ms);
     times.sort((a, b) => a - b);
     expect(times[1]).toBeLessThan(1500);
     expect(readdirSync(join(home, "state", "seshi", "spool"))).toHaveLength(4);
