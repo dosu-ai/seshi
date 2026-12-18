@@ -30,9 +30,10 @@ export function devinKind(view: SpanView): string | undefined {
 /** The subagent an event is from, or undefined for the main agent. */
 const agentOf = (view: SpanView) => view.attributes.string("devin.agent_id");
 
-/** A request and its reply share no id. An agent's requests run one at a time, so the assembler
- * pairs each reply with the last request of its agent and turn; `event.sequence` counts the whole
- * session, so a background subagent's events can fall between the two. */
+/** A request and its reply, or the tool calls it made, share no id. An agent's requests run one
+ * at a time, so the assembler pairs each with the last request of its agent and turn;
+ * `event.sequence` counts the whole session, so a background subagent's events can fall between
+ * the two. */
 function replyScope(view: SpanView): string | undefined {
   const session = attr(view, "session.id");
   if (!session) return undefined;
@@ -167,6 +168,8 @@ export const devinAttributes: SpanAttributeMapper = {
         if (result !== undefined) tool.result = result;
         if (a.boolean("success") === false) tool.ok = false;
         out.tool = tool;
+        const scope = replyScope(view);
+        if (scope) out.reply_scope = scope;
         break;
       }
       case "tool_decision": {
@@ -186,6 +189,8 @@ export const devinAttributes: SpanAttributeMapper = {
         const source = a.string("source");
         tool.result = `Rejected${source ? ` (${source})` : ""}`;
         out.tool = tool;
+        const scope = replyScope(view);
+        if (scope) out.reply_scope = scope;
         break;
       }
       default:

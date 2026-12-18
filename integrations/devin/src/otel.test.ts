@@ -64,9 +64,9 @@ describe("Devin CLI's events", () => {
     });
   });
 
-  it("join each request to its reply, cached input counted inside", () => {
+  it("join each request to its reply and the tool calls it made, cached input counted inside", () => {
     const { records, llm_calls } = assemble(groupsOf(raw()));
-    // The second request went straight to a tool call, with no reply to join: not listed.
+    // The second request went straight to a tool call: listed by it.
     expect(
       llm_calls.map((c) => [
         c.model,
@@ -76,10 +76,28 @@ describe("Devin CLI's events", () => {
       ]),
     ).toEqual([
       ["swe-2-flash-medium", "00000000-0000-4000-8000-000000000003", 649 + 12288, 12288],
+      ["swe-2-flash-medium", "00000000-0000-4000-8000-000000000006", 1213 + 11776, 11776],
       ["swe-2-flash-medium", "00000000-0000-4000-8000-000000000008", 171 + 12928, 12928],
     ]);
     const ref = (i: number) => (records[i] as { llm_call?: string }).llm_call;
-    expect([ref(2), ref(7)]).toEqual([llm_calls[0]?.id, llm_calls[1]?.id]);
+    const [first, second, third] = llm_calls.map((c) => c.id);
+    expect([ref(2), ref(3), ref(5), ref(7)]).toEqual([first, first, second, third]);
+  });
+
+  it("list no request whose only answer is a tool call Devin logged without its input", () => {
+    // disable_tool_logging alone: the tool call leaves no record for the request to stand by.
+    const request = raw();
+    for (const logs of request.resourceLogs)
+      for (const scope of logs.scopeLogs)
+        for (const record of scope.logRecords)
+          record.attributes = record.attributes.filter(
+            (a: { key: string }) => a.key !== "tool_input" && a.key !== "tool_output",
+          );
+    const { llm_calls } = assemble(groupsOf(request));
+    expect(llm_calls.map((c) => c.request_id)).toEqual([
+      "00000000-0000-4000-8000-000000000003",
+      "00000000-0000-4000-8000-000000000008",
+    ]);
   });
 
   it("join a request to its reply though a background subagent's event is logged between", () => {
@@ -118,12 +136,13 @@ describe("Devin CLI's events", () => {
     const { records, llm_calls } = assemble(groupsOf(request));
     expect(llm_calls.map((c) => c.request_id)).toEqual([
       "00000000-0000-4000-8000-000000000003",
+      "00000000-0000-4000-8000-000000000006",
       "00000000-0000-4000-8000-000000000008",
     ]);
     const reply = records.find(
       (r) => r.role === "assistant" && String(r.content).includes("greet"),
     );
-    expect(reply).toMatchObject({ llm_call: llm_calls[1]?.id });
+    expect(reply).toMatchObject({ llm_call: llm_calls[2]?.id });
   });
 
   it("mark a typed prompt as a new message, so the same words typed again are kept", () => {
@@ -173,12 +192,25 @@ describe("a Devin session with a subagent and a rejected tool call", () => {
 
   it("joins each request to its own agent's reply, though the two agents' events interleave", () => {
     // The subagent's first request and the main agent's request before the rejected call were
-    // answered by tool calls alone: no reply to join.
+    // answered by tool calls alone, the rejected one too.
     expect(llm_calls.map((c) => [c.model, c.request_id])).toEqual([
       ["swe-2-flash-medium", "00000000-0000-4000-8000-000000000003"],
+      ["subagent-free-default", "00000000-0000-4000-8000-000000000005"],
       ["subagent-free-default", "00000000-0000-4000-8000-000000000006"],
+      ["swe-2-flash-medium", "00000000-0000-4000-8000-000000000009"],
       ["swe-2-flash-medium", "00000000-0000-4000-8000-000000000011"],
     ]);
+    const madeBy = (name: string) =>
+      (
+        records.find((r) =>
+          ((r as { tool_calls?: { name: string }[] }).tool_calls ?? []).some(
+            (c) => c.name === name,
+          ),
+        ) as { llm_call?: string }
+      )?.llm_call;
+    expect(["run_subagent", "read", "exec"].map(madeBy)).toEqual(
+      [0, 1, 3].map((i) => llm_calls[i]?.id),
+    );
   });
 
   it("records a rejected tool call as a failed call, from its decision alone", () => {

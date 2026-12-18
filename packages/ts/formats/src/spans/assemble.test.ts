@@ -394,6 +394,44 @@ describe("assembleSpanParts", () => {
     ]);
   });
 
+  it("joins a tool call under a reply scope to the last request before it, answered or not", () => {
+    const main = { reply_scope: "main#turn1" };
+    const tool = (id: string, scope = main) => ({
+      ...scope,
+      tool: { name: "bash", call_id: id, args: "{}", result: "ok" },
+    });
+    const { records, llm_calls } = assemble([
+      // Answered by two tool calls alone.
+      part("r1", 0, 1, { ...main, llm_call: { ...usage(1), id: "c1" } }),
+      part("t1", 2, 3, tool("t1")),
+      part("t2", 2, 3, tool("t2")),
+      // Answered by a reply, then a tool call.
+      part("r2", 4, 5, { ...main, llm_call: { ...usage(2), id: "c2" } }),
+      part("a2", 6, 6, { ...main, output: [said("on it", 6)] }),
+      part("t3", 7, 8, tool("t3")),
+      // Another scope's call, and one with no scope, are no request's here.
+      part("t4", 9, 9, tool("t4", { reply_scope: "sub#turn1" })),
+      part("t5", 10, 10, tool("t5", {} as typeof main)),
+    ]);
+    expect(llm_calls.map((c) => [c.id, c.usage?.input_tokens])).toEqual([
+      ["c1", 1],
+      ["c2", 2],
+    ]);
+    const madeBy = (id: string) =>
+      (
+        records.find((r) => "tool_calls" in r && r.tool_calls?.[0]?.id === id) as {
+          llm_call?: string;
+        }
+      )?.llm_call;
+    expect(["t1", "t2", "t3", "t4", "t5"].map(madeBy)).toEqual([
+      "c1",
+      "c1",
+      "c2",
+      undefined,
+      undefined,
+    ]);
+  });
+
   it("keeps a history per thread", () => {
     const { records } = assemble([
       part("a", 0, 1, { thread: "one", input: [user("go")], output: [said("ok1", 1)] }),
