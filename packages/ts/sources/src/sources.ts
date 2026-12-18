@@ -20,9 +20,12 @@ import {
   deleteCheckpoint,
   type HealthCounts,
   isPreconditionFailed,
+  keys,
   readCheckpoint,
   readHealth,
+  readJson,
   type Store,
+  updateJson,
   writeCheckpoint,
   writeFailed,
 } from "@seshi/store";
@@ -314,6 +317,26 @@ export class Sources {
         outcomes[result.status] = (outcomes[result.status] ?? 0) + 1;
         return result;
       },
+      repositoryHistory: {
+        read: async (session) => {
+          assertRunOpen();
+          const stored = await readJson<string[]>(this.store, keys.repositoryHistory(id, session));
+          return stored?.value ?? [];
+        },
+        remember: async (session, repos) => {
+          assertRunOpen();
+          if (lost) throw new CheckpointLost(id);
+          await updateJson<string[]>(
+            this.store,
+            keys.repositoryHistory(id, session),
+            (previous) => {
+              const names = new Set(previous);
+              for (const repo of repos) names.add(repo);
+              return names.size === (previous?.length ?? 0) ? null : [...names];
+            },
+          );
+        },
+      },
       checkpoint: {
         read: () => (current ? structuredClone(current.cursor) : null),
         write: async (cursor: Cursor) => {
@@ -448,7 +471,7 @@ export class Sources {
   }
 
   /** Rewind a source's checkpoint so it reads again (X4.9): to `since`, through its
-   * connector's `rewind`, or to the start (the checkpoint is removed). With `dryRun`, only
+   * connector's `rewind`, or to the start (keeping only the connector's reset state). With `dryRun`, only
    * reports. The write is conditional: a run that moves the checkpoint meanwhile wins, and the
    * rewind fails with the store's `PreconditionFailed`. */
   async rewind(
@@ -478,6 +501,8 @@ export class Sources {
         config as unknown as Record<string, unknown>,
       );
     }
+    if (options.since === undefined && before && connector.reset)
+      after = connector.reset(structuredClone(before));
     if (options.dryRun) return { source: id, before, after, applied: false };
     if (after === null) {
       if (read) await deleteCheckpoint(this.store, id, read.etag);

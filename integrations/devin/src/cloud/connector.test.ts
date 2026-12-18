@@ -94,6 +94,7 @@ class FakeDevin {
   lookups: string[] = [];
   /** Session lookups answer 503. */
   lookupDown = false;
+  missingStatus = 404;
   /** `self`, `lookup` or a download's key: its answer never comes, until the request is
    * aborted. */
   hang = new Set<string>();
@@ -121,7 +122,9 @@ class FakeDevin {
       if (this.hang.has("lookup")) return never();
       if (this.lookupDown) return new Response("down", { status: 503 });
       const s = this.sessions.get(id);
-      return s ? Response.json({ user_id: s.creator }) : new Response("no", { status: 404 });
+      return s
+        ? Response.json({ user_id: s.creator })
+        : new Response("no", { status: this.missingStatus });
     }
     const key = url.replace("https://files.test/", "");
     if (this.hang.has(key)) return never();
@@ -356,6 +359,7 @@ class FakeContext {
   submitted: Envelope[] = [];
   redactions: (string | undefined)[] = [];
   cursor: Cursor | null = null;
+  archives = new Map<string, string[]>();
   logs: string[] = [];
   exclude: string[] = [];
   redact: string[] = [];
@@ -394,6 +398,12 @@ class FakeContext {
         } as SubmitOutcome;
         this.answers.set(envelope.idempotency_key, outcome);
         return outcome;
+      },
+      repositoryHistory: {
+        read: async (id) => this.archives.get(id) ?? [],
+        remember: async (id, repos) => {
+          this.archives.set(id, [...new Set([...(this.archives.get(id) ?? []), ...repos])]);
+        },
       },
       checkpoint: {
         read: () => this.cursor,
@@ -1060,6 +1070,25 @@ describe("devin-cloud source", () => {
     expect(ctx.submitted[0]?.claims?.email).toBeUndefined();
   });
 
+  test("a full rewind resets polling but preserves exclusions and replay policy", async () => {
+    const devin = new FakeDevin();
+    const hidden = devin.add("devin-hidden", { repos: ["acme/app", "acme/hidden"] });
+    const redacted = devin.add("devin-redacted", { repos: ["acme/app", "acme/private"] });
+    const ctx = new FakeContext(devin);
+    ctx.exclude = ["acme/hidden"];
+    ctx.redact = ["acme/private"];
+    await ctx.poll();
+    const connector = devinCloudConnector();
+    if (!ctx.cursor || !connector.reset) throw new Error("missing reset");
+    ctx.cursor = connector.reset(ctx.cursor);
+    expect(readDevinCloudCursor(ctx.cursor).window).toBeUndefined();
+    hidden.repos.pop();
+    redacted.repos.pop();
+    await ctx.poll();
+    expect(ctx.submitted.map((s) => s.session_key)).toEqual(["devin-redacted", "devin-redacted"]);
+    expect(ctx.redactions).toEqual(["acme/private", "acme/private"]);
+  });
+
   test("pruning idle polling state preserves the policy for historical output", async () => {
     const devin = new FakeDevin();
     const s = devin.add("devin-a", { repos: ["acme/public", "acme/private"] });
@@ -1068,10 +1097,67 @@ describe("devin-cloud source", () => {
     await ctx.poll();
     ctx.now += 91 * 86_400_000;
     await ctx.poll();
+    expect(readDevinCloudCursor(ctx.cursor).sessions).toEqual({});
+    const archived = ctx.archives.get("devin-a");
+    expect(archived).toContain("acme/private");
     s.repos.pop();
     devin.touch("devin-a", ctx.now);
     await ctx.poll();
     expect(ctx.redactions).toEqual(["acme/private", "acme/private"]);
+  });
+
+  test.each([403, 404])(
+    "applies an archived parent's repositories on owner lookup %i",
+    async (status) => {
+      const devin = new FakeDevin();
+      devin.add("devin-p", { repos: ["acme/protected"] });
+      const ctx = new FakeContext(devin);
+      await ctx.poll();
+      devin.sessions.clear();
+      ctx.now += 91 * 86_400_000;
+      await ctx.poll();
+      const archived = ctx.archives.get("devin-p");
+      await ctx.poll();
+      expect(ctx.archives.get("devin-p")).toBe(archived);
+      expect(readDevinCloudCursor(ctx.cursor).sessions).toEqual({});
+      devin.missingStatus = status;
+      ctx.redact = ["acme/protected"];
+      devin.add("devin-c", { at: ctx.now, updates: childUpdates("p") });
+      await ctx.poll();
+      expect(devin.lookups).toContain("devin-p");
+      expect(ctx.redactions).toEqual([undefined, "acme/protected"]);
+      expect(ctx.submitted.at(-1)?.repo).toBeUndefined();
+      ctx.exclude = ["acme/protected"];
+      devin.add("devin-next", { at: ctx.now + 1000, updates: childUpdates("p") });
+      await ctx.poll();
+      expect(ctx.submitted).toHaveLength(2);
+      expect(readDevinCloudCursor(ctx.cursor).sessions["devin-next"]?.excluded).toBe(
+        "acme/protected",
+      );
+    },
+  );
+
+  test("archives inherited policy for an intermediate parent read only for a child", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-g", { at: OLD, updates: namingSecret() });
+    devin.add("devin-p", { at: OLD, updates: childUpdates("g") });
+    devin.add("devin-c", { updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    ctx.redact = ["acme/secret"];
+    await ctx.poll();
+    devin.sessions.clear();
+    ctx.now += 91 * 86_400_000;
+    await ctx.poll();
+    expect(readDevinCloudCursor(ctx.cursor).sessions).toEqual({});
+    devin.missingStatus = 403;
+    devin.add("devin-d", { at: ctx.now, updates: childUpdates("p") });
+    await ctx.poll();
+    expect(ctx.redactions).toEqual(["acme/secret", "acme/secret"]);
+    ctx.exclude = ["acme/secret"];
+    devin.add("devin-e", { at: ctx.now + 1000, updates: childUpdates("p") });
+    await ctx.poll();
+    expect(ctx.submitted).toHaveLength(2);
+    expect(readDevinCloudCursor(ctx.cursor).sessions["devin-e"]?.excluded).toBe("acme/secret");
   });
 
   test("entries untouched for 90 days go; an exclusion stays", async () => {
@@ -1427,28 +1513,35 @@ describe("devin-cloud source", () => {
     expect(cursor.pending).toEqual(["devin-a"]);
   });
 
-  test("a rewind of a checkpoint this version cannot read keeps its excluded sessions", async () => {
+  test("refuses both rewinds if corruption could drop recent repository or exclusion history", async () => {
     const devin = new FakeDevin();
     devin.add("devin-x", { repos: ["github.com/acme/secret"] });
-    devin.add("devin-a");
+    devin.add("devin-a", { repos: ["acme/main", "acme/private"] });
     const ctx = new FakeContext(devin);
     ctx.exclude = ["acme/secret"];
+    ctx.redact = ["acme/private"];
     await ctx.poll();
-    const raw = structuredClone(ctx.cursor) as Json;
-    (raw.sessions as Json)["devin-a"] = "not an entry";
-    expect(() => readDevinCloudCursor(raw)).toThrow("session devin-a");
-    ctx.cursor = rewindDevinCloud(raw, new Date(T0 - 60_000));
-    expect(Object.keys(readDevinCloudCursor(ctx.cursor).sessions)).toEqual(["devin-x"]);
-    // Out for good, the entry gone too.
-    ctx.exclude = [];
-    await ctx.poll();
-    expect(devin.replays).toEqual(["devin-a", "devin-a"]);
-    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-a", "devin-a"]);
+    const connector = devinCloudConnector();
+    if (!connector.reset) throw new Error("missing reset");
+    for (const bad of [
+      "not an entry",
+      { at: iso(T0), observed: [1] },
+      { at: iso(T0), excluded: true },
+    ]) {
+      const raw = structuredClone(ctx.cursor) as Json;
+      (raw.sessions as Json)["devin-z"] = bad;
+      expect(() => rewindDevinCloud(raw, new Date(T0 - 60_000))).toThrow(
+        "Restore a readable checkpoint",
+      );
+      expect(() => connector.reset?.(raw)).toThrow("Restore a readable checkpoint");
+      expect(readDevinCloudCursor(ctx.cursor).sessions["devin-x"]?.excluded).toBe("acme/secret");
+      expect(readDevinCloudCursor(ctx.cursor).sessions["devin-a"]?.repos).toContain("acme/private");
+    }
   });
 
   test("a checkpoint whose excluded sessions cannot be read is not rewound to a time", () => {
     expect(() => rewindDevinCloud({ v: 2, entries: [] }, new Date(T0))).toThrow(
-      /not one this version wrote \(version 2\), and the sessions it excludes cannot be read: rewind the source to the start/,
+      /not one this version wrote \(version 2\)\. Restore a readable checkpoint/,
     );
   });
 

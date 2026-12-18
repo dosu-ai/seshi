@@ -125,7 +125,9 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
 export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
   if (raw === null) return { v: 1, sessions: {}, pending: [] };
   const problem = (why: string) =>
-    new Error(`the devin-cloud checkpoint is not one this version wrote (${why})`);
+    new Error(
+      `the devin-cloud checkpoint is not one this version wrote (${why}). Restore a readable checkpoint before reprocessing`,
+    );
   if (raw.v !== 1) throw problem(`version ${JSON.stringify(raw.v)}`);
   if (!isObject(raw.sessions)) throw problem("sessions");
   const sessions: Record<string, SessionEntry> = {};
@@ -138,10 +140,14 @@ export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
     if (typeof value.complete === "boolean") entry.complete = value.complete;
     if (typeof value.tries === "number") entry.tries = value.tries;
     if (typeof value.failures === "number") entry.failures = value.failures;
-    if (Array.isArray(value.observed))
-      entry.observed = value.observed.filter((r): r is string => typeof r === "string");
-    if (Array.isArray(value.repos)) {
-      entry.repos = value.repos.filter((r): r is string => typeof r === "string");
+    if (value.excluded !== undefined && typeof value.excluded !== "string")
+      throw problem(`exclusion for session ${id}`);
+    for (const key of ["observed", "repos"] as const) {
+      const repos = value[key];
+      if (repos === undefined) continue;
+      if (!Array.isArray(repos) || !repos.every((r) => typeof r === "string"))
+        throw problem(`repositories for session ${id}`);
+      entry[key] = [...repos];
     }
     sessions[id] = entry;
   }
@@ -159,25 +165,9 @@ export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
 /** `seshi reprocess --source <id> --since …`: every session with activity since then is read
  * and sent again. Excluded sessions stay passed over. */
 export function rewindDevinCloud(cursor: Cursor | null, since: Date): Cursor {
-  let current: DevinCloudCursor;
-  try {
-    current = readDevinCloudCursor(cursor);
-  } catch (err) {
-    // Started over, keeping the sessions it excludes: they stay out for good.
-    const sessions = cursor?.sessions;
-    if (!isObject(sessions)) {
-      throw new Error(
-        `${(err as Error).message}, and the sessions it excludes cannot be read: rewind the source to the start (without --since) to drop it`,
-      );
-    }
-    current = { v: 1, sessions: {}, pending: [] };
-    for (const [id, value] of Object.entries(sessions)) {
-      if (isObject(value) && typeof value.excluded === "string") {
-        const at = typeof value.at === "string" ? value.at : since.toISOString();
-        current.sessions[id] = { excluded: value.excluded, at };
-      }
-    }
-  }
+  // A damaged checkpoint can contain the only copy of a session's
+  // redaction inputs. Neither kind of rewind may silently discard them.
+  const current = readDevinCloudCursor(cursor);
   const from = since.getTime();
   if (!current.window || Date.parse(current.window) > from) current.window = since.toISOString();
   for (const entry of Object.values(current.sessions)) {
@@ -301,6 +291,12 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
       const id = ctx.source.id;
       const now = ctx.now().getTime();
       const save = () => ctx.checkpoint.write(cursor as unknown as Cursor);
+      // An old session can reappear without the repositories it used to name.
+      // Keep those names for policy only. Never infer ownership from them.
+      const historical = async (id: string, entry?: SessionEntry) => {
+        const archived = entry?.repos ? [] : await ctx.repositoryHistory?.read(id);
+        return [...new Set([...(entry?.observed ?? []), ...(archived ?? [])])];
+      };
       const tally: Tally = {
         listed: 0,
         read: 0,
@@ -547,6 +543,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             if (gone !== undefined && (!moved || handled.has(parent))) return { unread: gone };
             // Read this poll and failed: the child waits for it.
             if (handled.has(parent)) return { wait: parent };
+            const observed = await historical(parent, known);
+            const denied = ctx.excludedBy?.(matchable(observed));
+            if (denied !== undefined) return leaveOut(denied);
             // Once a poll: should it fail, the parent's other children wait for the next.
             lookedUp.set(parent, { wait: parent });
             // Not read by this source yet. Only a session the member started is read, for the
@@ -574,8 +573,8 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               return failed;
             }
             if (owner !== self.user_id) {
-              lookedUp.set(parent, { repos: [] });
-              return { repos: [] };
+              lookedUp.set(parent, { repos: observed });
+              return { repos: observed };
             }
             // A read like any other, out of max_sessions.
             if (budget <= 0) {
@@ -592,12 +591,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               lookedUp.set(parent, failed);
               return failed;
             }
-            repos = [
-              ...new Set([
-                ...namedRepos(replayed.updates, replayed.session),
-                ...(known?.observed ?? []),
-              ]),
-            ];
+            repos = [...new Set([...namedRepos(replayed.updates, replayed.session), ...observed])];
             // Its own repositories settle it before its parent is read.
             const by = ctx.excludedBy?.(matchable(repos));
             if (by !== undefined) return leaveOut(by);
@@ -621,6 +615,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 ? { repos: [...new Set([...repos, ...inherited.repos])] }
                 : inherited;
           }
+          // Each intermediate parent may later be the only link a new
+          // child can name. Keep the resolved policy even after its own
+          // parent link is pruned or no longer readable.
+          const resolved = cursor.sessions[parent];
+          if (resolved && "repos" in verdict) resolved.repos = verdict.repos;
           if (read && ("excluded" in verdict || "repos" in verdict)) {
             const by =
               "excluded" in verdict ? verdict.excluded : ctx.excludedBy?.(matchable(verdict.repos));
@@ -665,10 +664,12 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             handled.add(key);
             await save();
           };
+          const past = await historical(key, known);
+          if (past.length) entry.observed = past;
           // Before anything of the session is read: an excluded one never enters seshi. The
           // repositories its last read named, and its parents', count too.
           const excludedBy = ctx.excludedBy?.(
-            matchable([...session.repos, ...(known?.repos ?? []), ...(known?.observed ?? [])]),
+            matchable([...session.repos, ...(known?.repos ?? []), ...past]),
           );
           if (excludedBy !== undefined) {
             await exclude(excludedBy);
@@ -774,8 +775,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             }
             // Replacements contain old tool results even after a repo is removed
             // from Devin's settings. Keep the history for policy, not display.
-            const current = [...own, ...inherited];
-            const repos = [...new Set([...current, ...(entry.repos ?? []), ...entry.observed])];
+            const repos = [
+              ...new Set([...own, ...inherited, ...(entry.repos ?? []), ...entry.observed]),
+            ];
             delete entry.observed;
             const excludedNow = ctx.excludedBy?.(matchable(repos));
             if (excludedNow !== undefined) {
@@ -832,7 +834,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             if (steps.length === 0 || converted.revision === undefined || same) {
               tally.unchanged++;
             } else {
-              const repo = repoOf(current);
+              const repo = repoOf(own);
               const redactToolCalls = ctx.toolCallsRedactedBy?.(matchable(repos));
               const claims: Claims = { account_ids: { devin: self.user_id } };
               if (self.user_name) claims.name = self.user_name;
@@ -959,16 +961,14 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
       let pruned = false;
       for (const [key, entry] of Object.entries(cursor.sessions)) {
         if (entry.excluded === undefined && Date.parse(entry.at) < now - PRUNE_AFTER_MS) {
-          // A later replay still contains the old output. Keep policy inputs
-          // without treating an old parent as freshly read.
-          const observed = [...new Set([...(entry.repos ?? []), ...(entry.observed ?? [])])];
-          if (observed.length) {
-            cursor.sessions[key] = {
-              at: entry.at,
-              observed,
-              ...(entry.seen ? { seen: entry.seen } : {}),
-            };
-          } else delete cursor.sessions[key];
+          const repos = [...new Set([...(entry.repos ?? []), ...(entry.observed ?? [])])];
+          if (repos.length) {
+            // Archive before forgetting. On a write failure the checkpoint
+            // still has the old inputs, so a retry cannot weaken policy.
+            if (!ctx.repositoryHistory) throw new Error("repository history is unavailable");
+            await ctx.repositoryHistory.remember(key, repos);
+          }
+          delete cursor.sessions[key];
           pruned = true;
         }
       }
@@ -995,6 +995,16 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
     },
 
     rewind: (cursor, since) => rewindDevinCloud(cursor, since),
+    reset(cursor) {
+      const { sessions } = readDevinCloudCursor(cursor);
+      for (const [id, entry] of Object.entries(sessions)) {
+        const observed = [...new Set([...(entry.repos ?? []), ...(entry.observed ?? [])])];
+        if (entry.excluded !== undefined) sessions[id] = { at: entry.at, excluded: entry.excluded };
+        else if (observed.length) sessions[id] = { at: entry.at, observed };
+        else delete sessions[id];
+      }
+      return { v: 1, sessions, pending: [] };
+    },
   };
 }
 
