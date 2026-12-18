@@ -2163,6 +2163,88 @@ describe("seshi upload (F8.1)", () => {
     expect(state().sessions[key].excluded).toMatchObject({ entry: "acme/app" });
   });
 
+  it("releases a parent and its other subagents, an excluded one held through it keeping a copy", async () => {
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    const key = `claude-code:${SESSION}`;
+    const recorded = state().sessions[key].places[project];
+    expect(recorded).toBeDefined();
+    // sub-1, excluded, recorded nothing of its own; sub-2 recorded project as its parent did.
+    const sub = join(machine.dir, "sub-1.jsonl");
+    writeFileSync(sub, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    const s = state();
+    const child = (id: string, more: Record<string, unknown>) => ({
+      agent: "claude-code",
+      session_id: id,
+      first_seen: new Date().toISOString(),
+      parent_session_id: SESSION,
+      cwd: project,
+      ...more,
+    });
+    s.sessions["claude-code:sub-1"] = child("sub-1", {
+      path: sub,
+      excluded: {
+        at: new Date().toISOString(),
+        message: "the org excludes acme/app (capture.exclude)",
+        entry: "acme/app",
+        from: "config",
+      },
+    });
+    s.sessions["claude-code:sub-2"] = child("sub-2", { places: { [project]: recorded } });
+    writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
+    // The worktree goes.
+    rmSync(join(project, ".git"), { recursive: true, force: true });
+    const release = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(release.code, release.err).toBe(0);
+    expect(release.out).toContain(`released ${project}:`);
+    expect(release.out).toContain("resending 1 session(s)");
+    expect(release.out).toContain("claude-code:sub-1: not resent, stays held, excluded (acme/app)");
+    expect(release.out).not.toContain("still held");
+    const after = state().sessions;
+    expect(after[key].places).toBeUndefined();
+    expect(after["claude-code:sub-2"].places).toBeUndefined();
+    expect(after["claude-code:sub-1"].places).toEqual({ [project]: recorded });
+    const resend = await machine.seshi(["capture", "resend", "--session", "sub-1"]);
+    expect(resend.code).toBe(6);
+    expect(resend.out).toContain("not resent, stays excluded (acme/app)");
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    expect(await stored("sub-1")).toBeNull();
+    expect(state().sessions["claude-code:sub-1"].excluded).toMatchObject({ entry: "acme/app" });
+  });
+
+  it("releases a parent as usual when an excluded subagent is held by a folder of its own", async () => {
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    const tools = heldSubagent({
+      excluded: {
+        at: new Date().toISOString(),
+        message: "the org excludes acme/tools (capture.exclude)",
+        entry: "acme/tools",
+        from: "config",
+      },
+    });
+    const own = state().sessions["claude-code:sub-1"].places;
+    rmSync(join(project, ".git"), { recursive: true, force: true });
+    const release = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(release.code, release.err).toBe(0);
+    expect(release.out).toContain(`released ${project}:`);
+    expect(release.out).toContain("resending 1 session(s)");
+    expect(release.out).toContain(
+      "claude-code:sub-1: not resent, stays held, excluded (acme/tools)",
+    );
+    expect(release.out).not.toContain("still held");
+    // Held by its own record, it gets nothing of its parent's.
+    expect(state().sessions[`claude-code:${SESSION}`].places).toBeUndefined();
+    expect(state().sessions["claude-code:sub-1"].places).toEqual(own);
+    expect(Object.keys(own)).toEqual([tools]);
+  });
+
   it("drops the exclusion of a session named while its folder is still in its repo, and judges it again", async () => {
     await excludedInRepo();
     const key = `claude-code:${SESSION}`;

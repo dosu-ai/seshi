@@ -259,7 +259,7 @@ describe("releasing a held session", () => {
     expect(state.sessions["fake:main"]?.places).toEqual({ [app]: a });
   });
 
-  it("leaves an excluded session of the conversation held, and the parents' records that hold it", () => {
+  it("leaves an excluded session of the conversation held, through a copy of its parents' records", () => {
     write("app/.git/HEAD", "ref: refs/heads/main\n");
     write("tools/.git/HEAD", "ref: refs/heads/main\n");
     const [app, tools] = [join(dir, "app"), join(dir, "tools")];
@@ -269,8 +269,8 @@ describe("releasing a held session", () => {
       schema: STATE_SCHEMA,
       agents: {},
       sessions: {
-        // main recorded app; its subagent sub, excluded, recorded tools; sub's own subagent
-        // recorded nothing of app, so app holds it through main's record.
+        // main recorded app; its excluded subagent sub recorded tools, and holds itself; sub's
+        // excluded subagent deep recorded nothing, held only through its parents' records.
         "fake:main": { agent: "fake", session_id: "main", first_seen: "x", places: { [app]: a } },
         "fake:sub": {
           agent: "fake",
@@ -301,11 +301,16 @@ describe("releasing a held session", () => {
     rmSync(join(dir, "tools/.git"), { recursive: true, force: true });
     const { released, kept } = releaseHolds(state, state.sessions["fake:side"] as SessionState);
     expect(kept.map((s) => s.session_id)).toEqual(["sub", "deep"]);
-    expect(released).toEqual([{ folder: tools, was: [t] }]);
-    // The excluded ones keep theirs, and main its record of app, which holds deep.
-    expect(state.sessions["fake:sub"]?.places).toEqual({ [tools]: t });
-    expect(state.sessions["fake:main"]?.places).toEqual({ [app]: a });
+    expect(released).toEqual([
+      { folder: tools, was: [t] },
+      { folder: app, was: [a] },
+    ]);
+    // main and side are released; sub holds itself, and nothing of main's is copied to it.
+    expect(state.sessions["fake:main"]?.places).toBeUndefined();
     expect(state.sessions["fake:side"]?.places).toBeUndefined();
+    expect(state.sessions["fake:sub"]?.places).toEqual({ [tools]: t });
+    // deep keeps what held it, as its own.
+    expect(state.sessions["fake:deep"]?.places).toEqual({ [tools]: t, [app]: a });
   });
 });
 

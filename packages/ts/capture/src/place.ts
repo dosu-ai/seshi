@@ -592,8 +592,8 @@ export interface Released {
 
 /** Release `session`'s hold (`seshi capture resend --release`): each moved folder of its
  * conversation (parents and subagents) is recorded on all of them as it reads now, or forgotten
- * when in no repo. An excluded one stays held (`kept`): released, it would be judged where it is
- * now, which no entry may name. Its records stay, and its parents' that hold it. */
+ * when in no repo. An excluded one stays held (`kept`), and so its subagents: released, it would
+ * be judged where it is now, which no entry may name. */
 export function releaseHolds(
   state: CaptureState,
   session: SessionState,
@@ -616,22 +616,20 @@ export function releaseHolds(
     return readings.get(folder);
   };
   const kept: SessionState[] = [];
-  /** By folder, the parents whose records of it hold an excluded session. */
-  const holding = new Map<string, Set<SessionState>>();
   for (const member of family) {
     if (member.excluded === undefined) continue;
-    let held = false;
-    for (const [folder, keys] of Object.entries(keptPlaces(state, member.agent, member))) {
-      const now = nowOf(folder);
-      if (keys.every((k) => k === now)) continue;
-      held = true;
-      const own = member.places?.[folder];
-      if (own !== undefined && own !== now) continue;
-      const parents = holding.get(folder) ?? new Set();
-      for (const parent of parentsOf(state, member)) parents.add(parent);
-      holding.set(folder, parents);
-    }
-    if (held) kept.push(member);
+    const stale = Object.entries(keptPlaces(state, member.agent, member)).flatMap(
+      ([folder, keys]) => {
+        const key = keys.find((k) => k !== nowOf(folder));
+        return key === undefined ? [] : [[folder, key] as const];
+      },
+    );
+    if (stale.length === 0) continue;
+    kept.push(member);
+    const own = member.places ?? {};
+    if (Object.entries(own).some(([folder, key]) => key !== nowOf(folder))) continue;
+    // Held only through its parents' records, released below: a copy holds it instead.
+    member.places = { ...own, ...Object.fromEntries(stale) };
   }
   const was = new Map<string, Set<string>>();
   for (const member of family) {
@@ -639,7 +637,7 @@ export function releaseHolds(
     if (!places || member.excluded !== undefined) continue;
     for (const [folder, key] of Object.entries(places)) {
       const now = nowOf(folder);
-      if (key === now || holding.get(folder)?.has(member)) continue;
+      if (key === now) continue;
       was.set(folder, (was.get(folder) ?? new Set()).add(key));
       if (now !== undefined) places[folder] = now;
       else delete places[folder];
