@@ -185,7 +185,8 @@ reference at [docs.dosu.dev/seshi](https://docs.dosu.dev/seshi/).
 | Devin Cloud | — | — | — | — |
 
 Grok Build is Cursor's new name. Its editor and CLI keep their settings in `~/.cursor`, which is
-where seshi installs their hooks; the grok CLI keeps its own in `~/.grok`.
+where seshi installs their hooks. The grok CLI is a separate program, xAI's `grok` command, and
+keeps its own in `~/.grok`.
 
 ### Cloud and managed agents
 

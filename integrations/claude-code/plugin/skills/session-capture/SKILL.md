@@ -10,7 +10,8 @@ seshi uploads this session to the team's session store as it happens. The user c
 In each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in
 Codex, `cursor` in Grok Build's editor and CLI, `grok` in the grok CLI (where
 `GROK_SESSION_ID` is set), `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,
-`devin` in Devin CLI, `droid` in Factory Droid.
+`devin` in Devin CLI, `droid` in Factory Droid. Grok Build is Cursor's new name, so its CLI
+is the one once called Cursor CLI; the grok CLI is a separate program, xAI's `grok` command.
 
 - Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is
   uploaded, and what was already uploaded is retracted from the session store.

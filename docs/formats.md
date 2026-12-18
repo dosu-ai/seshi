@@ -12,9 +12,9 @@ When uploading a transcript to `POST /v1/sessions` ([server.md](server.md#post-v
 | `codex` | Codex rollout log (`~/.codex/sessions/…`) | Yes |
 | `copilot-cli` | Copilot CLI session log (`~/.copilot/session-state/<id>/events.jsonl`), including the GitHub Copilot app | Yes |
 | `antigravity` | Antigravity step log (`~/.gemini/<surface>/brain/<id>/.system_generated/logs/transcript.jsonl`) from CLI, app, or IDE | Yes |
-| `cursor` | Grok Build's agent transcript (IDE and CLI) | Yes |
+| `cursor` | Grok Build's agent transcript (IDE and CLI, formerly Cursor and Cursor CLI) | Yes |
 | `droid` | Factory Droid session log (`~/.factory/sessions/<folder>/<id>.jsonl`); each subagent writes its own file | Yes |
-| `grok` | grok CLI session log (`~/.grok/sessions/<folder, URL-encoded>/<id>/updates.jsonl`); each subagent is a session of its own | Yes |
+| `grok` | Session log of the grok CLI, xAI's `grok` command, not Grok Build's CLI (`~/.grok/sessions/<folder, URL-encoded>/<id>/updates.jsonl`); each subagent is a session of its own | Yes |
 | `cursor-cloud-api` | Cursor Cloud agent runs streamed from the Cloud Agents API, one JSONL line per run (written by the [Cursor Cloud poller](cursor-cloud.md)) | Yes, at run boundaries |
 | `opencode` | OpenCode session export (`format: "json"`) | No (whole documents only) |
 | `pi` | pi session log (including forks OMP and OpenClaw) | Yes |
