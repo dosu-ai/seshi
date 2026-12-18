@@ -45,7 +45,10 @@ export function parseTime(text: string): number | undefined {
   const check = new Date(0);
   check.setUTCFullYear(year, month, date);
   if (check.getUTCMonth() !== month || check.getUTCDate() !== date) return undefined;
-  const ms = Date.parse(trimmed);
+  // With a `T`: `Date.parse` reads years 0 to 99 after a space as 1950 to 2049.
+  const ms = Date.parse(
+    trimmed.length > 10 ? `${trimmed.slice(0, 10)}T${trimmed.slice(11)}`.toUpperCase() : trimmed,
+  );
   return ms >= FIRST_TIME && ms <= LAST_TIME ? ms : undefined;
 }
 
