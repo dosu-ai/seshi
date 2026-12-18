@@ -2111,6 +2111,10 @@ export class Uploader {
         failures,
         ...(target ? { target } : {}),
       };
+      // Date the backlog, not the last attempt: a retry in backoff is still waiting. Older
+      // state starts the clock here, since last_run need not change on an idle pass.
+      if (summary.queued > 0) uploader.queued_since ??= now;
+      else delete uploader.queued_since;
       const same =
         JSON.stringify({ ...uploader, last_run: undefined }) ===
           JSON.stringify({ ...state.uploader, last_run: undefined }) &&

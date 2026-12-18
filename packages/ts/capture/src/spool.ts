@@ -7,6 +7,7 @@ import type { CapturePaths } from "./paths";
 export const SPOOL_VERSION = 1;
 
 const NO_WORK_SUFFIX = ".wake.json";
+const TIME_WIDTH = 14;
 
 export type SpoolEntry =
   | {
@@ -67,7 +68,7 @@ export interface SpoolItem {
 
 export function appendSpool(paths: CapturePaths, entry: SpoolEntry, now: Date = new Date()): void {
   ensurePrivateDir(paths.spool);
-  const name = `${now.getTime().toString().padStart(14, "0")}-${randomBytes(6).toString("hex")}`;
+  const name = `${now.getTime().toString().padStart(TIME_WIDTH, "0")}-${randomBytes(6).toString("hex")}`;
   const temp = join(paths.spool, `.${name}.tmp`);
   writeFileSync(temp, JSON.stringify(entry), { mode: 0o600 });
   const noWork = entry.kind === "wake" || entry.kind === "seen" || entry.kind === "paused";
@@ -97,16 +98,35 @@ export function readSpool(paths: CapturePaths): { items: SpoolItem[]; unreadable
   return { items, unreadable };
 }
 
-/** How many entries with work in them are waiting (the status line's queue), without reading
- * them. */
-export function spoolCount(paths: CapturePaths): number {
+export interface SpoolSummary {
+  count: number;
+  oldestMs?: number;
+}
+
+/** Work waiting for the uploader, from filenames alone. An unrecognised name still counts,
+ * but only the millisecond prefix from appendSpool tells us how long it has waited. */
+export function spoolSummary(paths: CapturePaths): SpoolSummary {
+  let names: string[];
   try {
-    return readdirSync(paths.spool).filter(
-      (n) => n.endsWith(".json") && !n.endsWith(NO_WORK_SUFFIX) && !n.startsWith("."),
-    ).length;
+    names = readdirSync(paths.spool);
   } catch {
-    return 0;
+    return { count: 0 };
   }
+  const summary: SpoolSummary = { count: 0 };
+  for (const name of names) {
+    if (!name.endsWith(".json") || name.endsWith(NO_WORK_SUFFIX) || name.startsWith(".")) continue;
+    summary.count++;
+    if (name[TIME_WIDTH] !== "-") continue;
+    const prefix = name.slice(0, TIME_WIDTH);
+    if (!/^\d+$/.test(prefix)) continue;
+    const ms = Number(prefix);
+    if (summary.oldestMs === undefined || ms < summary.oldestMs) summary.oldestMs = ms;
+  }
+  return summary;
+}
+
+export function spoolCount(paths: CapturePaths): number {
+  return spoolSummary(paths).count;
 }
 
 export function removeSpool(paths: CapturePaths, names: readonly string[]): void {

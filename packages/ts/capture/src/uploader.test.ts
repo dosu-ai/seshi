@@ -520,7 +520,7 @@ describe("the upload protocol", () => {
       last_status: "filtered",
       held_at_size: Buffer.byteLength(line("one")),
     });
-    await uploader().pass();
+    expect((await uploader().pass()).queued).toBe(0);
     expect(server.uploads).toHaveLength(1);
     appendFileSync(transcript(), line("two") + line("three"));
     await uploader().pass();
@@ -923,6 +923,50 @@ describe("the upload protocol", () => {
     clock = new Date(clock.getTime() + 30_000);
     await uploader().pass();
     expect(server.sessions.has(refused)).toBe(true);
+  });
+
+  it("dates a nonempty queue once, through backoff and new work, until it drains", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    server.failNext = [new StoreError("down"), new StoreError("down"), new StoreError("down")];
+    const since = clock.toISOString();
+    await uploader().pass();
+    expect(readState(paths).uploader).toMatchObject({ queued: 1, queued_since: since });
+
+    // An idle poll in backoff need not rewrite the state.
+    clock = new Date(clock.getTime() + 500);
+    await uploader().pass();
+    expect(readState(paths).uploader).toMatchObject({ last_run: since, queued_since: since });
+
+    clock = new Date(clock.getTime() + 1000);
+    writeFileSync(transcript("s2"), line("one", "s2") + line("two", "s2"));
+    hooked("s2");
+    await uploader().pass();
+    expect(readState(paths).uploader).toMatchObject({
+      last_run: clock.toISOString(),
+      queued: 2,
+      queued_since: since,
+    });
+
+    clock = new Date(clock.getTime() + 2000);
+    expect((await uploader().pass()).queued).toBe(0);
+    expect(readState(paths).uploader).not.toHaveProperty("queued_since");
+  });
+
+  it("starts the clock for older state on the next pass, even when nothing changed", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    server.failNext = [new StoreError("down")];
+    await uploader().pass();
+    await updateState(paths, (state) => {
+      delete state.uploader?.queued_since;
+    });
+    clock = new Date(clock.getTime() + 500);
+    await uploader().pass();
+    expect(readState(paths).uploader).toMatchObject({
+      queued: 1,
+      queued_since: clock.toISOString(),
+    });
   });
 
   it("says upload failing after three failing passes in a row, and clears it on success", async () => {
@@ -3583,6 +3627,16 @@ describe("resending stale sessions (X4.9)", () => {
     await uploader().pass();
     expect(server.uploads.at(-1)).toMatchObject({ transcript: line("four") });
     expect(server.uploads.at(-1)?.rebuild).toBeUndefined();
+  });
+
+  it("does not count a stale rebuild as queued before its scheduled time", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    hooked();
+    staleAt("2");
+    expect((await uploader({ random: () => 0.5 }).pass()).queued).toBe(0);
+    expect(session().rebuild?.not_before).toBeDefined();
+    later(HOUR);
+    expect((await uploader().pass()).queued).toBe(0);
   });
 
   it("never resends a session turned off, and stops one turned off while it waits", async () => {
