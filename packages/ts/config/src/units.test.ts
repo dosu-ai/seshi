@@ -22,6 +22,9 @@ describe("times", () => {
     // Year 0 is a leap year, and years 0 to 99 are not 1900 to 1999.
     expect(parseTime("0000-02-29")).toBe(Date.parse("0000-02-29T00:00:00Z"));
     expect(parseTime("0050-06-15T10:00:00Z")).toBe(Date.parse("0050-06-15T10:00:00Z"));
+    expect(parseTime("0050-06-15 10:00:00Z")).toBe(Date.parse("0050-06-15T10:00:00Z"));
+    expect(parseTime("0001-01-01 00:00z")).toBe(Date.parse("0001-01-01T00:00:00Z"));
+    expect(parseTime("2026-11-01 10:00:00+02:00")).toBe(Date.UTC(2026, 10, 1, 8));
     expect(parseTime("9999-12-31T23:59:59.999Z")).toBe(Date.parse("9999-12-31T23:59:59.999Z"));
   });
 
