@@ -1185,6 +1185,26 @@ describe("devin-cloud source", () => {
     expect(ctx.failures.at(-1)?.message).toMatch(/could not be read on one more try .*\(devin-c\)/);
   });
 
+  test("a child let go with a parent that failed its one more read says only that it could not be read", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", { at: OLD });
+    devin.broken.add("devin-a");
+    devin.add("devin-p", { at: T0, updates: childUpdates("a") });
+    const ctx = new FakeContext(devin);
+    for (let i = 0; i < 5; i++) await ctx.poll();
+    devin.broken.add("devin-p");
+    // Two children: the second finds the parent let go earlier in the same poll.
+    devin.add("devin-c", { at: T0 + 60 * 60_000, updates: childUpdates("p") });
+    devin.add("devin-c2", { at: T0 + 60 * 60_000 + 1000, updates: childUpdates("p") });
+    ctx.now = T0 + 61 * 60_000;
+    await ctx.poll();
+    const messages = ctx.failures.map((f) => f.message);
+    expect(messages.some((m) => m.includes("polls") && m.includes("devin-c2"))).toBe(false);
+    expect(messages.join("\n")).toContain(
+      "devin-c2 is let go with devin-p, which could not be read",
+    );
+  });
+
   test("a parent with its repositories stored, let go after failed reads, holds back no child", async () => {
     const devin = new FakeDevin();
     devin.add("devin-p", { at: T0, repos: ["github.com/acme/app"] });

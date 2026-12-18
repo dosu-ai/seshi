@@ -706,7 +706,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               if (!noticed.has(key)) {
                 await recordUnread(
                   key,
-                  `session ${key} is let go with ${verdict.unread}, which was let go after failing ${READ_ATTEMPTS} polls; it is read again once it has new activity`,
+                  `session ${key} is let go with ${verdict.unread}, which could not be read; it is read again once it has new activity`,
                   seen ?? entry.at,
                 );
               }
