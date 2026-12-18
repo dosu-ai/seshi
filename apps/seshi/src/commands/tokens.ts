@@ -69,7 +69,12 @@ export function expiresAt(value: string, now: Date): string {
     );
   }
   if (at <= now.getTime()) throw new UsageError("--expires must be in the future");
-  return new Date(at).toISOString();
+  const end = new Date(at);
+  // An age can end past what RFC 3339 writes, or a Date holds.
+  if (Number.isNaN(end.getTime()) || end.getUTCFullYear() > 9999) {
+    throw new UsageError("--expires must be before the year 10000");
+  }
+  return end.toISOString();
 }
 
 export function tokenState(
