@@ -544,6 +544,37 @@ describe("runHook (F9.1)", () => {
     ]);
   });
 
+  it("records a skip in a folder turned on while capture is globally off, and holds it once the repo goes", async () => {
+    const app = join(dir, "optin", "app");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    writeFileSync(join(app, ".git", "HEAD"), "ref: refs/heads/main\n");
+    cliConfig(
+      `[capture]\nenabled = false\n\n[[capture.paths]]\npath = "~/optin"\ncapture = true\n`,
+    );
+    await updateState(paths, (s) => {
+      s.sessions["fake:a"] = { agent: "fake", session_id: "a", first_seen: "x", toggle: "off" };
+    });
+    const stop = () =>
+      runHook({ agent, event: "Stop", payload: { id: "a", cwd: app }, host, paths });
+    expect((await stop()).skipped[0]?.decision.level).toBe("session");
+    const [seen] = readSpool(paths).items.map((i) => i.entry);
+    expect(seen).toMatchObject({ kind: "seen", places: { [app]: placeKey(placeOf(app)) } });
+    // As the uploader records it. Turned back on once the repo is gone, it's held.
+    const places = seen?.kind === "seen" ? seen.places : undefined;
+    await updateState(paths, (s) => {
+      s.sessions["fake:a"] = {
+        agent: "fake",
+        session_id: "a",
+        first_seen: "x",
+        cwd: app,
+        toggle: "on",
+        ...(places ? { places } : {}),
+      };
+    });
+    rmSync(join(app, ".git"), { recursive: true, force: true });
+    expect((await stop()).skipped[0]?.decision).toMatchObject({ capture: false, level: "unknown" });
+  });
+
   it("holds a session captured in a repo once the repo goes, though capture was off between", async () => {
     const app = join(dir, "app");
     mkdirSync(join(app, ".git"), { recursive: true });
