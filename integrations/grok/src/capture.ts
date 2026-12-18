@@ -339,8 +339,9 @@ function tomlLines(text: string): { at: number; line: string }[] {
 
 const STATUS_LINE_HEADER = /^[ \t]*\[[ \t]*ui[ \t]*\.[ \t]*status_line[ \t]*\][ \t]*(#.*)?\r?$/;
 
-/** The `[ui.status_line]` table in `text`: from its header to the next table or the end, with the
- * comment lines under its header. */
+/** The `[ui.status_line]` table in `text`: from its header to its last setting, with the comment
+ * lines between. Comments and blank lines after that (`# MCP servers` over `[mcp.x]`) are the next
+ * table's. */
 function statusLineBlock(text: string): { start: number; end: number; notes: string[] } | null {
   const lines = tomlLines(text);
   const i = lines.findIndex(({ line }) => STATUS_LINE_HEADER.test(line));
@@ -349,10 +350,14 @@ function statusLineBlock(text: string): { start: number; end: number; notes: str
   const rest = lines.slice(i + 1);
   const n = rest.findIndex(({ line }) => /^[ \t]*\[/.test(line));
   const body = n < 0 ? rest : rest.slice(0, n);
+  const last = body.findLastIndex(({ line }) => !/^[ \t]*(#.*)?\r?$/.test(line));
   return {
     start: header.at,
-    end: n < 0 ? text.length : (rest[n]?.at ?? text.length),
-    notes: body.map(({ line }) => line).filter((line) => /^[ \t]*#/.test(line)),
+    end: rest[last + 1]?.at ?? text.length,
+    notes: body
+      .slice(0, last + 1)
+      .map(({ line }) => line)
+      .filter((line) => /^[ \t]*#/.test(line)),
   };
 }
 
@@ -400,10 +405,14 @@ export function withStatusLine(text: string, path: string, table: Table | undefi
   let next: string;
   if (block) {
     let head = text.slice(0, block.start);
-    const tail = text.slice(block.end);
-    // The blank line install put before a table it added at the end goes with it.
-    if (!written && !tail && head.endsWith("\n\n")) head = head.slice(0, -1);
-    next = head + written + (written && tail ? "\n" : "") + tail;
+    let tail = text.slice(block.end);
+    // A table that goes takes one blank line beside it with it: the one install put before a
+    // table it added at the end, or the one after it.
+    if (!written && (head === "" || head.endsWith("\n\n"))) {
+      if (tail === "") head = head.slice(0, -1);
+      else tail = tail.replace(/^[ \t]*\r?\n/, "");
+    }
+    next = head + written + tail;
   } else if (!table) next = text;
   else
     next = `${text}${text === "" || text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n"}${written}`;

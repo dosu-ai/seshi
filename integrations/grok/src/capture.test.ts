@@ -420,6 +420,24 @@ describe("grok's installer", () => {
       expect(config()).toContain('[models]\ndefault = "grok-4.5"');
     });
 
+    it("leaves the comments and blank lines above the next table with that table", async () => {
+      const rest = '\n# MCP servers\n[mcp.x]\ncommand = "srv"\n';
+      const before = `[ui.status_line]\ntype = "command"\ncommand = "~/.grok/line.sh"\n${rest}`;
+      write(before);
+      await grokInstaller.install(context);
+      const ours = commandLine([...OURS.split(" "), "--chain", chain()]);
+      expect(config()).toBe(
+        `[ui.status_line]\ntype = "command"\ncommand = ${JSON.stringify(ours)}\npadding = 0\n${rest}`,
+      );
+      await grokInstaller.uninstall(context);
+      expect(config()).toBe(before);
+      // A row that goes on uninstall takes only itself and the blank line after it.
+      write(`[ui.status_line]\ntype = "disabled"\n${rest}`);
+      await grokInstaller.install(context);
+      await grokInstaller.uninstall(context);
+      expect(config()).toBe(rest.slice(1));
+    });
+
     it("reads triple quotes in a comment, a one-line string or an escape as text", () => {
       const ours = { type: "command", command: OURS, padding: 0 };
       for (const before of [
