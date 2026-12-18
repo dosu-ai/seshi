@@ -999,6 +999,43 @@ describe("devin-cloud source", () => {
     expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c"]);
   });
 
+  test("a read that gets through starts the count of failed reads again", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a");
+    devin.broken.add("devin-a");
+    const ctx = new FakeContext(devin);
+    for (let i = 0; i < 4; i++) await ctx.poll();
+    devin.broken.clear();
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-a"]);
+    // Four more failures after it: short of five in a row.
+    devin.broken.add("devin-a");
+    devin.touch("devin-a", T0 + 90 * 60_000);
+    for (let i = 0; i < 4; i++) await ctx.poll();
+    expect(readDevinCloudCursor(ctx.cursor).sessions["devin-a"]?.failures).toBe(4);
+    expect(ctx.failures).toEqual([]);
+  });
+
+  test("an exclusion or a rewind starts the count of failed reads again", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-a", { repos: ["github.com/acme/secret"] });
+    devin.broken.add("devin-a");
+    const ctx = new FakeContext(devin);
+    const failures = (id: string) => readDevinCloudCursor(ctx.cursor).sessions[id]?.failures;
+    for (let i = 0; i < 4; i++) await ctx.poll();
+    ctx.exclude = ["acme/secret"];
+    await ctx.poll();
+    expect(failures("devin-a")).toBeUndefined();
+    devin.add("devin-b");
+    devin.broken.add("devin-b");
+    for (let i = 0; i < 4; i++) await ctx.poll();
+    expect(failures("devin-b")).toBe(4);
+    ctx.cursor = rewindDevinCloud(ctx.cursor, new Date(T0 - 60_000));
+    await ctx.poll();
+    expect(failures("devin-b")).toBe(1);
+    expect(ctx.failures).toEqual([]);
+  });
+
   test.each([
     ["closes in a replay", "session/resume", "close"],
     ["closes while outputs are signed", "_cognition.ai/resource/load", "close"],
