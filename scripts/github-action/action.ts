@@ -23,9 +23,11 @@ type Env = Record<string, string | undefined>;
 /** The action's own checkout: `install.sh` is in it. */
 const ROOT = resolve(import.meta.dirname, "../..");
 
-/** An input as GitHub passes it: `INPUT_<NAME>`, upper-cased, spaces as `_`. */
-export function input(env: Env, name: string): string {
-  return (env[`INPUT_${name.toUpperCase().replaceAll(" ", "_")}`] ?? "").trim();
+/** An input as GitHub passes it: `INPUT_<NAME>`, upper-cased, spaces as `_`; trimmed unless
+ * `trim` is false. */
+export function input(env: Env, name: string, trim = true): string {
+  const value = env[`INPUT_${name.toUpperCase().replaceAll(" ", "_")}`] ?? "";
+  return trim ? value.trim() : value;
 }
 
 /** The link to this run, for the `run` label. */
@@ -282,7 +284,8 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     const agents = agentNames(input(env, "agents"));
     const bad = agents.find((agent) => !/^[a-z0-9][a-z0-9-]*$/.test(agent));
     if (bad !== undefined) throw new Error(`agents takes seshi's agent names, not '${bad}'`);
-    const folder = input(env, "folder") || env.GITHUB_WORKSPACE || "";
+    // As given: a folder's name can end in a space.
+    const folder = input(env, "folder", false) || env.GITHUB_WORKSPACE || "";
     if (/[\r\n]/.test(folder)) throw new Error("folder holds a line break");
     const baseUrl = input(env, "base-url");
     const mirror = baseUrl ? checkedMirror(baseUrl) : undefined;

@@ -40,6 +40,7 @@ describe("the action's helpers", () => {
       "https://seshi.acme.com",
     );
     expect(input({ "INPUT_BASE-URL": "file:///r" }, "base-url")).toBe("file:///r");
+    expect(input({ INPUT_FOLDER: " /w/app " }, "folder", false)).toBe(" /w/app ");
     expect(input({}, "token")).toBe("");
   });
 
@@ -282,9 +283,15 @@ describe.skipIf(node === undefined || process.platform === "win32")(
       ]);
     });
 
-    it("uploads only from the folder input when one is given", () => {
-      expect(step("main", { ...base, INPUT_FOLDER: "/srv/checkouts/app" }).status).toBe(0);
-      expect(stateEnv().STATE_folder).toBe("/srv/checkouts/app");
+    it("uploads only from the folder input when one is given, as given", () => {
+      // A folder whose name ends in a space is another folder than the one without it.
+      const folder = "/srv/checkouts/app ";
+      const one = { ...base, INPUT_AGENTS: "", INPUT_FOLDER: folder };
+      expect(step("main", one).status).toBe(0);
+      expect(stateEnv().STATE_folder).toBe(folder);
+      writeFileSync(log, "");
+      expect(step("post", { ...one, ...stateEnv() }).status).toBe(0);
+      expect(read(log)).toContain(` --in ${folder}\n`);
     });
 
     function ownSeshi(): string {
