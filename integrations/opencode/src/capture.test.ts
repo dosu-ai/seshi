@@ -210,7 +210,7 @@ describe("seshi capture install opencode", () => {
       command,
       config,
     ]);
-    expect(readFileSync(plugin, "utf8")).toContain(`// ${PLUGIN_MARKER} v6`);
+    expect(readFileSync(plugin, "utf8")).toContain(`// ${PLUGIN_MARKER} v7`);
     expect(readFileSync(plugin, "utf8")).toContain('const SESHI = ["/opt/seshi/bin/seshi"];');
     expect(readFileSync(tui, "utf8")).toContain(`// ${TUI_PLUGIN_MARKER} v4`);
     expect(readFileSync(tui, "utf8")).toContain('const SESHI = ["/opt/seshi/bin/seshi"];');
@@ -403,7 +403,8 @@ describe("seshi capture install opencode", () => {
 });
 
 /** What a stand-in seshi answers the server plugin: an "on" file beside its log says the
- * session was turned on elsewhere (the TUI plugin, the CLI). */
+ * session was turned on elsewhere (the TUI plugin, the CLI), and a "quiet" one that it answers
+ * no SessionStart (another copy of the plugin had the answer). */
 const PLUGIN_SESHI = `
 const { appendFileSync } = require("node:fs");
 let input = "";
@@ -411,7 +412,8 @@ process.stdin.on("data", (c) => (input += c));
 process.stdin.on("end", () => {
   const args = process.argv.slice(2);
   appendFileSync(process.env.FAKE_SESHI_LOG, JSON.stringify({ args, input, inherited: process.env.SESHI_SESSION_ID ?? null }) + "\\n");
-  if (args[2] === "SessionStart") process.stdout.write(JSON.stringify({ message: "Session Capture ◉ · uploaded as you work" }) + "\\n");
+  const quiet = require("node:fs").existsSync(require("node:path").join(process.env.FAKE_SESHI_LOG, "..", "quiet"));
+  if (args[2] === "SessionStart" && !quiet) process.stdout.write(JSON.stringify({ message: "Session Capture ◉ · uploaded as you work" }) + "\\n");
   if (args[2] === "Command") process.stdout.write(JSON.stringify({ message: "Session Capture ⏸ · turned off for this session" }) + "\\n");
   // Turned on elsewhere (the TUI plugin, the CLI) once an "on" file is beside the log.
   if (args[0] === "statusline") {
@@ -516,12 +518,16 @@ describe("the OpenCode plugin", () => {
     expect(Object.keys(module)).toEqual(["default"]);
     expect(module.default.id).toBe("seshi");
     const toasts: { message: string; variant: string }[] = [];
+    let reads = 0;
     const client = {
       session: {
         get: async ({ path }: { path: { id: string } }) => ({
           data: path.id === ID ? EXPORT.info : undefined,
         }),
-        messages: async () => ({ data: EXPORT.messages }),
+        messages: async () => {
+          reads++;
+          return { data: EXPORT.messages };
+        },
       },
       tui: {
         showToast: async ({ body }: { body: { message: string; variant: string } }) => {
@@ -537,7 +543,7 @@ describe("the OpenCode plugin", () => {
       ) => Promise<void>;
     };
     const calls = () => seshiCalls<Call>();
-    return { hooks, calls, toasts };
+    return { hooks, calls, toasts, reads: () => reads };
   }
 
   beforeEach(() => {
@@ -579,6 +585,34 @@ describe("the OpenCode plugin", () => {
         variant: "info",
       }),
     ]);
+  });
+
+  it("does not take a new session seshi said nothing of (another copy of the plugin was told) as captured", async () => {
+    writeFileSync(join(home, "quiet"), "");
+    const oc = await load();
+    const idle = () =>
+      oc.hooks.event({ event: { type: "session.idle", properties: { sessionID: ID } } });
+    await oc.hooks.event({
+      event: { type: "session.created", properties: { info: EXPORT.info } },
+    });
+    await vi.waitFor(() => expect(oc.calls()).toHaveLength(1), SPAWNED);
+    // Off, as seshi's status line says: its turns are not read, once the silence is heard.
+    await vi.waitFor(async () => {
+      const read = oc.reads();
+      await idle();
+      expect(oc.reads()).toBe(read);
+    }, SPAWNED);
+    expect(oc.calls().at(-1)?.args).toEqual(["statusline", "--agent", "opencode"]);
+    expect(oc.toasts).toEqual([]);
+    // On, as the status line says: handed over from the next turn.
+    writeFileSync(join(home, "on"), "");
+    await idle();
+    expect(
+      oc
+        .calls()
+        .slice(-2)
+        .map((c) => c.args.join(" ")),
+    ).toEqual(["statusline --agent opencode", "hook opencode Stop"]);
   });
 
   it("carries out /session-capture and gives the model the result instead of the command", async () => {

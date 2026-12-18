@@ -24,7 +24,7 @@ import { bridgeRuntime, CAPTURE_COMMAND } from "@seshi/kit";
 
 export const PLUGIN_MARKER = "seshi:opencode-plugin";
 export const COMMAND_MARKER = "seshi:opencode-command";
-export const PLUGIN_VERSION = 6;
+export const PLUGIN_VERSION = 7;
 export const TUI_PLUGIN_MARKER = "seshi:opencode-tui-plugin";
 export const TUI_PLUGIN_VERSION = 4;
 
@@ -58,8 +58,9 @@ const server = async ({ client }) => {
       });
     } catch {}
   };
-  // Sessions seshi said it does not capture (turned off, paused, excluded): their turns are not
-  // read or handed over. /session-capture on, or a new OpenCode, asks again.
+  // Sessions seshi said it does not capture (turned off, paused, excluded), or did not say it
+  // does: their turns are not read or handed over until seshi's status line says they are.
+  // /session-capture on, or a new OpenCode, asks again.
   const notCaptured = new Set();
   // Whether a session seshi said it does not capture still is not, from seshi's status line,
   // without reading the session: capture can be turned on where this plugin does not hear it
@@ -98,7 +99,11 @@ const server = async ({ client }) => {
           ["hook", AGENT, "SessionStart"],
           JSON.stringify({ session_id: info.id, cwd: info.directory }),
         ).then(async (run) => {
-          for (const message of messages(run.stdout)) {
+          const said = messages(run.stdout);
+          // Silence: another copy of this plugin was answered (seshi answers one), or seshi is
+          // missing. Not taken to mean captured.
+          if (said.length === 0) notCaptured.add(info.id);
+          for (const message of said) {
             heard(info.id, message);
             await toast(message);
           }
