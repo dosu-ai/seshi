@@ -142,8 +142,12 @@ export interface Reviewer {
   review(input: ReviewInput): Promise<ReviewDecision>;
 }
 
+const NO_REVIEW: Reviewer = { review: async () => ({ action: "allow" }) };
+
+/** No model review: every write allowed. Always the same object, so a pipeline can tell it from
+ * a reviewer that judges. */
 export function noReview(): Reviewer {
-  return { review: async () => ({ action: "allow" }) };
+  return NO_REVIEW;
 }
 
 export interface HealthCounters {

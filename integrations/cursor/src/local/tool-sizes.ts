@@ -26,9 +26,8 @@ export function hookCut(text: string): number {
 }
 
 /** Each tool result in a composed Cursor transcript, by `tool_use_id` in log order, with what the
- * hooks cut from it (they keep at most `RESULT_MAX_CHARS`): normalization cuts again, to 2,500,
- * and the hooks' marker sits in the part it drops. `undefined` for a transcript no result was
- * cut in. */
+ * hooks cut from it (they keep at most `RESULT_MAX_CHARS`), which normalization may cut again
+ * (`limits.max_tool_chars`). `undefined` for a transcript no result was cut in. */
 export function cursorToolSizes(transcript: string): SourceToolSizes | undefined {
   if (!transcript.includes("characters cut by seshi")) return undefined;
   const sizes = new Map<string, SourceToolSize[]>();

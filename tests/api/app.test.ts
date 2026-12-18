@@ -310,6 +310,96 @@ describe("request bodies", () => {
   });
 });
 
+describe("NDJSON uploads", () => {
+  const ndjson = (fields: Record<string, unknown>, transcript: string) =>
+    new TextEncoder().encode(`${JSON.stringify(fields)}\n${transcript}`);
+  const send = (
+    body: Uint8Array | ReadableStream<Uint8Array>,
+    headers: Record<string, string> = {},
+  ) =>
+    post("/v1/sessions", body instanceof Uint8Array ? streamed(body, 4096).stream : body, {
+      authorization: `Bearer ${TOKEN}`,
+      "content-type": "application/x-ndjson; charset=utf-8",
+      ...headers,
+    });
+
+  it("says it takes them", async () => {
+    const res = await call("GET", "/v1/auth/config");
+    expect((await res.json()).uploads).toEqual(["json", "ndjson"]);
+  });
+
+  it("stores the transcript after the first line as a JSON upload stores it, gzipped or not", async () => {
+    const json = await call("POST", "/v1/sessions", {
+      token: TOKEN,
+      body: { format: "claude-code", session_id: "j", transcript: CLAUDE },
+    });
+    const raw = await send(ndjson({ format: "claude-code", session_id: "n" }, CLAUDE));
+    expect(raw.status).toBe(201);
+    const zipped = await send(
+      Bun.gzipSync(ndjson({ format: "claude-code", session_id: "z" }, CLAUDE)),
+      { "content-encoding": "gzip" },
+    );
+    expect(zipped.status).toBe(201);
+    const a = (await json.json()) as Record<string, unknown>;
+    for (const b of [await raw.json(), await zipped.json()] as Record<string, unknown>[]) {
+      expect(b).toMatchObject({
+        records_total: a.records_total,
+        prefix_sha256: a.prefix_sha256,
+        bytes_total: a.bytes_total,
+      });
+    }
+  });
+
+  it("takes a chunk and the upload's other fields on the first line", async () => {
+    const first = await send(
+      ndjson({ format: "claude-code", session_id: "c", project: "p1" }, CLAUDE),
+    );
+    expect(first.status).toBe(201);
+    const at = ((await first.json()) as { bytes_total: number }).bytes_total;
+    const more = `${JSON.stringify({
+      type: "user",
+      uuid: "u9",
+      timestamp: "2026-09-01T00:00:09.000Z",
+      sessionId: "sess1",
+      message: { role: "user", content: "and then?" },
+    })}\n`;
+    const next = await send(ndjson({ format: "claude-code", session_id: "c", offset: at }, more), {
+      "idempotency-key": "chunk-2",
+    });
+    expect(next.status).toBe(201);
+    expect((await next.json()).bytes_total).toBe(at + Buffer.byteLength(more));
+    const meta = await readMetadata(store, "acme", archiveId("acme", "claude-code", "c"));
+    expect(meta?.project).toBe("p1");
+    expect(meta?.traces).toHaveLength(2);
+  });
+
+  it("refuses a body without a first line of fields, or with the transcript among them", async () => {
+    for (const body of [
+      new TextEncoder().encode('{"format":"claude-code"}'),
+      new TextEncoder().encode("not json\n{}\n"),
+      new TextEncoder().encode("[1]\n{}\n"),
+      ndjson({ format: "claude-code", session_id: "x", transcript: "{}" }, "{}\n"),
+    ]) {
+      const res = await send(body);
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("caps the body at max_upload_bytes plus the fields' allowance (413)", async () => {
+    app = createApp({
+      store,
+      storage: { url: store.url },
+      tokens: [{ token: TOKEN, owner: "acme" }],
+      limits: { max_records: 50_000, max_records_bytes: 32 << 20, max_upload_bytes: 1024 },
+    });
+    const big = ndjson({ format: "claude-code", session_id: "big" }, "x".repeat(2 << 20));
+    const chunked = streamed(big, 64 * 1024);
+    const res = await send(chunked.stream);
+    expect(res.status).toBe(413);
+    expect(chunked.pulled.bytes).toBeLessThan(big.length);
+  });
+});
+
 describe("auth", () => {
   it("accepts any configured token, and nothing else", async () => {
     expect((await call("GET", "/v1/me")).status).toBe(401);
