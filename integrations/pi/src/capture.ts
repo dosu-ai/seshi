@@ -268,8 +268,9 @@ export function identifyPiSession(path: string, head: string): TranscriptInfo | 
   return found && !inOmpFolder(path) ? found.info : null;
 }
 
-/** Which session an Oh My Pi session file is: one with its mark, or, given the host, any in the
- * folder it keeps sessions in. */
+/** Which session an Oh My Pi session file is: one with its mark, or, given the host, any other in
+ * the folder it keeps sessions in, unless pi sweeps that folder too (a shared
+ * `PI_CODING_AGENT_SESSION_DIR`), where the rest are pi's. */
 export function identifyOmpSession(
   path: string,
   head: string,
@@ -277,17 +278,14 @@ export function identifyOmpSession(
 ): TranscriptInfo | null {
   const found = sessionHeader(path, head);
   if (!found) return null;
-  const own =
-    found.titled || inOmpFolder(path) || (host !== undefined && below(ompSessionsDir(host), path));
-  return own ? found.info : null;
+  if (found.titled || inOmpFolder(path)) return found.info;
+  if (!host) return null;
+  return below(ompSessionsDir(host), path) && !below(piSessionsDir(host), path) ? found.info : null;
 }
 
-/** In a session folder both sweep (`PI_CODING_AGENT_SESSION_DIR`), each takes only its own: the
- * files with Oh My Pi's mark are omp's, the rest pi's. */
+/** In a session folder both sweep, pi's leaves to omp's the files with Oh My Pi's mark. */
 const sweptByOmp = (path: string, head: string, host: CaptureHost) =>
   below(ompSessionsDir(host), path) && ompMarked(path, head);
-const sweptByPi = (path: string, head: string, host: CaptureHost) =>
-  below(piSessionsDir(host), path) && !ompMarked(path, head);
 
 export function locatePiSession(sessionId: string, host: CaptureHost): string | undefined {
   return locateIn(piSessionsDir(host), sessionId);
@@ -420,7 +418,6 @@ export const OMP_CAPTURE: CaptureAgent = {
       // session's file, a folder per generation of its subagents.
       depths: Array.from({ length: OMP_SUBAGENT_GENERATIONS + 2 }, (_, i) => i + 1),
       match: (relative) => /^(?:[^/]+\/)?[^/]+_[\w-]+(?:\/[^/]+)*\.jsonl$/.test(relative),
-      leaves: sweptByPi,
     },
   ],
   identify: identifyOmpSession,

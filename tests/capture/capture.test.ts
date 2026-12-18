@@ -2332,6 +2332,15 @@ describe("seshi upload (F8.1)", () => {
       .map((s) => s.key)
       .filter((key) => key.startsWith("pi:") || key.startsWith("omp:"));
     expect(keys.sort()).toEqual([`omp:${omp}`, `pi:${pi}`]);
+    // Nor does uploading it by hand as Oh My Pi's make pi's file omp's.
+    const piLog = join(shared, `2026-12-15T20-44-10-000Z_${pi}.jsonl`);
+    const asOmp = await machine.seshi(["upload", piLog, "--agent", "omp", "--json"], {
+      env: { PI_CODING_AGENT_SESSION_DIR: shared },
+    });
+    expect(asOmp.code, asOmp.err).toBe(0);
+    expect(JSON.parse(asOmp.out).sessions).toEqual([
+      expect.objectContaining({ path: piLog, result: "skipped" }),
+    ]);
   });
 
   it("uploads by hand a session in pi's folder as pi's, as its hooks file it, and Oh My Pi's own as omp's", async () => {

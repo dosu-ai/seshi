@@ -442,6 +442,11 @@ describe("Oh My Pi", () => {
     expect(identifyOmpSession(there, `${header}\n`, renamed)).toMatchObject({ session_id: FORK });
     expect(identifyOmpSession(there, `${header}\n`)).toBeNull();
     expect(identifyOmpSession(`/x/a_${FORK}.jsonl`, `${header}\n`, renamed)).toBeNull();
+    // In a session folder pi shares, a file without the title line is pi's.
+    const shared = { ...host, env: { PI_CODING_AGENT_SESSION_DIR: join(home, "shared") } };
+    const file = join(home, "shared", `2026-05-01T09-00-00-000Z_${FORK}.jsonl`);
+    expect(identifyOmpSession(file, `${header}\n`, shared)).toBeNull();
+    expect(identifyOmpSession(file, titled, shared)).toMatchObject({ session_id: FORK });
   });
 
   it("is swept in a folder per project or a session folder set, subagents in their parent's", () => {
