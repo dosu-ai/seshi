@@ -1473,22 +1473,33 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   let toUpload: string | undefined;
   /** A released session that can't be resent anyway. */
   let releasedButSkipped = false;
+  /** An excluded session kept out, released or not, while it is held. */
+  let heldExcluded = false;
   await updateState(paths, (st) => {
     for (const key of keys) {
       const session = st.sessions[key];
       if (!session) continue;
+      // Held, an excluded session can't be checked against the list again, so neither --release
+      // nor a resend takes its exclusion back.
+      if (session.excluded !== undefined && !args.all) {
+        const folder = session.cwd;
+        const others = otherFolders(st, session.agent, session, folder);
+        const { moved } = placesFor(keptPlaces(st, session.agent, session), folder, others);
+        if (moved !== undefined) {
+          skipped.push({
+            key,
+            reason: `stays ${exclusion(session.excluded)}: ${moved} is no longer in the repo seshi first saw it in`,
+          });
+          heldExcluded = true;
+          continue;
+        }
+      }
       // Accept where its folders are now: the current rules judge it there.
       if (args.release) {
         const goesBy = keptPlaces(st, session.agent, session);
         released = releaseHolds(st, session);
         // Not held, or held only through another session of its conversation: not resent.
         if (!released.some((r) => r.was.some((k) => goesBy[r.folder]?.includes(k)))) continue;
-        // Its exclusion stays (no entry may name where it is now): a plain resend takes it back.
-        if (session.excluded !== undefined) {
-          skipped.push({ key, reason: `still ${exclusion(session.excluded)}` });
-          releasedButSkipped = true;
-          continue;
-        }
       }
       // Excluded for good: sent again only when asked for by name (the org's list may have
       // changed since); judged again then, and kept again if an entry still names it.
@@ -1552,7 +1563,9 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
               : `was in ${r.was.map((w) => (w ? printable(w) : "no repo")).join(", ")}, now ${r.now ? `in ${printable(r.now)}` : "in no repo"}`
           }`,
       ),
-      ...(args.release && releases.length === 0 ? ["Not held: nothing to release."] : []),
+      ...(args.release && releases.length === 0 && !heldExcluded
+        ? ["Not held: nothing to release."]
+        : []),
       ...(marked.length > 0
         ? [
             `${style.status("resending", "success")} ${marked.length} session(s) whole, to be built and reviewed again; seshi capture status shows them until they are sent.`,
@@ -1570,10 +1583,12 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         (s) =>
           `  ${printable(sessionKey(s.agent, s.session_id))}: in ${s.agent}'s store only; seshi upload --all --agent ${s.agent} sends it`,
       ),
-      ...skipped.map((s) => `  ${printable(s.key)}: not resent, ${s.reason}`),
+      ...skipped.map((s) => `  ${printable(s.key)}: not resent, ${printable(s.reason)}`),
     ],
   );
-  if (!args.all && marked.length === 0 && released.length === 0) return EXIT.conflict;
+  if (!args.all && marked.length === 0 && released.length === 0 && !heldExcluded) {
+    return EXIT.conflict;
+  }
   return EXIT.ok;
 }
 

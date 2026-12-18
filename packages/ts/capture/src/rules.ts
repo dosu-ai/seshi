@@ -447,7 +447,11 @@ const previouslyExcluded: LevelRule = (input) =>
     : {
         capture: false,
         level: "session",
-        reason: `excluded earlier: ${input.priorExclusion}; seshi capture resend --session checks it again`,
+        reason: `excluded earlier: ${input.priorExclusion}; ${
+          input.moved === undefined
+            ? "seshi capture resend --session checks it again"
+            : `once ${input.moved} is back in the repo seshi first saw it in, seshi capture resend --session checks it again`
+        }`,
       };
 
 const folderMoved: LevelRule = (input) =>

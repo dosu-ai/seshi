@@ -2048,7 +2048,8 @@ describe("seshi upload (F8.1)", () => {
     expect(run.out).not.toContain("Its uploads resume");
   });
 
-  it("keeps a held session's exclusion when it is released", async () => {
+  /** A session the exclude list kept out in project, a repo with acme/app as its origin. */
+  const excludedInRepo = async () => {
     mkdirSync(join(project, ".git"));
     writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(
@@ -2065,16 +2066,27 @@ describe("seshi upload (F8.1)", () => {
       excluded: { entry: "acme/app" },
       places: { [project]: expect.any(String) },
     });
+  };
+
+  it.each([
+    ["a plain resend, then --release", [[], ["--release"]]],
+    ["--release, then a plain resend", [["--release"], []]],
+  ])("keeps a held session's exclusion through %s", async (_, steps) => {
+    await excludedInRepo();
     // The repo goes: its folder is in no repo now, which no entry names.
     rmSync(join(project, ".git"), { recursive: true, force: true });
     const status = await machine.seshi(["capture", "status", "--session", SESSION]);
     expect(status.out).toContain("excluded earlier: the org excludes acme/app");
+    expect(status.out).toContain(`once ${project} is back in the repo seshi first saw it in`);
     expect(status.out).not.toContain("--release");
-    const run = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
-    expect(run.code, run.err).toBe(0);
-    expect(run.out).toContain(`released ${project}:`);
-    expect(run.out).toContain("not resent, still excluded (acme/app)");
-    expect(run.out).not.toContain("resending");
+    for (const step of steps) {
+      const run = await machine.seshi(["capture", "resend", "--session", SESSION, ...step]);
+      expect(run.code, run.err).toBe(0);
+      expect(run.out).toContain(
+        `not resent, stays excluded (acme/app): ${project} is no longer in the repo seshi first saw it in`,
+      );
+      expect(run.out).not.toMatch(/resending|released|Not held/);
+    }
     appendFileSync(file, TAIL);
     await hook();
     expect((await daemon()).summary).toMatchObject({ uploaded: 0 });
@@ -2082,6 +2094,23 @@ describe("seshi upload (F8.1)", () => {
     expect(state().sessions[`claude-code:${SESSION}`].excluded).toMatchObject({
       entry: "acme/app",
     });
+  });
+
+  it("drops the exclusion of a session named while its folder is still in its repo, and judges it again", async () => {
+    await excludedInRepo();
+    const key = `claude-code:${SESSION}`;
+    // The entry still names it: kept out again.
+    const again = await machine.seshi(["capture", "resend", "--session", SESSION, "--json"]);
+    expect(JSON.parse(again.out)).toEqual({ resending: [key], skipped: [] });
+    expect(state().sessions[key].excluded).toBeUndefined();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 0 });
+    expect(state().sessions[key].excluded).toMatchObject({ entry: "acme/app" });
+    // The entry goes: asked for by name, it goes up.
+    machine.cliConfig(`server = "${server.url}"\nuser = "${OWNER}"\n`);
+    const sent = await machine.seshi(["capture", "resend", "--session", SESSION, "--json"]);
+    expect(JSON.parse(sent.out)).toEqual({ resending: [key], skipped: [] });
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    expect((await stored())?.status).toBe("stored");
   });
 
   it("spools nothing while capture is off, and holds a session captured before once its repo goes", async () => {

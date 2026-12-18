@@ -500,15 +500,19 @@ describe("the org's exclude list (capture.exclude)", () => {
     // An exclusion that matches as it is now still decides, for good.
     const out: CaptureRules = { ...DEFAULT_RULES, exclude: [folder("/home/me/.copilot")] };
     expect(decide({ rules: out, place: { cwd: wt }, moved: wt }).excluded).toBeDefined();
-    // One excluded earlier names that, not --release, which keeps an exclusion.
+    // One excluded earlier names that, and the folder that must come back before a resend can
+    // check it again; not --release, which keeps an exclusion.
     const earlier = "the org excludes acme/payroll (capture.exclude)";
     expect(
       decide({ rules: DEFAULT_RULES, place: { cwd: wt }, moved: wt, priorExclusion: earlier }),
     ).toEqual({
       capture: false,
       level: "session",
-      reason: `excluded earlier: ${earlier}; seshi capture resend --session checks it again`,
+      reason: `excluded earlier: ${earlier}; once ${wt} is back in the repo seshi first saw it in, seshi capture resend --session checks it again`,
     });
+    expect(
+      decide({ rules: DEFAULT_RULES, place: { cwd: wt }, priorExclusion: earlier }).reason,
+    ).toBe(`excluded earlier: ${earlier}; seshi capture resend --session checks it again`);
   });
 
   const exclude: CaptureRules = {
