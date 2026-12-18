@@ -339,60 +339,97 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         const held = new Map<string, Replay>();
         /** Children put behind their parent this poll: once is enough. */
         const behind = new Set<string>();
-        /** "first": the parent is listed and still to be handled this poll. "spent": it is still
-         * to be read, and this poll has no reads left. */
-        type Verdict = { excluded: string } | { repos: string[] } | "first" | "wait" | "spent";
+        /** "first": that session is listed and still to be handled this poll. "spent": the
+         * parent is still to be read, and this poll has no reads left. */
+        type Verdict =
+          | { excluded: string }
+          | { repos: string[] }
+          | { first: string }
+          | "wait"
+          | "spent";
         /** Parents this source does not store, as looked up this poll. */
         const lookedUp = new Map<string, Verdict>();
-        const parentVerdict = async (parent: string, child: string): Promise<Verdict> => {
-          const known = cursor.sessions[parent];
-          if (known?.excluded !== undefined) return { excluded: known.excluded };
-          if (queued.has(parent) && !handled.has(parent)) {
-            return behind.has(child) ? "wait" : "first";
-          }
-          if (known?.repos !== undefined) return { repos: known.repos };
-          // Read this poll and failed: the child waits for it.
-          if (handled.has(parent)) return "wait";
-          const earlier = lookedUp.get(parent);
-          if (earlier !== undefined) return earlier;
-          // Not read by this source yet. Only a session the member started is read, for the
-          // repositories it names; another's is never opened.
-          const owner = await devinSessionOwner(
-            config.api_url,
-            config.token,
-            config.org_id,
-            parent,
-            fetcher,
-          );
-          if (owner !== self.user_id) {
-            lookedUp.set(parent, { repos: [] });
-            return { repos: [] };
-          }
-          // A read like any other, out of max_sessions.
-          if (budget <= 0) {
-            lookedUp.set(parent, "spent");
-            return "spent";
-          }
-          // Once a poll: should the read fail, the parent's other children wait for the next.
-          lookedUp.set(parent, "wait");
-          budget--;
-          tally.read++;
-          const read = await client.replay(parent);
-          const repos = namedRepos(read.updates, read.session);
-          const by = ctx.excludedBy?.(matchable(repos));
-          if (by !== undefined) {
+        /** What `parent` passes on to `child`: its repositories and its own parent's, up the
+         * chain. `trail` holds the sessions below it, so a loop of parents ends. */
+        const parentVerdict = async (
+          parent: string,
+          child: string,
+          trail: ReadonlySet<string> = new Set([child]),
+        ): Promise<Verdict> => {
+          if (trail.has(parent)) return { repos: [] };
+          const leaveOut = (by: string): Verdict => {
             tally.excluded++;
             ctx.excluded?.();
             ctx.log.info(
               `session ${parent}: not stored, the org excludes ${by} ([capture] exclude)`,
             );
+            cursor.sessions[parent] = { excluded: by, at: ctx.now().toISOString() };
+            return { excluded: by };
+          };
+          const known = cursor.sessions[parent];
+          if (known?.excluded !== undefined) return { excluded: known.excluded };
+          if (queued.has(parent) && !handled.has(parent)) {
+            return behind.has(child) ? "wait" : { first: parent };
           }
-          // Kept, so its other children need not read it again; it is still read in full once
-          // it has activity in the listing.
-          const at = ctx.now().toISOString();
-          cursor.sessions[parent] =
-            by !== undefined ? { excluded: by, at } : { ...known, repos, at };
-          return by !== undefined ? { excluded: by } : { repos };
+          let repos = known?.repos;
+          let above = known?.parent;
+          let read = false;
+          if (repos === undefined) {
+            // Read this poll and failed: the child waits for it.
+            if (handled.has(parent)) return "wait";
+            const earlier = lookedUp.get(parent);
+            if (earlier !== undefined) return earlier;
+            // Not read by this source yet. Only a session the member started is read, for the
+            // repositories it names and its own parent; another's is never opened.
+            const owner = await devinSessionOwner(
+              config.api_url,
+              config.token,
+              config.org_id,
+              parent,
+              fetcher,
+            );
+            if (owner !== self.user_id) {
+              lookedUp.set(parent, { repos: [] });
+              return { repos: [] };
+            }
+            // A read like any other, out of max_sessions.
+            if (budget <= 0) {
+              lookedUp.set(parent, "spent");
+              return "spent";
+            }
+            // Once a poll: should the read fail, the parent's other children wait for the next.
+            lookedUp.set(parent, "wait");
+            budget--;
+            tally.read++;
+            const replayed = await client.replay(parent);
+            repos = namedRepos(replayed.updates, replayed.session);
+            // Its own repositories settle it before its parent is read.
+            const by = ctx.excludedBy?.(matchable(repos));
+            if (by !== undefined) return leaveOut(by);
+            above = parentOf(replayed.updates);
+            read = true;
+            // Kept before its own parent is settled, so a chain longer than one poll's reads
+            // goes on from here next poll; it is still read in full once it has activity in
+            // the listing.
+            const entry: SessionEntry = { ...known, repos, at: ctx.now().toISOString() };
+            if (above !== undefined) entry.parent = above;
+            else delete entry.parent;
+            cursor.sessions[parent] = entry;
+          }
+          let verdict: Verdict = { repos };
+          if (above !== undefined) {
+            const inherited = await parentVerdict(above, child, new Set([...trail, parent]));
+            verdict =
+              typeof inherited === "object" && "repos" in inherited
+                ? { repos: [...new Set([...repos, ...inherited.repos])] }
+                : inherited;
+          }
+          if (read && typeof verdict === "object" && !("first" in verdict)) {
+            const by =
+              "excluded" in verdict ? verdict.excluded : ctx.excludedBy?.(matchable(verdict.repos));
+            if (by !== undefined) return leaveOut(by);
+          }
+          return verdict;
         };
 
         while (queue.length > 0) {
@@ -443,11 +480,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
            * it goes behind its parent, waits for it, or is left out with it. */
           const follow = async (parent: string): Promise<string[] | undefined> => {
             const verdict = await parentVerdict(parent, key);
-            if (verdict === "first") {
-              // Its parent next, then this session again.
+            if (typeof verdict === "object" && "first" in verdict) {
+              // That ancestor next, then this session again.
               if (replay !== undefined) held.set(key, replay);
               behind.add(key);
-              const at = queue.findIndex((s) => s.sessionId === parent);
+              const at = queue.findIndex((s) => s.sessionId === verdict.first);
               const first = at >= 0 ? queue.splice(at, 1) : [];
               queue.unshift(...first, session);
               later = true;

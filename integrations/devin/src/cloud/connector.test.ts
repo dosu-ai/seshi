@@ -242,6 +242,15 @@ const reply = (text: string, s: number) =>
     { sessionUpdate: "agent_message", messageId: `a${counter}`, content: [{ type: "text", text }] },
     s,
   );
+/** A replay one of whose events names `acme/secret`. */
+const namingSecret = (): Json[] => [
+  user("Go.", 0),
+  ev(
+    { sessionUpdate: "agent_message", messageId: "m", content: [{ type: "text", text: "ok" }] },
+    1,
+    { "cognition.ai/repo": "acme/secret" },
+  ),
+];
 /** A child session's replay: Devin's own session sends its first message. */
 const childUpdates = (parent: string): Json[] => [
   user("Count the lines.", 0, { id: "devin-bot", devinSessionId: parent }),
@@ -564,18 +573,7 @@ describe("devin-cloud source", () => {
     devin.add("devin-parent1", {
       at: T0 - 3 * 86_400_000,
       repos: [],
-      updates: [
-        user("Go.", 0),
-        ev(
-          {
-            sessionUpdate: "agent_message",
-            messageId: "m",
-            content: [{ type: "text", text: "ok" }],
-          },
-          1,
-          { "cognition.ai/repo": "acme/secret" },
-        ),
-      ],
+      updates: namingSecret(),
     });
     devin.add("devin-child", { at: T0, updates: childUpdates("parent1") });
     devin.add("devin-theirs", { at: T0 - 3 * 86_400_000, creator: "user-2" });
@@ -631,18 +629,7 @@ describe("devin-cloud source", () => {
     const devin = new FakeDevin();
     devin.add("devin-p1", {
       at: OLD,
-      updates: [
-        user("Go.", 0),
-        ev(
-          {
-            sessionUpdate: "agent_message",
-            messageId: "m",
-            content: [{ type: "text", text: "ok" }],
-          },
-          1,
-          { "cognition.ai/repo": "acme/secret" },
-        ),
-      ],
+      updates: namingSecret(),
     });
     devin.add("devin-c1", { at: T0, updates: childUpdates("p1") });
     const ctx = new FakeContext(devin, { ...SOURCE, max_sessions: 1 });
@@ -658,6 +645,62 @@ describe("devin-cloud source", () => {
     );
     await ctx.poll();
     expect(devin.replays).toHaveLength(2);
+  });
+
+  test("an unlisted parent passes on its own parent's exclusion", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-g", { at: OLD, updates: namingSecret() });
+    devin.add("devin-p", { at: OLD, updates: childUpdates("g") });
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    ctx.exclude = ["github.com/acme/secret"];
+    await ctx.poll();
+    expect(ctx.submitted).toEqual([]);
+    expect(devin.replays).toEqual(["devin-c", "devin-p", "devin-g"]);
+    const { sessions } = readDevinCloudCursor(ctx.cursor);
+    expect(["devin-c", "devin-p", "devin-g"].map((id) => sessions[id]?.excluded)).toEqual(
+      Array(3).fill("github.com/acme/secret"),
+    );
+  });
+
+  test("an unlisted parent its own repository excludes is not followed further", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-g", { at: OLD });
+    devin.add("devin-p", { at: OLD, updates: [...childUpdates("g"), ...namingSecret()] });
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    ctx.exclude = ["github.com/acme/secret"];
+    await ctx.poll();
+    expect(devin.replays).toEqual(["devin-c", "devin-p"]);
+    expect(ctx.submitted).toEqual([]);
+  });
+
+  test("a chain of unlisted parents longer than a poll's reads goes on from there next poll", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-g", { at: OLD, updates: namingSecret() });
+    devin.add("devin-p", { at: OLD, updates: childUpdates("g") });
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin, { ...SOURCE, max_sessions: 2 });
+    ctx.exclude = ["github.com/acme/secret"];
+    expect(await ctx.poll()).toEqual({ more: true });
+    expect(devin.replays).toEqual(["devin-c", "devin-p"]);
+    expect(await ctx.poll()).toEqual({});
+    expect(devin.replays).toEqual(["devin-c", "devin-p", "devin-g"]);
+    expect(ctx.submitted).toEqual([]);
+    expect(readDevinCloudCursor(ctx.cursor).sessions["devin-c"]?.excluded).toBe(
+      "github.com/acme/secret",
+    );
+  });
+
+  test("a loop of parents ends", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: OLD, updates: childUpdates("q") });
+    devin.add("devin-q", { at: OLD, updates: childUpdates("p") });
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    expect(devin.replays).toEqual(["devin-c", "devin-p", "devin-q"]);
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c"]);
   });
 
   test("children listed before their parent are all stored, more than a poll reads", async () => {
