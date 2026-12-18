@@ -626,10 +626,9 @@ export function releaseHolds(
     );
     if (stale.length === 0) continue;
     kept.push(member);
-    const own = member.places ?? {};
-    if (Object.entries(own).some(([folder, key]) => key !== nowOf(folder))) continue;
-    // Held only through its parents' records, released below: a copy holds it instead.
-    member.places = { ...own, ...Object.fromEntries(stale) };
+    // Its parents' records are released below: a copy keeps every repo it was seen through,
+    // so it stays held until each is back, even if its own folders come back first.
+    member.places = { ...member.places, ...Object.fromEntries(stale) };
   }
   const was = new Map<string, Set<string>>();
   for (const member of family) {

@@ -269,8 +269,8 @@ describe("releasing a held session", () => {
       schema: STATE_SCHEMA,
       agents: {},
       sessions: {
-        // main recorded app; its excluded subagent sub recorded tools, and holds itself; sub's
-        // excluded subagent deep recorded nothing, held only through its parents' records.
+        // main recorded app; its excluded subagent sub recorded tools; sub's excluded subagent
+        // deep recorded nothing, held only through its parents' records.
         "fake:main": { agent: "fake", session_id: "main", first_seen: "x", places: { [app]: a } },
         "fake:sub": {
           agent: "fake",
@@ -305,11 +305,11 @@ describe("releasing a held session", () => {
       { folder: tools, was: [t] },
       { folder: app, was: [a] },
     ]);
-    // main and side are released; sub holds itself, and nothing of main's is copied to it.
+    // main and side are released; the excluded ones keep, as their own, every record that held
+    // them, sub its parent's too though its own already did.
     expect(state.sessions["fake:main"]?.places).toBeUndefined();
     expect(state.sessions["fake:side"]?.places).toBeUndefined();
-    expect(state.sessions["fake:sub"]?.places).toEqual({ [tools]: t });
-    // deep keeps what held it, as its own.
+    expect(state.sessions["fake:sub"]?.places).toEqual({ [tools]: t, [app]: a });
     expect(state.sessions["fake:deep"]?.places).toEqual({ [tools]: t, [app]: a });
   });
 });

@@ -25,6 +25,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { placeKeys, placeOf } from "@seshi/capture";
 import { HttpSeshi } from "@seshi/client";
 import {
   addDevinNodes,
@@ -2238,6 +2239,7 @@ describe("seshi upload (F8.1)", () => {
       },
     });
     const own = state().sessions["claude-code:sub-1"].places;
+    const recorded = state().sessions[`claude-code:${SESSION}`].places[project];
     rmSync(join(project, ".git"), { recursive: true, force: true });
     const release = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
     expect(release.code, release.err).toBe(0);
@@ -2247,10 +2249,55 @@ describe("seshi upload (F8.1)", () => {
       "claude-code:sub-1: not resent, stays held, excluded (acme/tools)",
     );
     expect(release.out).not.toContain("still held");
-    // Held by its own record, it gets nothing of its parent's.
-    expect(state().sessions[`claude-code:${SESSION}`].places).toBeUndefined();
-    expect(state().sessions["claude-code:sub-1"].places).toEqual(own);
+    // Held by its own record, it keeps a copy of its parent's too.
     expect(Object.keys(own)).toEqual([tools]);
+    expect(state().sessions[`claude-code:${SESSION}`].places).toBeUndefined();
+    expect(state().sessions["claude-code:sub-1"].places).toEqual({
+      ...own,
+      [project]: recorded,
+    });
+  });
+
+  it("keeps an excluded subagent out while its parent's repo is gone, though its own is back", async () => {
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    // sub-1, excluded, ran in tools, a repo of its own, recorded as it reads.
+    const tools = join(machine.dir, "tools");
+    mkdirSync(join(tools, ".git"), { recursive: true });
+    writeFileSync(join(tools, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const sub = join(machine.dir, "sub-1.jsonl");
+    writeFileSync(sub, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(tools)}`));
+    heldSubagent({
+      path: sub,
+      places: placeKeys([[tools, placeOf(tools)]]),
+      excluded: {
+        at: new Date().toISOString(),
+        message: "the org excludes acme/tools (capture.exclude)",
+        entry: "acme/tools",
+        from: "config",
+      },
+    });
+    // Both repos go, and the parent is released.
+    renameSync(join(tools, ".git"), join(machine.dir, "tools-git"));
+    rmSync(join(project, ".git"), { recursive: true, force: true });
+    const release = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(release.code, release.err).toBe(0);
+    expect(release.out).toContain(
+      "claude-code:sub-1: not resent, stays held, excluded (acme/tools)",
+    );
+    // Its own repo comes back; its parent's doesn't.
+    renameSync(join(machine.dir, "tools-git"), join(tools, ".git"));
+    const resend = await machine.seshi(["capture", "resend", "--session", "sub-1"]);
+    expect(resend.code).toBe(6);
+    expect(resend.out).toContain(
+      `not resent, stays excluded (acme/tools): ${project} is no longer in the repo seshi first saw it in`,
+    );
+    await daemon();
+    expect(await stored("sub-1")).toBeNull();
+    expect(state().sessions["claude-code:sub-1"].excluded).toMatchObject({ entry: "acme/tools" });
   });
 
   it("drops the exclusion of a session named while its folder is still in its repo, and judges it again", async () => {
