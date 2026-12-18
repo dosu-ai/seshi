@@ -475,26 +475,37 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             if (earlier !== undefined) return earlier;
             // Once a poll: should it fail, the parent's other children wait for the next.
             lookedUp.set(parent, { wait: parent });
-            let replayed: Replay;
+            // Not read by this source yet. Only a session the member started is read, for the
+            // repositories it names and its own parent; another's is never opened.
+            let owner: string | undefined;
             try {
-              // Not read by this source yet. Only a session the member started is read, for the
-              // repositories it names and its own parent; another's is never opened.
-              const owner = await devinSessionOwner(
+              owner = await devinSessionOwner(
                 config.api_url,
                 config.token,
                 config.org_id,
                 parent,
                 fetcher,
               );
-              if (owner !== self.user_id) {
-                lookedUp.set(parent, { repos: [] });
-                return { repos: [] };
-              }
-              // A read like any other, out of max_sessions.
-              if (budget <= 0) {
-                lookedUp.set(parent, { spent: parent });
-                return { spent: parent };
-              }
+            } catch (err) {
+              if (ctx.signal.aborted || err instanceof DevinAuthError) throw err;
+              // No read of the parent failed: the child waits, and nothing is counted.
+              tally.errors++;
+              ctx.log.error(
+                `session ${parent}: its owner could not be looked up (${(err as Error).message}); read again next poll`,
+              );
+              return { wait: parent };
+            }
+            if (owner !== self.user_id) {
+              lookedUp.set(parent, { repos: [] });
+              return { repos: [] };
+            }
+            // A read like any other, out of max_sessions.
+            if (budget <= 0) {
+              lookedUp.set(parent, { spent: parent });
+              return { spent: parent };
+            }
+            let replayed: Replay;
+            try {
               budget--;
               tally.read++;
               replayed = await (await live()).replay(parent);

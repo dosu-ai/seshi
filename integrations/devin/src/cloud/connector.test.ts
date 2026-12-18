@@ -90,6 +90,8 @@ class FakeDevin {
 
   /** Sessions looked up by id (`/v3/organizations/{org}/sessions/{id}`). */
   lookups: string[] = [];
+  /** Session lookups answer 503. */
+  lookupDown = false;
 
   fetch = async (url: string): Promise<Response> => {
     if (url.endsWith("/v3/self")) return Response.json(this.self, { status: this.selfStatus });
@@ -97,6 +99,7 @@ class FakeDevin {
     if (lookup) {
       const id = decodeURIComponent(lookup[1] as string);
       this.lookups.push(id);
+      if (this.lookupDown) return new Response("down", { status: 503 });
       const s = this.sessions.get(id);
       return s ? Response.json({ user_id: s.creator }) : new Response("no", { status: 404 });
     }
@@ -1034,6 +1037,21 @@ describe("devin-cloud source", () => {
     await ctx.poll();
     expect(devin.replays.at(-3)).toBe("devin-p");
     expect(ctx.submitted.map((e) => e.session_key).sort()).toEqual(["devin-c0", "devin-c1"]);
+  });
+
+  test("a parent whose owner cannot be looked up keeps its child waiting, not let go", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: OLD });
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    devin.lookupDown = true;
+    const ctx = new FakeContext(devin);
+    for (let i = 0; i < 6; i++) await ctx.poll();
+    expect(ctx.failures).toEqual([]);
+    expect(readDevinCloudCursor(ctx.cursor).sessions["devin-p"]?.failures).toBeUndefined();
+    expect(readDevinCloudCursor(ctx.cursor).pending).toEqual(["devin-c"]);
+    devin.lookupDown = false;
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-c"]);
   });
 
   test("a rewind reads a parent that was let go, and its children, again", async () => {
