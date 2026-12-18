@@ -47,9 +47,9 @@ A session is read once it stops running and has new activity since it was last r
 session does not wake it or count as activity in Devin. Each read sends the whole session: it is
 appended to what is stored when it extends it, and replaces it when it does not.
 
-A session whose read fails is read again on the next poll. After 5 polls in a row it is let go,
-recorded in `seshi sync failed <id>` as `read_failed`, and read again once it has new activity
-(or after `seshi reprocess --source <id> --since <time>`).
+A session whose read fails is read again on the next poll. After 5 failed reads in a row it is
+let go, recorded in `seshi sync failed <id>` as `read_failed`, and read again once it has new
+activity (or after `seshi reprocess --source <id> --since <time>`).
 
 Devin's replay holds only the first 1,000 characters of a command's output, and for some edits
 only links to the files. By default the source stores that start, ending with a note that the
@@ -88,4 +88,5 @@ session `[capture] redact_tool_calls` names is stored with its tool calls redact
   recorded as GitHub's (`github.com/owner/name`).
 - Under `devin` as the agent, owned by `svc:<source id>`, with the member's name, Devin user id
   and, when their messages carry it, email as claims.
-- Devin's notices (a welcome, ACU resets, its session analysis) are left out, as for local Devin.
+- Devin's notices (a welcome, ACU resets, its session analysis), each a system step, as local
+  Devin's system messages are. A new notice alone does not send the session again.
