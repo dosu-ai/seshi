@@ -12,6 +12,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -210,6 +211,23 @@ describe.skipIf(windows)("install.sh", () => {
     expect(calls.find((c) => c.includes("http://127.0.0.1:9"))).toContain("--proto-redir =https");
     // wget, where there is no curl, follows no redirect from a plain mirror.
     expect(readFileSync(SCRIPT, "utf8")).toContain("wget --max-redirect=0 ");
+  });
+
+  it("refuses a file: mirror where there is wget but no curl, which it needs", async () => {
+    writeRelease(root, "1.2.3");
+    // wget, and what the script runs before it downloads.
+    const tools = join(dir, "tools");
+    mkdirSync(tools);
+    for (const name of ["mktemp", "rm"]) symlinkSync(Bun.which(name) as string, join(tools, name));
+    const calls = join(dir, "wget-calls");
+    fake("wget", `echo "$@" >> "${calls}"; exit 1`);
+    const ran = await install(["--base-url", base(), "--dir", join(dir, "bin")], {
+      shell: "/bin/sh",
+      env: { PATH: `${fakes}:${tools}` },
+    });
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain("a file: --base-url needs curl");
+    expect(existsSync(calls)).toBe(false);
   });
 
   it("refuses an archive that does not match SHA256SUMS and installs nothing", async () => {

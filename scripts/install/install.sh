@@ -130,8 +130,11 @@ download() {
       *) curl --proto-redir '=https' -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 "$1" -o "$2" ;;
     esac
   elif command -v wget >/dev/null 2>&1; then
+    # --https-only holds only for recursive downloads, and wget can't refuse a redirect to http
+    # alone (GitHub's downloads redirect), so from https it would follow one.
     case "$1" in
       [Hh][Tt][Tt][Pp][Ss]://*) wget --https-only -q --timeout=60 -O "$2" "$1" ;;
+      [Ff][Ii][Ll][Ee]:*) fail "a file: --base-url needs curl, which is not installed" ;;
       *) wget --max-redirect=0 -q --timeout=60 -O "$2" "$1" ;;
     esac
   else
