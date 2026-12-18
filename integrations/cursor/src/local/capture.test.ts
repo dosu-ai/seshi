@@ -108,6 +108,20 @@ describe("grok running Cursor's hooks", () => {
     expect(asked?.captures).toEqual([]);
   });
 
+  it("knows grok's log under GROK_HOME, with no other variable of grok's set", () => {
+    const moved = `/Users/dev/grok-home/sessions/%2FUsers%2Fdev%2Fcode%2Fapp/${id}/updates.jsonl`;
+    const stop = { ...grok, hook_event_name: "stop", transcript_path: moved, status: "completed" };
+    const withHome = { ...host, env: { GROK_HOME: "/Users/dev/grok-home" } };
+    expect(hookHandler(CURSOR_CAPTURE, "stop")?.parse(stop, withHome)?.ignored).toBe(
+      `cursor stop: ignored a call from grok (its log ${moved})`,
+    );
+    // Another file there, or the same path with GROK_HOME elsewhere, is not grok's log.
+    const other = { ...stop, transcript_path: moved.replace("updates.jsonl", "chat.jsonl") };
+    expect(hookHandler(CURSOR_CAPTURE, "stop")?.parse(other, withHome)?.ignored).toBeUndefined();
+    const elsewhere = { ...host, env: { GROK_HOME: "/Users/dev/other" } };
+    expect(hookHandler(CURSOR_CAPTURE, "stop")?.parse(stop, elsewhere)?.ignored).toBeUndefined();
+  });
+
   it("still takes Cursor's own calls, from grok's shell too", () => {
     expect(
       hookHandler(CURSOR_CAPTURE, "stop")?.parse(payload("stop"), host)?.ignored,

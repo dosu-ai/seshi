@@ -16,7 +16,7 @@
  * (`./results`). */
 
 import { existsSync, readdirSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 import {
   applyFileChanges,
   attachStatusLine,
@@ -25,6 +25,7 @@ import {
   captureCommandPrompt,
   commandLine,
   detachStatusLine,
+  expandTilde,
   type FileChange,
   type HookCapture,
   type HookHandler,
@@ -110,19 +111,27 @@ function resultHook(event: (typeof RESULT_EVENTS)[number]): HookHandler {
   };
 }
 
+/** Whether `path` is a grok log under `$GROK_HOME/sessions/`. */
+function inGrokHome(path: string, host: CaptureHost): boolean {
+  const home = host.env.GROK_HOME;
+  if (!home || basename(path) !== "updates.jsonl") return false;
+  const inside = relative(join(expandTilde(home, host.home), "sessions"), path);
+  return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside);
+}
+
 /** Why a call is from the grok CLI, which runs `~/.cursor/hooks.json` when its
  * `cursor_hook_entries` is on. grok sends Cursor's fields, its own session id as
- * `conversation_id`, with its log under `.grok/sessions/` (none before a prompt) and its session
- * in `GROK_SESSION_ID`. grok's own hooks capture it. */
-function fromGrok(
-  payload: unknown,
-  env: Readonly<Record<string, string | undefined>>,
-): string | undefined {
+ * `conversation_id`, with its log under `.grok/sessions/` or `$GROK_HOME/sessions/` (none before
+ * a prompt) and its session in `GROK_SESSION_ID`. grok's own hooks capture it. */
+function fromGrok(payload: unknown, host: CaptureHost): string | undefined {
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
   const object = payload as Record<string, unknown>;
   const path = stringField(object, "transcript_path");
-  if (path && /[\\/]\.grok[\\/]sessions[\\/]/.test(path)) return `its log ${path}`;
+  if (path && (/[\\/]\.grok[\\/]sessions[\\/]/.test(path) || inGrokHome(path, host))) {
+    return `its log ${path}`;
+  }
   const id = stringField(object, "conversation_id") ?? stringField(object, "session_id");
+  const env = host.env;
   if (env.GROK_HOOK_EVENT && id && id === env.GROK_SESSION_ID) {
     return "GROK_SESSION_ID names this session";
   }
@@ -156,7 +165,7 @@ const HOOKS: readonly HookHandler[] = [
 export const CURSOR_HOOKS: readonly HookHandler[] = HOOKS.map((handler) => ({
   ...handler,
   parse(payload, host) {
-    const grok = fromGrok(payload, host.env);
+    const grok = fromGrok(payload, host);
     if (grok)
       return {
         captures: [],
