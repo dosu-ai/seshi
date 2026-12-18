@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type CaptureHost, captureSkill, hookHandler, SKILL_MARKER } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -83,24 +83,14 @@ describe("Codex's turn and session hooks", () => {
 
   it("captures a subagent's own thread when it stops, under the main session until its rollout says", () => {
     const sub = hookHandler(CODEX_CAPTURE, "SubagentStop");
-    expect(
-      sub?.parse(
-        {
-          session_id: "t1",
-          agent_id: "t2",
-          agent_type: "worker",
-          agent_transcript_path: "/c/rollout-t2.jsonl",
-          cwd: "/w",
-        },
-        host,
-      ),
-    ).toEqual({
+    const sent = payload("subagent-stop");
+    expect(sub?.parse(sent, host)).toEqual({
       captures: [
         {
-          session_id: "t2",
-          transcript_path: "/c/rollout-t2.jsonl",
-          cwd: "/w",
-          parent_session_id: "t1",
+          session_id: "01a0ff75-1d42-7b13-9c5e-4f8a2b6d0e31",
+          transcript_path: sent.agent_transcript_path,
+          cwd: "/Users/dev/code/app",
+          parent_session_id: "01a0ff74-a68d-7ad0-83ee-80cf02c29b14",
           parent_stand_in: true,
         },
       ],
@@ -111,37 +101,43 @@ describe("Codex's turn and session hooks", () => {
     expect(() => sub?.parse({ session_id: "t1" }, host)).toThrow("agent_id");
   });
 
-  it("takes a subagent's own parent from its rollout, which a nested one's payload doesn't name", () => {
+  it("takes a nested subagent's parent from its rollout: the payload's session_id is the main session", () => {
     const sub = hookHandler(CODEX_CAPTURE, "SubagentStop");
-    const rollout = join(home, "rollout-2026-12-14T13-21-31-t3.jsonl");
-    const meta = { id: "t3", session_id: "t1", parent_thread_id: "t2", cwd: "/w" };
+    const sent = payload("subagent-stop-nested");
+    const parent = payload("subagent-stop").agent_id;
+    const rollout = join(home, basename(sent.agent_transcript_path));
+    const meta = { id: sent.agent_id, session_id: sent.session_id, parent_thread_id: parent };
     writeFileSync(
       rollout,
-      `${JSON.stringify({ type: "session_meta", payload: { ...meta, base_instructions: { text: "x".repeat(30_000) } } })}\n`,
+      `${JSON.stringify({ type: "session_meta", payload: { ...meta, cwd: sent.cwd, base_instructions: { text: "x".repeat(30_000) } } })}\n`,
     );
     const stop = (agent: string) =>
-      sub?.parse({ session_id: "t1", agent_id: agent, agent_transcript_path: rollout }, host);
-    expect(stop("t3")?.captures[0]).toEqual({
-      session_id: "t3",
+      sub?.parse({ ...sent, agent_id: agent, agent_transcript_path: rollout }, host);
+    expect(stop(sent.agent_id)?.captures[0]).toEqual({
+      session_id: "01a0ff75-3e87-7c24-a1d6-5b9c3e7f1a42",
       transcript_path: rollout,
-      parent_session_id: "t2",
+      cwd: "/Users/dev/code/app",
+      parent_session_id: parent,
     });
     // A rollout that is another thread's says nothing of this one's parent.
     expect(stop("t4")?.captures[0]).toMatchObject({
-      parent_session_id: "t1",
+      parent_session_id: sent.session_id,
       parent_stand_in: true,
     });
   });
 
   it("captures the rest of a session when it ends, marked final", () => {
     const end = hookHandler(CODEX_CAPTURE, "SessionEnd");
-    expect(
-      end?.parse(
-        { session_id: "t1", transcript_path: "/c/r.jsonl", cwd: "/w", reason: "other" },
-        host,
-      ),
-    ).toEqual({
-      captures: [{ session_id: "t1", transcript_path: "/c/r.jsonl", cwd: "/w", final: true }],
+    const sent = payload("session-end");
+    expect(end?.parse(sent, host)).toEqual({
+      captures: [
+        {
+          session_id: "01a0ff74-a68d-7ad0-83ee-80cf02c29b14",
+          transcript_path: sent.transcript_path,
+          cwd: "/Users/dev/code/app",
+          final: true,
+        },
+      ],
     });
   });
 });
