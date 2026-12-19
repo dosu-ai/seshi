@@ -298,11 +298,7 @@ jobs:
         env:
           KIT_IMAGE_REPOSITORY: seshi-smoke
           KIT_IMAGE_TAG: latest
-      # The Docker Sandboxes kit (deploy/sandbox/), built through its own frontend (including a
-      # multi-platform amd64/arm64 OCI layout whose descriptor annotations are compared in full
-      # against seshi-sandbox-kit.yaml) and laid over a stand-in agent image, against the Docker
-      # kit's server. This checkout's seshi replaces the release the kit pins, so a capture change
-      # is tested before it ships.
+      # Build the sandbox kit (both platforms) and smoke-test it with this checkout's seshi.
       - name: The Docker Sandboxes kit, with this image's seshi
         run: sh scripts/sandbox-kit-smoke.sh
         env:
@@ -746,11 +742,7 @@ jobs:
           subject-digest: ${{ steps.push-sql.outputs.digest }}
           push-to-registry: true
 
-  # The Docker Sandboxes kit (deploy/sandbox/seshi-sandbox-kit) as an image beside the
-  # server's, so `sbx run claude --kit ghcr.io/<repo>-sandbox-kit:X.Y.Z` needs no checkout. At
-  # the release's tag the descriptor's version default is this release and the Dockerfile pins
-  # its Linux archive SHA-256 digests (written during release), which the build checks along with
-  # SHA256SUMS.
+  # Publish ghcr.io/<repo>-sandbox-kit for linux/amd64 and linux/arm64 from the release tag.
   sandbox-kit:
     needs: release
     if: needs.release.outputs.released == 'true'

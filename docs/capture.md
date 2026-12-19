@@ -81,7 +81,7 @@ Capture works without the TUI plugin; the TUI plugin is only required for the st
 
 ## Docker Sandboxes
 
-For Claude Code and Codex running inside [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`), use the [Docker Sandboxes kit](../deploy/sandbox/README.md) (`deploy/sandbox/`). The kit installs capture hooks on sandbox creation, signs in with a device token on boot or via `seshi-sandbox login`, adds the network rule for your Seshi server, and flushes queued sessions before `sbx rm`.
+For Claude Code and Codex running inside [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`), use the [Docker Sandboxes kit](../deploy/sandbox/README.md) (`deploy/sandbox/`). The kit installs capture hooks on sandbox creation, signs in with a device token on boot or via `seshi-sandbox login`, adds the network rule for your Seshi server, and `seshi-sandbox flush` sends what is queued before you remove the sandbox ([Removing a sandbox](../deploy/sandbox/README.md#removing-a-sandbox)).
 
 ## The GitHub Copilot app
 

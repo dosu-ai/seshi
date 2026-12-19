@@ -1,52 +1,17 @@
 #!/bin/sh
-# Builds the Docker Sandboxes kit (deploy/sandbox/seshi-sandbox-kit) through its real build
-# frontend, lays it over a stand-in agent image the way a sandbox composes a mixin, and checks
-# it the way a sandbox would run it, against the Docker kit's server (deploy/compose/):
+# Builds deploy/sandbox/seshi-sandbox-kit through its real frontend, checks multi-platform OCI
+# descriptor annotations, overlays it onto a stand-in agent image, and runs end-to-end capture,
+# sign-in, security repair, redaction, and flush checks against deploy/compose/.
 #
-# - the kit builds for linux/amd64 and linux/arm64 (either as a published KIT_IMAGE or as a
-#   local multi-platform OCI layout) and every Linux platform manifest carries a kit descriptor
-#   annotation matching deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml in full;
-# - the install hook adds seshi's hooks beside the ones the stock claude and codex kits write,
-#   twice without duplicates, with the shared skills folders mounted read-only, and prints one
-#   verdict line per agent;
-# - `seshi-sandbox status` exits non-zero before sign-in, when hooks are missing, or while
-#   capture is off or paused, and 0 once hooks are installed, capture is on and sign-in succeeds;
-# - the startup hook signs in with a device token, refuses org-key sign-in without failing
-#   sandbox creation, and warns when --server and --host do not match;
-# - `seshi-sandbox login` signs in with a token on stdin, and the next boot keeps that sign-in;
-#   neither takes a listener that is not a seshi server (no owner in `seshi whoami`) for one,
-#   and `status` fails for one signed in by hand;
-# - an admin token, on stdin, in SESHI_TOKEN or signed in by hand, is not kept: login and start
-#   sign it out and remove it, and status fails on it; signed in by hand to the same server
-#   under its IP address, it moves seshi's default server, so status and flush fail until the
-#   next boot signs it out and makes the kit's server the default again;
-# - a refusal is explained by where the token came from (typed in, or the proxy's SESHI_TOKEN);
-# - a Claude Code session with a planted secret reaches the server already redacted, so the
-#   server finds nothing left to redact;
-# - `seshi-sandbox flush` refuses to run as root, refuses a different signed-in profile for the
-#   same uid, refuses a sign-in the kit never made, fails while the server is down, fails when a
-#   short session is held (`too small yet`), fails when a session is permanently refused, and
-#   leaves nothing queued when everything succeeds;
-# - after a `seshi login` by hand at another URL moved the default, `seshi-sandbox login` signs
-#   that out before signing in, stops the hook's uploader, and flush names that URL until
-#   `--moved-ok`; a sign-in stored with SESHI_SERVER alone fails status and flush, and `start`
-#   signs it out;
-# - neither hook fails when the server cannot be reached, login retries log only the first and
-#   last failure, and a missing `timeout` binary is noted once.
-#
-# It needs no `sbx`, so it cannot check what only a sandbox does: the network rule, the
-# credential proxy, or the hooks' environment. deploy/sandbox/README.md lists those checks.
+# It needs no `sbx`, so it cannot check the network rule, credential proxy, or hooks' trimmed
+# environment (deploy/sandbox/README.md lists those manual checks).
 #
 #   sh scripts/sandbox-kit-smoke.sh
 #
-# Env: KIT_IMAGE_REPOSITORY and KIT_IMAGE_TAG pick the server image (default: the one
-# deploy/compose/compose.yaml pins). SESHI_IMAGE, when set, is an image whose
-# /usr/local/bin/seshi replaces the kit's (CI tests this checkout's seshi with it). KIT_IMAGE,
-# when set, is a kit image to test instead of building one (verify-sandbox-kit pulls the
-# published kit). EXPECT_VERSION, when set, is the version `seshi --version` must report
-# (default: packages/ts/model/package.json's version).
-# Needs docker with buildx, docker compose, jq and openssl. Everything it starts has a random
-# name and is removed afterwards.
+# Env: KIT_IMAGE_REPOSITORY and KIT_IMAGE_TAG pick the server image (default: deploy/compose/compose.yaml).
+# SESHI_IMAGE replaces /usr/local/bin/seshi in the kit (CI uses it to test this checkout).
+# KIT_IMAGE tests a published kit instead of building one. EXPECT_VERSION checks `seshi --version`.
+# Needs docker with buildx, docker compose, jq, and openssl.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -253,7 +218,10 @@ RUN mkdir -p /home/agent/.claude /home/agent/.codex /home/agent/.agents /home/ag
 EOF
 set -- --build-context "kit=docker-image://$KIT"
 if [ -n "${SESHI_IMAGE:-}" ]; then set -- "$@" --build-context "seshi=docker-image://$SESHI_IMAGE"; fi
-docker buildx build --load --progress quiet -t "$TEST_IMAGE" "$@" . >/dev/null
+# Use the active Docker context's local `docker`-driver builder so `docker-image://` resolves
+# locally loaded images even when CI activates a `docker-container` builder.
+DOCKER_BUILDER=$(docker context show 2>/dev/null || echo default)
+docker buildx build --builder "$DOCKER_BUILDER" --load --progress quiet -t "$TEST_IMAGE" "$@" . >/dev/null
 
 echo "== start the server"
 compose up -d --wait --wait-timeout 180
@@ -441,10 +409,6 @@ as_agent HOME=/tmp/admin-ip seshi-sandbox status >/dev/null ||
   fail "status failed once the boot made $SERVER the default again"
 
 echo "== a sign-in that moved the default is repaired: its uploader stopped, its server named"
-# `seshi login` by hand at the server's IP address with an admin token moves the default there,
-# and a hook session starts an uploader that keeps sending there with it. seshi-sandbox login
-# must sign that out before `seshi login` moves the default back, stop the uploader, and flush
-# must name the server the earlier sessions went to until told it is known.
 moved_uploader() {
   # shellcheck disable=SC2016 # expanded inside the container
   as_agent sh -c 'for d in /proc/[0-9]*; do
@@ -637,7 +601,7 @@ SERVER_COUNT=$(admin sessions show claude-code "$SESSION" --owner "$OWNER" --jso
 [ "$SERVER_COUNT" = 0 ] || fail "the token reached the server unredacted ($SERVER_COUNT found there)"
 echo "stored with $(echo "$EXPORT" | grep -o 'redacted:[a-z-]*' | sort -u | tr '\n' ' ')"
 
-echo "== flush fails when a short session is held (too small yet)"
+echo "== flush fails when a short session is held (too short yet)"
 SHORT_SESSION=5e551e00-0000-4000-8000-$(openssl rand -hex 6)
 SHORT_TRANSCRIPT="/home/agent/.claude/projects/-home-agent-work/$SHORT_SESSION.jsonl"
 jq -nc --arg s "$SHORT_SESSION" --arg ts "$NOW" '
@@ -648,10 +612,10 @@ jq -nc --arg s "$SHORT_SESSION" --arg ts "$NOW" '
 ' | as_agent sh -c "cat >'$SHORT_TRANSCRIPT'"
 if as_agent seshi-sandbox flush >short.out 2>&1; then
   cat short.out
-  fail "flush reported success even though a short session is held (too small yet)"
+  fail "flush reported success even though a short session is held (too short yet)"
 fi
 grep -q "$SHORT_SESSION" short.out || fail "flush did not list the held session: $(cat short.out)"
-grep -q 'too small yet' short.out || fail "flush did not explain the session is too small yet: $(cat short.out)"
+grep -q 'too short yet' short.out || fail "flush did not explain the session is too short yet: $(cat short.out)"
 if admin sessions show claude-code "$SHORT_SESSION" --owner "$OWNER" >/dev/null 2>&1; then
   fail "short session unexpectedly reached the server"
 fi
@@ -747,12 +711,8 @@ printf '%s\n' "$NO_TO_OUT" | grep -q 'attempt 2' ||
   fail "missing-timeout scenario did not retry to attempt 2: $NO_TO_OUT"
 
 echo "== flush fails when a session is permanently refused"
-# The kit uploads only with a device token, and a device token may upload, so the refusal here
-# is seshi's own: a Stop event that names one session but points at another's transcript is
-# refused for good (not_a_transcript). After daemon --once records the permanent refusal, a
-# second daemon --once reports queued 0, failed 0; flush must still catch the refused session and
-# exit non-zero. A sign-in that is not a device token (a read-only service token signed in by
-# hand) does not get that far: flush refuses before it uploads anything.
+# A Stop event pointing at another session's transcript triggers permanent `not_a_transcript`
+# refusal, which `daemon --once` stops retrying; `flush` must still catch it.
 as_agent sh -c 'mkdir -p /tmp/refused/.claude/projects/-home-agent-work'
 as_agent HOME=/tmp/refused seshi-sandbox setup >/dev/null
 RO_TOKEN=$(admin tokens create service --service smoke-ro --scope sessions:read --expires 1d --json |

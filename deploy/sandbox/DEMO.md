@@ -83,16 +83,16 @@ the run made:
   someone else left under the same project name; anything there without the label stays, and
   is named on screen. When nothing carries the label, it removes nothing and says so;
 - the template tags, once the sandbox is gone, each only while it still names the image id
-  recorded for it, and only if it is one of the tags the run saw `sbx env run` add (kept in
-  the run's folder as `templates.added`; a `run.env` edited to name another makes `reset` stop),
-  with `sbx template rm`, which takes the tag off and leaves any other tag on the same image. A
-  tag that names another image now is left alone. `sbx` does not say which build made a tag,
-  so a tag another build added while the run's `sbx env run` ran is taken for the run's, and a
-  run stopped inside `sbx env run` records none: `sbx template ls` lists what is left, and `sbx
-  template rm` removes it. The tags are not the run's alone either: `sbx` names them after the
-  kit folder and its arguments, so another sandbox built from the same kit folder with the same
-  arguments while the run's sandbox exists uses the same tags, and `reset` removes them under
-  it (that sandbox keeps running; `sbx` builds them again the next time it needs them).
+  recorded for it, and only if `run-<run id>/templates.added` recorded it during `sbx env run`
+  (a `run.env` edited to name another makes `reset` stop). `sbx template rm` removes only that
+  tag and leaves other tags on the same image; a tag that now points to another image is left
+  alone.
+
+  Two edge cases apply to template tags because `sbx` does not report which build created them:
+  a tag added by another build while `sbx env run` ran is treated as this run's (and a run
+  interrupted inside `sbx env run` records none; check `sbx template ls`), and another sandbox
+  built from the same kit folder and arguments shares those tag names (`reset` removes the tags
+  while that sandbox keeps running, and `sbx` rebuilds them when needed).
 
 Each item leaves `run.env` once it is gone; something that fails a check is left alone, named on
 screen, and stays in `run.env`, so `reset` can run again once you have looked, and takes up only
@@ -140,7 +140,7 @@ set openai --oauth`. `demo.sh` drives the Claude sandbox only.
   hook status, whether capture is on, the server, and the sign-in state.
 - Scene 3 prints "Claude failed" or fails: sign Claude in again (`sbx exec -it <sandbox> claude`,
   then `/login`), then run `demo.sh` again.
-- Scene 4 times out: `sbx exec <sandbox> -- seshi capture status`. "Too small yet" means the
-  session held under 2,000 characters after redaction, and seshi kept it back.
+- Scene 4 times out: `sbx exec <sandbox> -- seshi capture status`. "Too short yet" means the
+  session held under 500 characters after redaction, and seshi kept it back.
 - `seshi` hangs over SSH: a keychain prompt is waiting. Run `security
   unlock-keychain ~/Library/Keychains/login.keychain-db`, then run `demo.sh` again.

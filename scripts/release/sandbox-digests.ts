@@ -5,12 +5,13 @@
 
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { targetById } from "./targets";
 
 export const SANDBOX_KIT_DOCKERFILE =
   "deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.dockerfile";
 
-export const AMD64_ARCHIVE = "seshi-linux-x64.tar.gz";
-export const ARM64_ARCHIVE = "seshi-linux-arm64.tar.gz";
+export const AMD64_ARCHIVE = targetById("linux-x64").asset;
+export const ARM64_ARCHIVE = targetById("linux-arm64").asset;
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const AMD64_PIN = /^(ARG SESHI_SHA256_AMD64=)[0-9a-f]{64}$/gm;

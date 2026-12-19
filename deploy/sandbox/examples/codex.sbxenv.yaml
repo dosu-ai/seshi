@@ -6,7 +6,8 @@
 #     sbx exec -i seshi-codex -- seshi-sandbox login --server=http://host.docker.internal:7200
 #   sbx env run deploy/sandbox/examples/codex.sbxenv.yaml
 #
-# For a server elsewhere (always include the port, e.g. :443 for HTTPS):
+# For a server elsewhere (always include the port, e.g. :443 for HTTPS), with the device token
+# kept on the host by `sbx secret set seshi`:
 #
 #   sbx env run deploy/sandbox/examples/codex.sbxenv.yaml \
 #     --env-arg server=https://seshi.example.com --env-arg host=seshi.example.com:443

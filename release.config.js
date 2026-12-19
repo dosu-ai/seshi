@@ -7,8 +7,8 @@
  *    repository's one version: what traces record as their normalizer, what /healthz and
  *    `seshi --version` report), bun.lock, the Python client's `__version__`, the image tag
  *    deploy/compose/compose.yaml pins, the OpenTofu release pins in deploy/tofu and the seshi
- *    release the Docker Sandboxes kit (deploy/sandbox/) installs; scripts/release/build.ts cross-compiles `seshi`
- *    for every target (scripts/release/targets.ts) into dist/release/: one archive per target,
+ *    release the Docker Sandboxes kit (deploy/sandbox/) installs; scripts/release/build.ts
+ *    cross-compiles `seshi` for every target (scripts/release/targets.ts) into dist/release/: one
  *    install.sh, install.ps1, the Cursor extension's .vsix and SHA256SUMS. @semantic-release/git commits the version files.
  * 2. The tag `vX.Y.Z` is pushed, and the GitHub release is published with those assets. The
  *    install scripts download from it, and `…/releases/latest/download/install.sh` is a stable

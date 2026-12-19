@@ -1,8 +1,5 @@
 # syntax=docker/sandbox-kit:3@sha256:fcd2684c83ae7b17dd4b757d8ff1ab207908453cd457e013c21cc574fd6e20cd
-# seshi for Docker Sandboxes: a mixin for the stock claude and codex agents. It installs a
-# released seshi, hooks it into the agents when the sandbox is created, and keeps it signed in
-# on every boot, so every session the agent runs is captured, redacted in the sandbox, and
-# uploaded to a seshi server. deploy/sandbox/README.md explains each part.
+# See deploy/sandbox/README.md.
 schemaVersion: "3"
 kind: mixin
 displayName: seshi session capture
@@ -14,10 +11,7 @@ licenses: [MIT]
 
 args:
   version:
-    # The seshi release this kit installs. scripts/release-version.ts rewrites it, and the
-    # pattern that admits only it, with each release, so the kit at tag vX.Y.Z installs seshi
-    # X.Y.Z. The Dockerfile checks the archive against the digests committed for that release
-    # alone, so no other version is offered: another release needs that release's kit.
+    # scripts/release-version.ts rewrites this and the pattern; the Dockerfile pins only this release's digests.
     default: "0.61.0"
     pattern: '^0\.61\.0$'
     description: seshi release to install (this kit's release only)

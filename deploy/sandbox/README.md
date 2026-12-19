@@ -148,94 +148,43 @@ SHA-256 digests in `seshi-sandbox-kit.dockerfile` and `SHA256SUMS` when the kit 
 `seshi-sandbox`, a small script that runs at these points:
 
 - **When the sandbox is created**, `seshi-sandbox setup` runs `seshi capture install` for
-  Claude Code and Codex, after the agent's own setup has written its settings. seshi's hooks go
-  beside the hooks Docker's agent kits add for the desktop app, and Codex's `notify` program
-  runs after seshi's. It also sets `keychain = false`, so credentials go in a 0600 file: a
-  sandbox has no keychain. Afterwards it queries `seshi capture status --json` and prints one
-  verdict line per agent (`hooks ok:` or `hooks MISSING:`), so a real hook-install failure is
-  never masked by an unrelated exit status.
-- **Every time the sandbox boots**, `seshi-sandbox start` repeats the install (the agent's own
-  setup rewrites its settings when the sandbox is recreated) and warns immediately if `server`
-  and `host` do not match. If the sandbox is already signed in to `server` (an earlier boot, or
-  `seshi-sandbox login`), it keeps that sign-in. Otherwise it signs in with `SESHI_TOKEN`
-  (`seshi login --token -`, device tokens only). A sign-in counts only when `seshi whoami
-  --server <server>` (that server by name, whatever `SESHI_SERVER` or the CLI config say)
-  then names an owner there and the credential is a device token (`identity.kind` `device`, an
-  `identity.role` other than `admin`, and an `identity.scopes` list with nothing beyond
-  `sessions:write`, `sessions:read` and `search`). The helper reads those fields by their place
-  in the JSON, and a field that is missing, there twice, of the wrong type, or holding an escape
-  counts against the sign-in. If not, it signs out of that server (`seshi logout --server
-  <server>`, and no other), which removes the stored credential, so the uploader never sends sessions to some
-  other listener on the port and the sandbox keeps nothing that can mint tokens or delete
-  sessions. A sign-in to `server` made by hand with anything else (an admin token, say) is
-  signed out the same way, and so is one at seshi's default server (`SESHI_SERVER`, else
-  `server` in the CLI's `config.toml`), which a `seshi login` by hand moves to the server it
-  signs in to. It records the signed-in server and owner beside the capture state, and makes
-  that server seshi's default in `config.toml`, because the capture hooks' uploader sends to the
-  default. It also signs out of every other server seshi keeps a sign-in for (the servers in
-  `logins.json` beside `config.toml`): `SESHI_SERVER=<other> seshi login` stores one without
-  touching `config.toml`, and a hook run with that variable would upload there. A background
-  uploader a hook started keeps the server and credential it read when it started, so after a
-  sign-in the helper keeps, any running one is stopped (after its pass) and the next hook starts
-  one that reads them again. The uploader is the `/usr/local/bin/seshi` program itself
-  (`/proc/<pid>/exe`), run as `seshi daemon` by the same user with the same state folder; a
-  service's `seshi daemon --keep-alive`, a look-alike, or another user's is left alone. Each
-  server the hooks may have sent sessions to before such a repair (a stray signed out, another
-  sign-in removed, or the default moved away from it) is written down beside the capture state
-  for `flush`. Its own `seshi daemon --once`, which sends what an earlier run left
-  queued, runs with `SESHI_SERVER` set to the checked server. When it refuses a token, it puts `config.toml`'s
-  `server` back as it was before the sign-in (or leaves none). It runs in the background, so
-  an unreachable server never holds up the agent: each attempt is bounded by `timeout` (GNU
-  coreutils, verified present in both stock `docker.io/sbx/claude` and `docker.io/sbx/codex`
-  images; if `timeout` is absent on another base image, `seshi-sandbox` logs that once and
-  still enforces the ~15-minute wall-clock deadline between tries), logging the first and last
-  failure while sessions wait in the queue. If the server refuses the credential, it stops at
-  once and says why: over `http://` on `sbx` 0.55 and later the token in `SESHI_TOKEN` is the
-  proxy's placeholder, and the message says how to sign in inside the sandbox. `sbx exec <name> -- seshi-sandbox start
-  --server=<url>` tries again by hand.
+  Claude Code and Codex after the agent's own setup has written its settings. Seshi's hooks go
+  beside Docker's agent hooks, and Codex's `notify` program runs after seshi's. It sets
+  `keychain = false` in `config.toml` to skip the one-time keychain migration check
+  ([Credential storage](../../docs/config.md#credential-storage)), since a sandbox has no
+  keychain. It then queries `seshi capture status --json` and prints one verdict line per agent
+  (`hooks ok:` or `hooks MISSING:`).
+- **Every time the sandbox boots**, `seshi-sandbox start` repeats the hook install, warns if
+  `server` and `host` disagree, and ensures the sandbox is signed in to `server` with a device
+  token for the recorded owner (keeping a valid existing sign-in, or signing in with
+  `SESHI_TOKEN` with bounded retries over up to 15 minutes). Any non-device credential or sign-in
+  to another server is signed out, `config.toml`'s default `server` is pinned to the checked
+  server, any stale background uploader is stopped, and queued sessions are drained to that
+  server. If the signed-in owner differs from the recorded sandbox owner, `start` refuses to
+  overwrite the profile or drain the queue. It runs in the background and always exits 0 so an
+  unreachable server never blocks sandbox startup.
 - **When you sign in by hand**, `seshi-sandbox login --server=<url>` reads a device token on
-  stdin, signs out of anything at seshi's default server that is not a device token (before
-  `seshi login` moves the default), signs in once with the same checks, makes that server the
-  default and signs out of other servers the same way, stops a running uploader, and sends what
-  is queued. If the sandbox profile already recorded another owner, both `start` and `login`
-  refuse to overwrite it or drain queued sessions under the new owner; flush or discard pending
-  sessions as the original owner first, or pass `--replace-owner` to `seshi-sandbox login` to
-  switch owners explicitly. It exits non-zero if
-  the sign-in fails; a token the server refuses is one it does not know, or one that has
-  expired or been revoked, and the message says how to make a new one.
-- **On demand**, `seshi-sandbox status` checks `seshi capture status --json` for each detected
-  agent's hooks and for capture being on (not turned off with `seshi capture off`, and not
-  paused), and makes the same sign-in check as `start`, for the server and owner the helper last
-  signed in with (recorded beside the capture state): `seshi whoami --server <server>` must name
-  that owner, and the credential must be a device token. Then it checks the sign-in the capture
-  hooks use: `seshi whoami --json` with no `--server` (and, when `SESHI_SERVER` or
-  `SESHI_MANAGED_CONFIG` is set, again without them, for `config.toml`'s `server`) must be that
-  same server, with a device token, and `logins.json` must list no sign-in to another server. Server URLs match
-  when they differ only by a trailing slash; the same server under another URL (its IP address
-  for its host name, say) is another sign-in to seshi, and fails. It exits 0 only when all
-  detected agents have hooks installed, capture is on, and those checks pass; it changes
-  nothing, so a credential it refuses stays until you sign out (or the next boot signs it out).
-- **Before the sandbox is removed**, `seshi-sandbox flush` verifies that the current user owns
-  the capture state, makes the same sign-in checks as `status` for the server the capture state
-  records (a device token for the recorded owner there, and the hooks' default sign-in the same
-  server, and no sign-in to another), warns if hooks are missing, and then, with `SESHI_SERVER`
-  set to that server, runs `seshi upload --since 36500d --json` (every transcript the agents
-  wrote, however old, so one no hook queued is not missed; failing on a non-zero
-  exit or any refused upload), stops any running background uploader, and exits 0 only when a full
-  `seshi daemon --once` pass left nothing queued or failed, and a second `seshi upload` after that
-  pass finds nothing permanently refused or held locally (such as a short session `too small yet`
-  for the server's filter). If `login` or `start` ever repaired the sign-in, it names each server
-  the hooks may have sent sessions to before that, and exits 1 until `flush --moved-ok` says you
-  know. See
+  stdin, validates it in a temporary staging config directory before saving it, pins `server` as
+  seshi's default, signs out of other servers, stops any running uploader, and drains the queue.
+  If the token is not a device token, fails `whoami`, or belongs to a different owner than the
+  recorded sandbox profile, `login` exits 1 without overwriting the existing sign-in or
+  `config.toml`. Pass `--replace-owner` to switch owners explicitly after flushing or discarding
+  the prior owner's pending sessions.
+- **On demand**, `seshi-sandbox status` checks that every detected agent's hooks are installed,
+  capture is on (not off or paused), `seshi whoami --server <server>` passes the device-token
+  check for the recorded owner, the capture hooks' default sign-in (`config.toml` plus any
+  `SESHI_SERVER` or `SESHI_MANAGED_CONFIG` override) targets the same server, and `logins.json`
+  lists no sign-in to another server. It changes nothing and exits 0 only when all checks pass.
+- **Before the sandbox is removed**, `seshi-sandbox flush` verifies capture-state ownership and
+  runs the same sign-in checks as `status`. With `SESHI_SERVER` pinned to the recorded server, it
+  sweeps all transcripts (`seshi upload --since 36500d --json`), stops any running uploader,
+  drains the queue with `seshi daemon --once`, and sweeps again. It exits 0 only when nothing is
+  queued, failed, permanently refused, held locally (such as `too short yet`), or skipped due to
+  a read error. If a prior repair moved away from another server, `flush` names those servers
+  and exits 1 until you run `seshi-sandbox flush --moved-ok`. See
   [Removing a sandbox](#removing-a-sandbox).
 
 `setup` and `start` always exit 0: they print what went wrong, and the sandbox starts anyway.
-In particular, `sbx` mounts the shared skills folders read-only, so `seshi` releases before
-[#59](https://github.com/dosu-ai/seshi/pull/59) (including `0.33.0`) print an `EROFS` skill error
-and exit 1 from `seshi capture install` after writing the hooks. `seshi-sandbox setup` logs that
-exit and verifies each agent's hooks via `seshi capture status --json` so sandbox creation still
-succeeds and capture works; a clean exit 0 from `seshi capture install` needs a `seshi` release
-containing #59.
 
 ## The kit's arguments
 
@@ -292,16 +241,24 @@ the server they sign in to or at seshi's default server, and of any sign-in to a
 Everything the kit uploads goes to the server it checked: its own `seshi upload` and `seshi
 daemon` run with `SESHI_SERVER` set to it, and it is the default the capture hooks upload to.
 
-| Credential | What someone in control of the sandbox can do while the sandbox runs |
-| --- | --- |
-| A device token | Upload sessions as that token's owner; **list, read, and export** that owner's own sessions; **change the visibility** (`org` / `owner`) of that owner's own sessions; and **retract** sessions uploaded from this sandbox (tombstoning them with the per-session retraction secret kept in `state.json`, whenever `capture.allow_retract` is enabled — the server default; set `capture.allow_retract = false` in the server's main config file to disable retraction). Device tokens carry `sessions:write` and cannot delete other sessions without their retraction secret, read other owners' sessions, search across the org, or mint tokens |
+What someone in control of a sandbox with a device token can do while the sandbox runs:
+
+- Upload sessions as that token's owner.
+- List, read, and export that owner's own sessions.
+- Change the visibility (`org` or `owner`) of that owner's own sessions.
+- Retract sessions uploaded from this sandbox using the per-session retraction secret in
+  `state.json`, whenever `capture.allow_retract` is enabled (the server default; set
+  `capture.allow_retract = false` in the server's config file to disable retraction).
+
+Device tokens carry `sessions:write` and cannot delete other sessions without their retraction
+secret, read other owners' sessions, search across the org, or mint tokens.
 
 Signed in inside the sandbox, the token itself is in the sandbox, so someone in control of it
 can also copy the token and use it from anywhere that reaches the server until it expires or
 you revoke it. Kept on the host, it is usable only through the proxy, and only while the
 sandbox runs.
 
-**Recommended practice:**
+### Recommended practice
 
 - **Use a dedicated per-sandbox owner** (for example `you+sbx@example.com` or
   `you+sbx-project@example.com`) rather than your main laptop owner. Because a device token can
@@ -309,26 +266,18 @@ sandbox runs.
   compromised sandbox cannot read or alter your laptop's sessions.
 - **Keep the token short-lived** (`--expires 1d` or `7d`) and revoke it when you are done with
   `seshi tokens revoke <id>`, whether or not it was ever in the sandbox.
-- **Never store the org key in `sbx secret set seshi`, and never sign in with it.** Org-key mode
-  is omitted from this kit, and `seshi-sandbox` always signs in with `seshi login --token -`
-  (without `X-Seshi-User`), which the server rejects for an org key with exit 5. However, that
-  check is only a guardrail against misconfiguration, **not** an enforcement boundary: because
-  the `sbx` host proxy injects whatever secret is stored under `seshi` on every request to
-  `host`, a compromised or prompt-injected agent can send its own requests with `X-Seshi-User`
-  set to any owner, read every owner's sessions (including owner-only ones), upload as anyone,
-  and change visibility — and the org key cannot be revoked per sandbox. Check which `seshi`
-  secrets exist with `sbx secret ls` (and `sbx secret ls --sandbox <name>` for sandbox-scoped
-  secrets); because `sbx` does not print secret values back, overwrite `seshi` with
-  `sbx secret set seshi` using a fresh device token if there is any doubt about what was stored.
+- **Never store the org key in `sbx secret set seshi`, and never sign in with it.** See the
+  [org-key warning above](#keeping-the-token-on-the-host): `seshi-sandbox` rejects org keys as a
+  guardrail, but the host proxy still injects whatever secret is stored under `seshi` on every
+  request to `host`.
 
-**Trust boundary (not a tamper-proof audit trail):** capture hooks and the uploader run as
-`agent`, the same user the AI agent runs as inside the sandbox. A compromised or prompt-injected
-agent can disable capture (`seshi capture off`), edit or remove hook entries, or modify/drop
-queued transcripts before upload. The stock agent images also give `agent` passwordless `sudo`,
-so it can replace the root-owned `/usr/local/bin/seshi` and `seshi-sandbox` themselves,
-including the `flush` that `flush && sbx rm` relies on: a compromised agent can make `flush`
-report success with sessions left behind. Treat this kit as best-effort session capture, not a
-tamper-proof security audit log.
+Capture hooks and the uploader run as `agent`, the same user the AI agent runs as inside the
+sandbox. A compromised or prompt-injected agent can disable capture (`seshi capture off`), edit
+or remove hook entries, or change or drop queued transcripts before upload. The stock agent
+images also give `agent` passwordless `sudo`, so it can replace `/usr/local/bin/seshi` and
+`seshi-sandbox` themselves, including the `flush` that `flush && sbx rm` relies on: a
+compromised agent can make `flush` report success with sessions left behind. Treat this kit as
+best-effort session capture, not a tamper-proof security audit log.
 
 ## Removing a sandbox
 
@@ -337,7 +286,7 @@ queued. `sbx rm` deletes it, with any session the uploader has not sent yet. Eac
 is uploaded within seconds, so what is at risk is the last turn, or everything while the server
 is unreachable. Before flushing, finish the active agent turn and stop the agent from starting
 new turns (a turn that finishes after `flush` and before removal can be lost). Then flush first
-(as the `agent` user — `flush` refuses to run as another user such as `root`), and remove the
+(as the `agent` user; `flush` refuses to run as another user such as `root`), and remove the
 sandbox only if the flush succeeds:
 
 ```sh
@@ -351,9 +300,10 @@ that the capture hooks' default sign-in is that same server, then, sending only 
 `seshi upload --since 36500d --json`, drains the queue with `seshi daemon --once`, then runs the
 same upload again to see what is still held. It exits 1,
 and the `&&` keeps the sandbox, if any session is still queued, held locally below the server's
-minimum size filter (`too small yet` — `flush` lists held sessions; run
-`seshi capture off --session <id>` if you intentionally want to discard a tiny session before
-removing the sandbox), permanently refused by the server, or the server cannot be reached.
+minimum size filter (`too short yet`; `flush` lists held sessions, and you can run
+`seshi capture off --session <id>` if you intentionally want to discard a short session before
+removing the sandbox), skipped due to a read error, permanently refused by the server, or the
+server cannot be reached.
 
 It also exits 1 when the sign-in was ever repaired: a `seshi login` by hand had moved the
 default, or left an admin token or a sign-in to another server, and a later `seshi-sandbox
@@ -423,23 +373,14 @@ sh scripts/sandbox-kit-smoke.sh
 ```
 
 The build runs the kit's own digest-pinned frontend (`docker/sandbox-kit:3@sha256:…`), which
-checks the descriptor. The smoke test needs no `sbx`. It builds a multi-platform (`amd64`/`arm64`)
-OCI layout and checks every platform manifest's descriptor annotation against
-`seshi-sandbox-kit.yaml`, then lays the kit over a stand-in agent image with the settings
-Docker's agent kits write and the shared skills folders mounted read-only. Then it runs both hooks
-against the server kit, checks `seshi-sandbox status` (including with capture off or paused),
-signs in both ways (`start` with `SESHI_TOKEN`, and `login` with a token on stdin, which a boot
-then keeps), refuses a listener that is not a seshi server (in `status` too, after a sign-in
-by hand), signs out of and removes an admin token however it was signed in, explains a refusal
-by where the token came from, plants a fake GitHub token in a
-Claude Code session, and checks that the session arrives with the token already redacted in
-the sandbox. It also checks that `flush` refuses root and mismatched same-uid profiles, fails on
-held (`too small yet`) sessions, fails while the server is stopped, fails on permanently refused
-sessions, and succeeds once everything is uploaded, and that org-key sign-in is refused. CI runs
-it on every change, with that change's seshi in place of the release.
+checks the descriptor. The smoke test needs no `sbx`: it builds a multi-platform (`amd64`/`arm64`)
+OCI layout and verifies every platform manifest's descriptor annotation against
+`seshi-sandbox-kit.yaml`, then overlays the kit onto a stand-in agent image and runs the hooks,
+sign-in/repair paths, planted-secret redaction, and `flush` checks against the Compose kit. CI
+runs it on every change with that change's `seshi` in place of the release.
 
-Only a real sandbox can check the network rule, the credential proxy and the hooks' trimmed
-environment. Check those by hand when the kit changes (last checked with `sbx` 0.55.0):
+Only a real sandbox can check the network rule, the credential proxy, and the hooks' trimmed
+environment. Check those by hand when the kit changes (last checked with `sbx` 0.57.0):
 
 1. Create a sandbox with the kit and the `seshi` binding, sign it in with `seshi-sandbox login`
    ([Quick start](#quick-start)), and run `sbx exec <name> -- seshi-sandbox status` (exits 0). Finish a

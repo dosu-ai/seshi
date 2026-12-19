@@ -80,23 +80,26 @@ outside this workflow.
    against it. Until `image` finishes, the kit at the new tag names an image that does not
    exist yet (the release commit carries the new pin). If `image` fails, re-run the workflow's
    failed jobs once the cause is fixed: `image` builds the same tag again, and `verify-kit`
-   follows it. **`sandbox-kit`** builds the Docker Sandboxes kit at the tag, which downloads
-   this release's Linux binaries and checks them against both the committed SHA-256 digests in
-   `seshi-sandbox-kit.dockerfile` and `SHA256SUMS`, and pushes it as
-   `ghcr.io/<repo>-sandbox-kit` for linux/amd64 and linux/arm64, tagged `X.Y.Z`, `X.Y` and
-   `latest`. **`verify-sandbox-kit`** then runs `scripts/sandbox-kit-smoke.sh` at the tag
-   against both published images, pulled without a login. GHCR makes a new package private: the
-   first time `sandbox-kit` publishes, make `seshi-sandbox-kit` public in the organization's
-   package settings, then re-run `verify-sandbox-kit`.
-5. **`pypi`** builds the Python client from the release's tag and publishes it to PyPI as
+   follows it.
+5. **`sandbox-kit`** runs in parallel with `image` (`needs: release`). It builds the Docker
+   Sandboxes kit at the tag, downloading this release's Linux binaries and checking them against
+   both the committed SHA-256 digests in `seshi-sandbox-kit.dockerfile` and `SHA256SUMS`, and
+   pushes `ghcr.io/<repo>-sandbox-kit` for linux/amd64 and linux/arm64, tagged `X.Y.Z`, `X.Y`
+   and `latest`. **`verify-sandbox-kit`** then runs `scripts/sandbox-kit-smoke.sh` at the tag
+   against both published images, pulled without a login. If `sandbox-kit` fails, fix the cause
+   and re-run the workflow's failed jobs (`sandbox-kit` rebuilds the same tag and
+   `verify-sandbox-kit` follows it). GHCR makes a new package private: the first time
+   `sandbox-kit` publishes, make `seshi-sandbox-kit` public in the organization's package
+   settings, then re-run `verify-sandbox-kit`.
+6. **`pypi`** builds the Python client from the release's tag and publishes it to PyPI as
    `seshi` ([below](#pypi)).
-6. **`verify`** installs the published release on all six platforms with `install.sh` or
+7. **`verify`** installs the published release on all six platforms with `install.sh` or
    `install.ps1` from GitHub, smoke tests it, then `npm i -g @dosu/seshi@X.Y.Z` and
    `npx @dosu/seshi@X.Y.Z --version`, once each. Before installing it waits until every npm
    install can see X.Y.Z of the launcher and every platform package
    (`scripts/release/wait-npm.ts`, [npm and its CDN](#npm-and-its-cdn)), so an install
    without the binary is a broken release, not a slow registry.
-7. **`helm`** calls `.github/workflows/helm.yml` at tag `vX.Y.Z` after `image` finishes:
+8. **`helm`** calls `.github/workflows/helm.yml` at tag `vX.Y.Z` after `image` finishes:
    `scripts/release-version.ts` bumped `deploy/helm/seshi/Chart.yaml`'s `appVersion` to `X.Y.Z`
    (and its chart `version`), and the workflow runs `check` and the `kind` e2e matrix against the
    published image before pushing the new chart version to `oci://ghcr.io/dosu-ai/charts/seshi`.
@@ -161,9 +164,9 @@ Update line 1 of each file with the new `@sha256:…` digest and run `sh scripts
 to verify the built OCI descriptor annotations still match `seshi-sandbox-kit.yaml`.
 
 Enable GitHub **immutable releases** in the repository settings (Settings → General → Releases)
-so published `vX.Y.Z` tags and release assets cannot be replaced after publication. That pairs
-with the committed Linux archive digests in `seshi-sandbox-kit.dockerfile` so consumers rebuilding
-the kit from a tag are protected against post-release asset tampering.
+so nobody can replace published `vX.Y.Z` tags or release assets after publication. Combined with
+the committed Linux archive digests in `seshi-sandbox-kit.dockerfile`, this stops post-release
+asset tampering when rebuilding the kit from a tag.
 
 ## Trying it locally
 

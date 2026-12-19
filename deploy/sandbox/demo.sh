@@ -1,35 +1,12 @@
 #!/bin/sh
 # The Docker Sandboxes demo (DEMO.md) in one terminal, the same way every time, from any directory.
 #
-#   demo.sh           the whole demo: clears the last run, then runs each scene and waits for Enter
-#   demo.sh reset     remove what the last run made, as its run record lists it
-#   demo.sh watch     a live list of the sessions on the server, for a second terminal (optional)
+#   demo.sh           clear the last run, then run each scene and wait for Enter
+#   demo.sh reset     remove only what the last run recorded in $DEMO_STATE/run.env
+#   demo.sh watch     live session list for a second terminal
 #
-# DEMO_AUTO=1 runs it without waiting for Enter, to rehearse. DEMO_PORT (default 17200) is the
-# port its server listens on, DEMO_PROJECT (default seshi-demo) the prefix of its Compose
-# project, and DEMO_STATE (default ~/.seshi-demo) the folder it keeps its run record in.
-#
-# What the demo owns, it names after the run (a random run id) and writes down in
-# $DEMO_STATE/run.env as it makes it: the Compose project `<DEMO_PROJECT>-<run id>`, whose
-# containers, volumes and network carry the label `dev.seshi.demo.run=<run id>`, the sandbox
-# `seshi-claude-demo-<run id>` and the id sbx gave it, the `seshi` binding domain
-# `localhost:<DEMO_PORT>` (only when no binding listed it before), the template tags sbx adds
-# while it builds the sandbox from the kit (`sandbox-kit-assembled:*` and `sbx-kit-src:*`, each
-# with its image id: the ones `sbx template ls` lists after `sbx env run` and not before), and
-# a folder of its own, `$DEMO_STATE/run-<run id>`, for its server's config, its seshi login and
-# its logs. `reset` removes exactly those, each only after checking it is still the one the run
-# made (the same sandbox id, the run's label, the one binding line, a tag that still names the
-# image it recorded), takes each off the record as it goes, and deletes the record only once
-# nothing on it is left. Without a run record it does nothing at all. A template tag some other
-# build added to sbx while this run's `sbx env run` ran is taken for the run's, and a run that
-# stops inside `sbx env run` records none of its tags: `sbx template ls` lists what is left.
-# The tags are named after the kit folder and its args, not the sandbox, so another sandbox
-# built from the same folder and args shares them, and reset removes them under it; a recorded
-# tag must be one the run saw added (run-<run id>/templates.added). `run` and `reset` hold
-# $DEMO_STATE/.lock while they run, so two never write one record. After a failed flush in
-# scene 9, a new run or a reset removes the kept sandbox, and the sessions it holds, without
-# flushing again: flush it by hand first (DEMO.md). It stores no secret in `sbx`: the sandbox
-# signs in with a short-lived device token for a demo-only owner.
+# Env: DEMO_AUTO=1 (no pauses), DEMO_STOP_AFTER=2, DEMO_PORT (17200),
+# DEMO_PROJECT (seshi-demo), DEMO_STATE (~/.seshi-demo). See DEMO.md for what reset removes.
 set -eu
 
 KIT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -72,10 +49,7 @@ for tool in docker sbx seshi jq openssl curl; do
   }
 done
 
-# One demo command at a time changes a DEMO_STATE: `run` and `reset` hold $STATE/.lock (mkdir is
-# atomic) from start to finish, so two of them cannot write one run record; `watch` only reads.
-# A lock whose process is gone is taken over. The state folder is made first, without symlinks,
-# so every demo.sh using it agrees on where the lock is; one left empty goes when the lock does.
+# Serialize `run` and `reset` per DEMO_STATE with an atomic mkdir lock.
 LOCK=""
 take_lock() {
   (umask 077 && mkdir -p "$STATE") || fail "cannot make $STATE"
@@ -85,7 +59,6 @@ take_lock() {
   while ! mkdir "$STATE/.lock" 2>/dev/null; do
     holder=$(cat "$STATE/.lock/pid" 2>/dev/null || true)
     if [ -z "$holder" ]; then
-      # Just taken, and its pid not written yet, or left by a demo.sh that died at that moment.
       tries=$((tries + 1))
       [ "$tries" -lt 5 ] || fail "$STATE/.lock is there with no process named in it; remove it if no demo.sh is running"
       sleep 1
@@ -94,10 +67,16 @@ take_lock() {
     if kill -0 "$holder" 2>/dev/null; then
       fail "another demo.sh (pid $holder) is changing $STATE; wait for it to finish, or set DEMO_STATE to another folder"
     fi
-    # Its process is gone: move its lock aside (only if it is still that one) and try again.
-    [ "$(cat "$STATE/.lock/pid" 2>/dev/null || true)" = "$holder" ] &&
-      mv "$STATE/.lock" "$STATE/.lock.stale.$$" 2>/dev/null &&
-      rm -rf "$STATE/.lock.stale.$$"
+    if [ "$(cat "$STATE/.lock/pid" 2>/dev/null || true)" = "$holder" ] &&
+      mv "$STATE/.lock" "$STATE/.lock.stale.$$" 2>/dev/null; then
+      moved_holder=$(cat "$STATE/.lock.stale.$$/pid" 2>/dev/null || true)
+      if [ "$moved_holder" = "$holder" ]; then
+        rm -rf "$STATE/.lock.stale.$$"
+      else
+        mv "$STATE/.lock.stale.$$" "$STATE/.lock" 2>/dev/null || true
+        fail "another demo.sh (pid ${moved_holder:-unknown}) took $STATE/.lock while clearing a stale lock; try again"
+      fi
+    fi
   done
   LOCK="$STATE/.lock"
   echo "$$" >"$LOCK/pid"
@@ -185,11 +164,10 @@ bad_record() {
   fail "$RUN_FILE has $1, which demo.sh did not write; it removes nothing. Look at what is there, and remove it and the file yourself"
 }
 
-# The host's seshi, pinned to this run's server, with its own config and no keychain (an SSH
-# session cannot open it).
+# Run host seshi isolated to this demo server and config dir.
 s() {
   (
-    unset SESHI_CONFIG SESHI_MANAGED_CONFIG
+    unset SESHI_CONFIG SESHI_MANAGED_CONFIG SESHI_TOKEN SESHI_USER
     XDG_CONFIG_HOME="$RUN_DIR/config" XDG_STATE_HOME="$RUN_DIR/state" \
       SESHI_KEYCHAIN=false SESHI_SERVER="$SERVER" seshi "$@"
   )
@@ -256,7 +234,7 @@ show() {
 # The newest session's ID. A sandbox chose it, so anything but a plain ID is dropped.
 latest() {
   s sessions ls --owner "$OWNER" --json 2>/dev/null |
-    jq -r '.sessions[0].session_id // empty | select(test("\\A[A-Za-z0-9._-]+\\z"))'
+    jq -r '.sessions[0].session_id // empty | select(test("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z"))'
 }
 # The id sbx gave the sandbox named $1, from `sbx ls --json`, which lists stopped sandboxes too
 # and starts none; nothing when there is no such sandbox. Fails when sbx cannot list its
@@ -279,11 +257,7 @@ kit_templates() {
         | "\(.repository):\(.tag)@\(.id)"
     else error("not a list") end'
 }
-# Runs the command after $1 for at most $1 seconds: past that it is stopped (TERM), and fails.
-# Its output goes nowhere.
-# A command run as a function stops, but what it started may finish on its own; give it a
-# program to stop (sbx exec) where that matters. The shell's own note about the stopped job goes
-# nowhere either.
+# Run a command for at most $1 seconds; stop it with TERM past that.
 within() {
   (
     secs=$1
@@ -399,11 +373,17 @@ remove_binding() {
     note "could not read $SBX_CREDENTIALS; left the binding for $BINDING on the record"
     return 1
   else
-    if ! { without_binding "$BINDING" >"$SBX_CREDENTIALS.demo.$$" &&
-      chmod 600 "$SBX_CREDENTIALS.demo.$$" &&
-      mv "$SBX_CREDENTIALS.demo.$$" "$SBX_CREDENTIALS"; }; then
-      rm -f "$SBX_CREDENTIALS.demo.$$"
-      note "could not update $SBX_CREDENTIALS to remove $BINDING; left the binding on the record"
+    target_cred=$SBX_CREDENTIALS
+    if [ -L "$SBX_CREDENTIALS" ]; then
+      target_cred=$(readlink -f "$SBX_CREDENTIALS") || {
+        note "$SBX_CREDENTIALS is a broken symlink; left the binding for $BINDING on the record"
+        return 1
+      }
+    fi
+    tmp_cred="$target_cred.demo.$$"
+    if ! (umask 077 && without_binding "$BINDING" >"$tmp_cred") || ! mv "$tmp_cred" "$target_cred"; then
+      rm -f "$tmp_cred"
+      note "could not update $target_cred to remove $BINDING; left the binding on the record"
       return 1
     fi
     listed_after=0
@@ -507,10 +487,7 @@ compose_things() {
 }
 # compose_things lines as one: `kind a, kind b`.
 one_line() { printf '%s\n' "$1" | paste -s -d , - | sed 's/,/, /g'; }
-# Remove the run's server: the containers, volumes and network of its Compose project that carry
-# its label ($LABEL=<run id>), by name, with docker itself. Never `compose down`, which takes
-# the whole project, whoever made what is in it; anything in the project without the label is
-# left as it is, and named.
+# Remove only labelled containers, volumes, and networks (never `compose down`).
 remove_server() {
   [ -n "$PROJECT" ] || return 0
   mine=$(compose_things "$PROJECT" mine) || {
@@ -570,29 +547,27 @@ reset() {
   ok "the demo run $RUN_ID is cleared"
 }
 
-# One line per session on the server: when, which, how big, the model, what was redacted, and
-# how often the fake token appears in the server's copy.
 render() {
   list=$(s sessions ls --owner "$OWNER" --json 2>/dev/null) || {
-    echo "the server is not answering: run $0"
+    printf 'the server is not answering: run %s\n' "$0"
     return
   }
-  if [ "$(echo "$list" | jq '.sessions | length')" = 0 ]; then
-    echo "No sessions yet. They arrive a second or two after Claude finishes a turn."
+  if [ "$(printf '%s\n' "$list" | jq '.sessions | length')" = 0 ]; then
+    printf '%s\n' "No sessions yet. They arrive a second or two after Claude finishes a turn."
     return
   fi
   fake=$(fake_token)
-  # Fields come from what a sandbox uploaded: strip control characters before they reach the
-  # terminal, so an agent cannot plant escape sequences in the presenter's screen.
-  echo "$list" | jq -r '.sessions[:5][] | [.session_id, (.normalized.records|tostring), ((.models // [])[0] // "-"), .active_at] | map(gsub("[[:cntrl:]]"; "")) | @tsv' |
+  printf '%s\n' "$list" | jq -r '.sessions[:5][] | select((.session_id // "") | test("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z")) | [.session_id, (.normalized.records|tostring), ((.models // [])[0] // "-"), .active_at] | map(gsub("[[:cntrl:]]"; "")) | @tsv' |
     while IFS="$(printf '\t')" read -r id records model at; do
       export_text=$(s sessions export claude-code "$id" --owner "$OWNER" 2>/dev/null || true)
       redacted=$(printf '%s' "$export_text" | grep -o '\[redacted:[a-z-]*\]' | wc -l | tr -d ' ')
-      line="$(echo "$at" | cut -c12-19)  claude-code/$(echo "$id" | cut -c1-8)  $records records  $model  · $redacted redacted"
+      at_time=$(printf '%s' "$at" | cut -c12-19)
+      short_id=$(printf '%s' "$id" | cut -c1-8)
+      line="$at_time  claude-code/$short_id  $records records  $model  · $redacted redacted"
       if [ -n "$fake" ]; then
         line="$line · fake token on the server: $(printf '%s' "$export_text" | grep -c "$fake" || true)"
       fi
-      echo "$line"
+      printf '%s\n' "$line"
     done
 }
 
@@ -737,10 +712,15 @@ run() {
   sbx env run --detach --force "$DEMO_ENV_FILE" \
     --env-arg "server=$SANDBOX_SERVER" --env-arg "host=$SANDBOX_HOST" >"$RUN_DIR/create.log" 2>&1 ||
     created=$?
-  if [ -e "$RUN_DIR/templates.before" ] && after=$(kit_templates); then
-    made=$(printf '%s\n' "$after" | awk -v before="$RUN_DIR/templates.before" '
-      BEGIN { while ((getline line <before) > 0) seen[substr(line, 1, index(line, "@") - 1)] = 1 }
-      $0 != "" && !(substr($0, 1, index($0, "@") - 1) in seen)')
+  if [ -e "$RUN_DIR/templates.before" ] && after=$(kit_templates) &&
+    made=$(printf '%s\n' "$after" | BEFORE="$RUN_DIR/templates.before" awk '
+      BEGIN {
+        f = ENVIRON["BEFORE"]
+        while ((rc = (getline line < f)) > 0) seen[substr(line, 1, index(line, "@") - 1)] = 1
+        close(f)
+        if (rc < 0) exit 1
+      }
+      $0 != "" && !(substr($0, 1, index($0, "@") - 1) in seen)'); then
     if [ -n "$made" ]; then
       printf '%s\n' "$made" >"$RUN_DIR/templates.added"
       run_set templates "$(printf '%s\n' "$made" | paste -s -d ' ' -)"
@@ -839,7 +819,7 @@ handles the token."
   scene "8. The sandbox's network is closed by default"
   for url in https://example.com "http://host.docker.internal:$NEXT_PORT" "$SANDBOX_SERVER/healthz"; do
     code=$(in_box curl -s -m 5 -o /dev/null -w '%{http_code}' "$url" | clean || true)
-    echo "  ${code:-???}  $url"
+    printf '  %s  %s\n' "${code:-???}" "$url"
   done
   echo
   caption "A site and the next port on the same host are refused. The seshi server answers because the kit's network rule names it."

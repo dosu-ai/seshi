@@ -1,10 +1,5 @@
-/** The Docker Sandboxes kit (deploy/sandbox/) read as files: the descriptor installs this
- * repository's version, its token goes only where its network rule lets it, its hooks run a
- * helper the image carries and see the variables they read, it never names a `SESHI_*`
- * variable seshi would refuse, it rejects org-key mode, requires a port in `host`, and pins
- * its frontends, base image, and release binary digests. The example environment files hold no
- * secret. The helper and `demo.sh reset` also run here against stand-in `seshi`, `sbx` and
- * `docker` programs. scripts/sandbox-kit-smoke.sh builds the kit and runs it for real. */
+/** Static checks of deploy/sandbox/ plus stand-in runs of the helper and `demo.sh`;
+ * scripts/sandbox-kit-smoke.sh builds the kit and runs it for real. */
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
@@ -196,9 +191,6 @@ describe("deploy/sandbox/demo.sh", () => {
     expect(demo.split("\n")[0]).toBe("#!/bin/sh");
     expect(statSync(join(SANDBOX, "demo.sh")).mode & 0o111).not.toBe(0);
     expect(demo).toContain("BOX_PREFIX=seshi-claude-demo");
-    // It keeps no token on the host. It never prunes the whole seshi binding (a person's own
-    // domains are in it), never runs `sbx exec` to tell whose a sandbox is (that boots a stopped
-    // one), and runs Compose only for its own run's project.
     expect(demo).not.toMatch(/sbx secret (set|rm)/);
     expect(demo).not.toMatch(/^\s*sbx env rm/m);
     expect(demo).not.toMatch(/sbx exec "\$target"/);
@@ -326,7 +318,8 @@ describe.skipIf(process.platform === "win32")("seshi-sandbox against a stand-in 
   function runHelper(args: string[], env: Record<string, string>, input = "") {
     const bin = stubs(dir, {
       seshi: `
-config="$HOME/.config/seshi/config.toml"
+cfg_dir="\${XDG_CONFIG_HOME:-$HOME/.config}/seshi"
+config="$cfg_dir/config.toml"
 default=$(sed -n 's/^server = "\\(.*\\)"$/\\1/p' "$config" 2>/dev/null | head -n 1)
 server=\${SESHI_SERVER:-$default}
 prev=""
@@ -335,39 +328,32 @@ for a in "$@"; do
   prev=$a
 done
 while [ "\${server%/}" != "$server" ]; do server=\${server%/}; done
-cred_of() { printf '%s/cred-%s' "${dir}" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_')"; }
+cred_root="${dir}"
+[ "$cfg_dir" = "$HOME/.config/seshi" ] || cred_root="$cfg_dir"
+cred_of() { printf '%s/cred-%s' "$cred_root" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_')"; }
 cred=$(cred_of "$server")
 logins() {
   entries=""
-  [ -f "${dir}/known" ] && for s in $(awk '!seen[$0]++' "${dir}/known"); do
+  [ -f "$cred_root/known" ] && for s in $(awk '!seen[$0]++' "$cred_root/known"); do
     [ -f "$(cred_of "$s")" ] && entries="$entries\${entries:+, }\\"$s\\": {\\"server\\": \\"$s\\", \\"mode\\": \\"token\\"}"
   done
-  mkdir -p "$HOME/.config/seshi"
-  printf '{"schema": "seshi/logins/1", "logins": {%s}}\n' "$entries" >"$HOME/.config/seshi/logins.json"
+  mkdir -p "$cfg_dir"
+  printf '{"schema": "seshi/logins/1", "logins": {%s}}\n' "$entries" >"$cfg_dir/logins.json"
 }
 [ -n "\${KEEP_LOGINS:-}" ] || logins
 case "$1" in
   login) cat >/dev/null; [ "\${LOGIN_RC:-0}" = 0 ] || { echo "refused" >&2; exit "$LOGIN_RC"; }
-    echo "$server" >>"${dir}/known"
+    mkdir -p "$cred_root"
+    echo "$server" >>"$cred_root/known"
     if [ -n "\${WHOAMI_FILE:-}" ]; then cp "$WHOAMI_FILE" "$cred"; else printf '%s' "$WHOAMI" >"$cred"; fi
     if [ "\${SESHI_SERVER:-$default}" != "$server" ]; then
       mkdir -p "$(dirname "$config")"; touch "$config"
-      awk -v s="$server" '
-        BEGIN { q2 = sprintf("%c%c%c", 34, 34, 34); q3 = sprintf("%c%c%c", 39, 39, 39) }
-        ml == "b" { if (index($0, q2) > 0) ml = ""; next }
-        ml == "l" { if (index($0, q3) > 0) ml = ""; next }
-        /^server = / {
-          if (index($0, "server = " q2) == 1) { if (index(substr($0, 13), q2) == 0) ml = "b" }
-          else if (index($0, "server = " q3) == 1) { if (index(substr($0, 13), q3) == 0) ml = "l" }
-          if (!done) { print "server = \\"" s "\\""; done = 1 }
-          next
-        }
-        { print }
-        END { if (!done) print "server = \\"" s "\\"" }
-      ' "$config" >"$config.new"; mv "$config.new" "$config"
+      { echo "server = \\"$server\\""; grep -v '^server = ' "$config"; } >"$config.new"; mv "$config.new" "$config"
     fi
     logins ;;
-  whoami) [ -n "$server" ] && [ -f "$cred" ] || {
+  whoami)
+    [ -z "\${WHOAMI_WARN:-}" ] || printf '%s\n' "$WHOAMI_WARN" >&2
+    [ -n "$server" ] && [ -f "$cred" ] || {
       printf '{"error":{"code":"not_signed_in","message":"not signed in to %s"}}\\n' "$server" >&2; exit 5; }
     cat "$cred" ;;
   logout) [ -z "\${LOGOUT_FAIL:-}" ] || exit 1; rm -f "$cred"; logins ;;
@@ -439,13 +425,26 @@ exit 0`,
     expect(status.stdout).toContain("sign-in ok: dev@example.com on http://seshi:7200");
   });
 
-  it("refuses an admin token on stdin, signs out and removes it", () => {
+  it("refuses an admin token on stdin without touching existing credentials or config", () => {
     const out = login(ADMIN);
     expect(out.status).toBe(1);
     expect(out.stdout).toContain("the credential is admin, not a device token");
-    expect(out.stdout).toContain("removed the stored credential");
-    expect(calls(dir)).toContain("seshi logout --server http://seshi:7200");
+    expect(out.stdout).toContain("did not store the refused credential");
     expect(existsSync(credFile(SERVER))).toBe(false);
+  });
+
+  it("ignores stderr warnings from seshi whoami without dropping a valid device token", () => {
+    profile(SERVER);
+    writeFileSync(credFile(SERVER), DEVICE);
+    const warn = { WHOAMI_WARN: "seshi: warning: managed config overrides keychain" };
+    const status = runHelper(["status"], warn);
+    expect(status.status, status.stdout + status.stderr).toBe(0);
+    expect(status.stdout).toContain("sign-in ok: dev@example.com on http://seshi:7200");
+    const started = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], warn);
+    expect(started.status, started.stdout).toBe(0);
+    expect(started.stdout).toContain("signed in to http://seshi:7200 as dev@example.com");
+    expect(existsSync(credFile(SERVER))).toBe(true);
+    expect(calls(dir)).not.toContain("seshi logout");
   });
 
   it("refuses a device token that carries more than upload and read scopes", () => {
@@ -515,11 +514,18 @@ exit 0`,
   });
 
   describe("flush", () => {
-    // `seshi upload --since <FLUSH_SINCE> --json` as seshi prints it, one session with this
-    // result.
-    const uploaded = (result: string) =>
+    const uploaded = (result: string, reason?: string) =>
       JSON.stringify(
-        { sessions: [{ path: "/home/agent/s.jsonl", key: "claude-code/s1", result }] },
+        {
+          sessions: [
+            {
+              path: "/home/agent/s.jsonl",
+              key: "claude-code/s1",
+              result,
+              ...(reason !== undefined ? { reason } : {}),
+            },
+          ],
+        },
         null,
         2,
       );
@@ -536,7 +542,7 @@ exit 0`,
       expect(calls(dir).match(/seshi upload --since 36500d --json/g)).toHaveLength(2);
     });
 
-    it.each(["waiting", "retrying", "resending"])(
+    it.each(["waiting", "retrying", "resending", "too short yet", "future unknown status"])(
       "still blocks removal for a session %s after the pass",
       (result) => {
         const out = flush(uploaded(result), uploaded(result));
@@ -545,6 +551,21 @@ exit 0`,
         expect(out.stdout).toContain(`claude-code/s1  (${result})`);
       },
     );
+
+    it("blocks removal on unreadable skipped transcripts, but allows intentional capture-rule skips", () => {
+      const unreadable = flush(
+        uploaded("skipped", "could not be read; try again"),
+        uploaded("skipped", "could not be read; try again"),
+      );
+      expect(unreadable.status).toBe(1);
+      expect(unreadable.stdout).toContain("skipped: could not be read; try again");
+
+      const excluded = flush(
+        uploaded("skipped", "the repo turns capture off (.seshi/config.toml)"),
+        uploaded("skipped", "the repo turns capture off (.seshi/config.toml)"),
+      );
+      expect(excluded.status, excluded.stdout + excluded.stderr).toBe(0);
+    });
 
     it("blocks removal when the upload after the pass fails", () => {
       profile(SERVER);
@@ -706,8 +727,7 @@ exit 0`,
       expect(targets()).toBe(`daemon ${SERVER}\n`);
     });
 
-    it("refuses an admin token for its server, signs out of that one only, and puts the default back", () => {
-      // Signed in to OTHER before, which is the default.
+    it("refuses an admin token for its server without altering existing sign-in or default", () => {
       signInByHand(OTHER, otherDevice);
       const out = login(ADMIN);
       expect(out.status).toBe(1);
@@ -715,31 +735,38 @@ exit 0`,
       expect(existsSync(credFile(SERVER))).toBe(false);
       expect(read(credFile(OTHER))).toBe(otherDevice);
       expect(calls(dir)).not.toContain(`logout --server ${OTHER}`);
-      expect(out.stdout).toContain(
-        `put seshi's default server back as it was (server = "${OTHER}")`,
-      );
       expect(defaultServer()).toBe(OTHER);
       expect(targets()).toBe("");
     });
 
+    it("preserves an existing valid sign-in on the same server when a refused login is attempted", () => {
+      expect(login(DEVICE).status).toBe(0);
+      const out = login(ADMIN);
+      expect(out.status).toBe(1);
+      expect(out.stdout).toContain("did not store the refused credential");
+      expect(read(credFile(SERVER))).toBe(DEVICE);
+      expect(defaultServer()).toBe(SERVER);
+      expect(runHelper(["status"], {}).status).toBe(0);
+    });
+
     it("after refusing a token, clears a default it set and status fails", () => {
       expect(login(DEVICE).status).toBe(0);
-      // The default moved to OTHER without a sign-in there (a refusal whose default was not put back).
       signInByHand(OTHER, otherDevice);
       rmSync(credFile(OTHER));
       const out = runHelper(["status"], {});
       expect(out.status, out.stdout).toBe(1);
       expect(out.stdout).toContain("is not signed in");
-      // A refusal with no default before leaves none.
       rmSync(configFile());
       const refused = runHelper(["login", `--server=${OTHER}`], { WHOAMI: adminOn(OTHER) }, "tok");
       expect(refused.status).toBe(1);
       expect(defaultServer()).toBeUndefined();
     });
 
-    it("says so when it cannot sign out", () => {
-      const out = login(ADMIN, { LOGOUT_FAIL: "1" });
-      expect(out.status).toBe(1);
+    it("says so when it cannot sign out a hand-signed-in admin token", () => {
+      writeFileSync(credFile(SERVER), ADMIN);
+      const out = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {
+        LOGOUT_FAIL: "1",
+      });
       expect(out.stdout).toContain("could not sign out");
       expect(out.stdout).toContain("could NOT remove the stored credential");
       expect(out.stdout).not.toContain("removed the stored credential;");
@@ -1042,7 +1069,6 @@ exit 0`,
       writeFileSync(configFile(), before);
       const out = login(ADMIN);
       expect(out.status).toBe(1);
-      expect(out.stdout).toContain("put seshi's default server back as it was");
       expect(read(configFile())).toBe(before);
     });
   });
@@ -1182,11 +1208,11 @@ exit 0`,
         "the server names no role for the device token",
       ],
     ];
-    it.each(crafted)("refuses %s, and signs out", (_name, answer, why) => {
+    it.each(crafted)("refuses %s without storing the credential", (_name, answer, why) => {
       const out = login(answer);
       expect(out.status, out.stdout).toBe(1);
       expect(out.stdout).toContain(why);
-      expect(out.stdout).toContain("signed out again");
+      expect(out.stdout).toContain("did not store the refused credential");
       expect(existsSync(credFile(SERVER))).toBe(false);
       writeFileSync(credFile(SERVER), answer);
       profile(SERVER);
@@ -1218,7 +1244,7 @@ exit 0`,
       expect(Date.now() - started).toBeLessThan(5000);
       expect(out.status, out.stdout).toBe(1);
       expect(out.stdout).toContain("more than the 65536 it reads");
-      expect(out.stdout).toContain("signed out again");
+      expect(out.stdout).toContain("did not store the refused credential");
       expect(out.stdout).not.toContain(padding.slice(0, 100));
       expect(existsSync(credFile(SERVER))).toBe(false);
       writeFileSync(credFile(SERVER), huge);
@@ -1642,41 +1668,128 @@ exit 0`,
     expect(demo).toMatch(/^\s+write_labels \|\| fail/m);
   });
 
-  it("pins s() to the demo server and encodes kit paths literally as YAML strings", () => {
-    expect(demo).toContain('SESHI_SERVER="$SERVER" seshi "$@"');
-    const kitPath = "/tmp/a&b/seshi-sandbox-kit";
-    const generated = spawnSync(
-      "awk",
-      [
-        `function yaml_quote(s, i, c, out) {
-          out = "\\""
-          for (i = 1; i <= length(s); i++) {
-            c = substr(s, i, 1)
-            if (c == "\\\\" || c == "\\"") out = out "\\\\" c
-            else out = out c
-          }
-          return out "\\""
-        }
-        /^name:[[:space:]]/ { print "name: " ENVIRON["BOX_NAME"]; next }
-        {
-          idx = index($0, "../seshi-sandbox-kit")
-          if (idx > 0 && $0 ~ /^[[:space:]]*-[[:space:]]*source:[[:space:]]*\\.\\.\\/seshi-sandbox-kit[[:space:]]*$/) {
-            print substr($0, 1, idx - 1) yaml_quote(ENVIRON["KIT_PATH"]) substr($0, idx + length("../seshi-sandbox-kit"))
-            next
-          }
-          print
-        }`,
-        join(SANDBOX, "examples", "claude.sbxenv.yaml"),
-      ],
-      {
-        encoding: "utf8",
-        env: { ...process.env, BOX_NAME: "seshi-claude-demo-12345678", KIT_PATH: kitPath },
-      },
+  it("pins s() away from inherited credentials, quotes & kit paths, and handles \\t in DEMO_STATE", () => {
+    const repoCopy = join(dir, "a&b", "deploy");
+    const sandboxCopy = join(repoCopy, "sandbox");
+    const composeCopy = join(repoCopy, "compose");
+    mkdirSync(join(sandboxCopy, "examples"), { recursive: true });
+    mkdirSync(join(sandboxCopy, "seshi-sandbox-kit"), { recursive: true });
+    mkdirSync(composeCopy, { recursive: true });
+    writeFileSync(join(sandboxCopy, "demo.sh"), demo, { mode: 0o755 });
+    writeFileSync(
+      join(sandboxCopy, "examples", "claude.sbxenv.yaml"),
+      read(join(SANDBOX, "examples", "claude.sbxenv.yaml")),
     );
-    expect(generated.status, generated.stderr).toBe(0);
-    const parsed = Bun.YAML.parse(generated.stdout) as { name: string; kits: { source: string }[] };
-    expect(parsed.name).toBe("seshi-claude-demo-12345678");
-    expect(parsed.kits[0]?.source).toBe(kitPath);
+    writeFileSync(
+      join(composeCopy, "compose.yaml"),
+      "services:\n  seshi:\n    image: seshi:test\nvolumes:\n  data:\n",
+    );
+    writeFileSync(join(composeCopy, ".env.example"), "KIT_HOST_PORT=7200\n");
+
+    const demoStateWithTab = join(dir, "st\\tab");
+    const envLog = join(dir, "seshi-env.log");
+    const createdFlag = join(dir, "sbx-created");
+    const bin = stubs(dir, {
+      curl: "exit 7",
+      docker: `
+case "$1" in
+  compose)
+    shift
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        config)
+          shift
+          case "$1" in
+            --services) echo "seshi"; exit 0 ;;
+            --volumes) echo "data"; exit 0 ;;
+          esac ;;
+        up) exit 0 ;;
+        exec) printf '{"admin":{"token":"adm-tok"}}\\n'; exit 0 ;;
+      esac
+      shift
+    done ;;
+esac
+exit 0`,
+      sbx: `
+case "$1 $2" in
+  "ls --json")
+    if [ -f "${createdFlag}" ]; then
+      printf '[{"name":"%s","id":"box-id-1"}]\\n' "$(cat "${createdFlag}")"
+    else
+      printf '[]\\n'
+    fi ;;
+  "template ls")
+    if [ -f "${createdFlag}" ]; then
+      printf '[{"repository":"docker.io/library/sbx-kit-src","tag":"existing","id":"sha256:${"a".repeat(64)}"},{"repository":"docker.io/library/sbx-kit-src","tag":"added","id":"sha256:${"b".repeat(64)}"}]\\n'
+    else
+      printf '[{"repository":"docker.io/library/sbx-kit-src","tag":"existing","id":"sha256:${"a".repeat(64)}"}]\\n'
+    fi ;;
+  "env plan") exit 0 ;;
+  "env run")
+    envfile="$5"
+    awk '/^name: /{print $2; exit}' "$envfile" >"${createdFlag}"
+    exit 0 ;;
+  "exec "*) exit 0 ;;
+esac
+exit 0`,
+      seshi: `
+printf 'SERVER=%s TOKEN=%s USER=%s ARGS=%s\\n' "\${SESHI_SERVER:-}" "\${SESHI_TOKEN:-}" "\${SESHI_USER:-}" "$*" >>"${envLog}"
+case "$1" in
+  login) cat >/dev/null; exit 0 ;;
+  tokens) printf '{"token":"dev-tok"}\\n'; exit 0 ;;
+esac
+exit 0`,
+    });
+
+    const out = spawnSync("sh", [join(sandboxCopy, "demo.sh")], {
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: home,
+        DEMO_AUTO: "1",
+        DEMO_STOP_AFTER: "2",
+        DEMO_PORT: "17431",
+        DEMO_STATE: demoStateWithTab,
+        SESHI_SERVER: "https://real.example.com",
+        SESHI_TOKEN: "leaked-loopback-token",
+        SESHI_USER: "leaked-user",
+      },
+    });
+    expect(out.status, out.stdout + out.stderr).toBe(0);
+
+    const runId = /^run_id=(.*)$/m.exec(read(join(demoStateWithTab, "run.env")))?.[1];
+    expect(runId).toMatch(/^[0-9a-f]{8}$/);
+    const generatedEnv = read(join(demoStateWithTab, `run-${runId}`, "claude.sbxenv.yaml"));
+    const parsed = Bun.YAML.parse(generatedEnv) as { name: string; kits: { source: string }[] };
+    expect(parsed.name).toBe(`seshi-claude-demo-${runId}`);
+    expect(parsed.kits[0]?.source).toBe(join(sandboxCopy, "seshi-sandbox-kit"));
+
+    const seshiCalls = read(envLog);
+    expect(seshiCalls).toContain(
+      "SERVER=http://127.0.0.1:17431 TOKEN= USER= ARGS=tokens create device",
+    );
+    expect(seshiCalls).not.toContain("leaked-loopback-token");
+    expect(seshiCalls).not.toContain("leaked-user");
+    expect(seshiCalls).not.toContain("real.example.com");
+
+    const added = read(join(demoStateWithTab, `run-${runId}`, "templates.added")).trim();
+    expect(added).toBe(`docker.io/library/sbx-kit-src:added@sha256:${"b".repeat(64)}`);
+  });
+
+  it("writes through a symlinked credentials.yaml during binding removal", () => {
+    const realCreds = join(dir, "real-credentials.yaml");
+    writeFileSync(
+      realCreds,
+      "bindings:\n  seshi:\n    apiKey:\n      domains:\n        - localhost:17431\n        - keep.example.com:443\n",
+      { mode: 0o600 },
+    );
+    symlinkSync(realCreds, credentials());
+    record(`${BASE}binding=localhost:17431\n`);
+    const out = reset();
+    expect(out.status, out.stdout + out.stderr).toBe(0);
+    expect(lstatSync(credentials()).isSymbolicLink()).toBe(true);
+    expect(read(realCreds)).not.toContain("localhost:17431");
+    expect(read(realCreds)).toContain("keep.example.com:443");
   });
 
   it.skipIf(typeof process.getuid === "function" && process.getuid() === 0)(
