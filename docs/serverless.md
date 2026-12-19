@@ -114,6 +114,7 @@ Each laptop uses bucket credentials resolved in the following priority order:
    - **S3 / R2:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` (or `S3_*`, and `R2_*` for `r2://`), matching server mode.
    - **Azure (`az://`):** `AZURE_STORAGE_KEY`, `AZURE_STORAGE_SAS_TOKEN`, `AZURE_STORAGE_CONNECTION_STRING`, then workload identity ([Azure Blob Storage](config.md#azure-blob-storage-az)).
    - **GCS (`gs://`):** Application Default Credentials (`gcloud auth application-default login`, [Google Cloud Storage](config.md#google-cloud-storage-gs)).
+4. **AWS IAM roles (AWS `s3://` endpoints only):** ECS task role, EKS Pod Identity, or EC2 instance profile (IMDSv2) when no static keys are set ([Amazon S3](config.md#amazon-s3-s3)).
 
 > [!NOTE]
 > `init` saves a session token if one is set in your environment, but temporary credentials expire. For short-lived credentials, omit storing a key and supply credentials via environment variables.

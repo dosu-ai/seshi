@@ -10,6 +10,7 @@ import {
   LayoutError,
   readLayout,
   type Store,
+  StoreError,
   setLayout,
 } from "@seshi/store";
 import { credentialLocation, openAccount } from "../account/account";
@@ -70,7 +71,10 @@ function keyFallback(url: string): string {
   if (url.startsWith("gs://")) {
     return "Application Default Credentials are used (GOOGLE_APPLICATION_CREDENTIALS, gcloud's application-default login, else the metadata server), or none with STORAGE_EMULATOR_HOST";
   }
-  return "the AWS_* / S3_* / R2_* variables in the environment are used";
+  if (url.startsWith("r2://")) {
+    return "the R2_* / S3_* / AWS_* variables in the environment are used";
+  }
+  return "the AWS_* / S3_* variables in the environment are used, else the ECS task role, EKS Pod Identity, or EC2 instance role";
 }
 
 async function askKey(ctx: CommandContext, url: string): Promise<BucketKey | undefined> {
@@ -98,7 +102,13 @@ async function askKey(ctx: CommandContext, url: string): Promise<BucketKey | und
     // A SAS token is a query string with a signature; an account key is base64.
     return /(^|[?&])sig=/.test(given) ? { sas_token: given } : { account_key: given };
   }
-  const id = (await terminal.ask("Bucket access key id (empty: use the environment): ")).trim();
+  const id = (
+    await terminal.ask(
+      url.startsWith("r2://")
+        ? "Bucket access key id (empty: use the environment): "
+        : "Bucket access key id (empty: use environment or IAM role): ",
+    )
+  ).trim();
   if (!id) return undefined;
   const secret = (await terminal.ask("Secret access key: ", { hidden: true })).trim();
   if (!secret) throw new Refused(EXIT.usage, "usage", "no secret access key given");
@@ -177,8 +187,11 @@ export async function run(ctx: CommandContext): Promise<number> {
     if (values["key-from-env"]) {
       try {
         key = bucketKeyFromEnv(ctx.env, url, values["account-name"]);
-      } catch {
-        // Only reading the gs:// key file GOOGLE_APPLICATION_CREDENTIALS names can fail here.
+      } catch (err) {
+        if (err instanceof StoreError) {
+          return helpOrUsageError(ctx, json, `--key-from-env: ${err.message}`, USAGE);
+        }
+        // Reading the gs:// key file GOOGLE_APPLICATION_CREDENTIALS names can fail here.
         return helpOrUsageError(
           ctx,
           json,

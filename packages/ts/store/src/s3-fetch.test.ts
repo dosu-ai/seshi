@@ -236,7 +236,7 @@ describe("S3Store as the role it runs as", () => {
     const fetch = async () => new Response();
     expect(() =>
       S3Store.fromUrl("s3://b", { fetch, env: { AWS_EC2_METADATA_DISABLED: "true" } }),
-    ).toThrow(/ECS task role or EC2 instance role/);
+    ).toThrow(/ECS task role, EKS Pod Identity, or EC2 instance role/);
     expect(() =>
       S3Store.fromUrl("r2://b", {
         accountId: "a",
@@ -244,6 +244,37 @@ describe("S3Store as the role it runs as", () => {
         env: { AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/task-1" },
       }),
     ).toThrow(/R2_ACCESS_KEY_ID/);
+  });
+
+  it("refuses half-set env keys instead of falling through to a role, and never mixes AWS_SESSION_TOKEN into S3_* or R2_* keys", async () => {
+    const { fetch, seen } = fakeFetch(() => new Response(null, { status: 404 }));
+    expect(() =>
+      S3Store.fromUrl("s3://b", { fetch, env: { AWS_ACCESS_KEY_ID: "AKIAONLY" } }),
+    ).toThrow(/AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY/);
+    expect(() => S3Store.fromUrl("s3://b", { fetch, env: { S3_ACCESS_KEY_ID: "S3ONLY" } })).toThrow(
+      /S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY/,
+    );
+
+    await S3Store.fromUrl("s3://b", {
+      fetch,
+      env: {
+        S3_ACCESS_KEY_ID: "S3ID",
+        S3_SECRET_ACCESS_KEY: "S3SEC",
+        AWS_SESSION_TOKEN: "unrelated-aws-token",
+      },
+    }).get("k");
+    expect(seen.at(-1)?.headers["x-amz-security-token"]).toBeUndefined();
+
+    await S3Store.fromUrl("r2://b", {
+      accountId: "acct",
+      fetch,
+      env: {
+        R2_ACCESS_KEY_ID: "R2ID",
+        R2_SECRET_ACCESS_KEY: "R2SEC",
+        AWS_SESSION_TOKEN: "unrelated-aws-token",
+      },
+    }).get("k");
+    expect(seen.at(-1)?.headers["x-amz-security-token"]).toBeUndefined();
   });
 });
 

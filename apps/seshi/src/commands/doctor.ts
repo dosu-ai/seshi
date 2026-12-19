@@ -405,9 +405,14 @@ function exitCode(reports: SessionReport[], backendError: { exit?: number } | un
  * workers' credential is read-only, and the workers that ran it). With `--server`, the running
  * server's own sql workers too, from its `GET /v1/admin/jobs`. */
 async function serverDoctor(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
+  const { loadServerConfig } = await import("@seshi/config");
+  const { AwsCredentialsError, StoreError } = await import("@seshi/store");
   const { openServer, serverFailure } = await import("./server-instance");
+  const { configFlags } = await import("./serve-settings");
   const { searchServerChecks } = await import("../doctor/search");
   const { sqlServerChecks } = await import("../doctor/sql");
+  const { storeServerChecks } = await import("../doctor/store");
+  const style = await styleFor(ctx, { json });
   let opened: Awaited<ReturnType<typeof openServer>>;
   try {
     opened = await openServer(
@@ -419,14 +424,61 @@ async function serverDoctor(ctx: CommandContext, json: boolean, args: Args): Pro
       { roles: [], probe: [], claimUnmarkedBucket: false },
     );
   } catch (err) {
+    // If opening the store failed due to AWS credential misconfiguration or an unreachable
+    // role/IMDS endpoint, surface it as a structured `store-credentials` doctor failure.
+    // Narrow the check so unrelated StoreError subclasses (such as LayoutError for deployment/org
+    // mismatches) still reach `serverFailure` with EXIT.config.
+    const cause = err instanceof Error ? err.cause : undefined;
+    const isAwsCredErr =
+      err instanceof AwsCredentialsError ||
+      cause instanceof AwsCredentialsError ||
+      (cause instanceof Error && cause.cause instanceof AwsCredentialsError);
+    const isBareStoreErr =
+      (err instanceof StoreError && err.constructor === StoreError) ||
+      (cause instanceof StoreError && cause.constructor === StoreError);
+    if (isAwsCredErr || isBareStoreErr) {
+      let configOnly: ReturnType<typeof loadServerConfig>["config"] | undefined;
+      try {
+        configOnly = loadServerConfig({
+          configFlag: args.config,
+          env: ctx.env,
+          flags: configFlags({
+            ...(args.config !== undefined ? { config: args.config } : {}),
+            ...(args.set ? { set: args.set } : {}),
+          }),
+          deferStoredSecrets: true,
+        }).config;
+      } catch {
+        // Fall through to generic failure below if config itself is invalid.
+      }
+      if (configOnly) {
+        const pre = storeServerChecks(configOnly, ctx.env);
+        if (pre.some((c) => c.status === "fail")) {
+          emit(ctx, json, { server: pre }, () => bucketLines(pre, style, "Server"));
+          return EXIT.attention;
+        }
+        if (isAwsCredErr) {
+          const failChecks = [
+            {
+              id: "store-credentials",
+              title: "Store credentials",
+              status: "fail" as const,
+              summary: err instanceof Error ? err.message : String(err),
+            },
+          ];
+          emit(ctx, json, { server: failChecks }, () => bucketLines(failChecks, style, "Server"));
+          return EXIT.attention;
+        }
+      }
+    }
     const code = serverFailure(ctx, json, err);
     if (code !== undefined) return code;
     throw err;
   }
   const { instance, loaded } = opened;
   try {
-    const style = await styleFor(ctx, { json });
     const checks = [
+      ...storeServerChecks(loaded.config, ctx.env),
       ...(await searchServerChecks(instance, loaded.config, { env: ctx.env })),
       ...(await sqlServerChecks(instance, loaded.config, {
         env: ctx.env,
