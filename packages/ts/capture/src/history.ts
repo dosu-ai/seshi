@@ -4,7 +4,7 @@
  * parents, read from their logs where the state has no record of them. */
 
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative } from "node:path";
 import type { CaptureAgent, CaptureHost, TranscriptInfo } from "@seshi/kit";
 import { readFolders } from "./folders";
@@ -232,9 +232,16 @@ function logInfo(
   return info?.session_id === session.session_id ? info : undefined;
 }
 
-/** Whether `path` is in `dir` or a folder below it. */
+/** Whether `path` is in `dir` or a folder below it, through links too (as `piAlias` holds). */
 function within(dir: string, path: string): boolean {
-  const inside = relative(dir, path);
+  const real = (at: string) => {
+    try {
+      return realpathSync(at);
+    } catch {
+      return at;
+    }
+  };
+  const inside = relative(real(dir), real(path));
   return !isAbsolute(inside) && !/^\.\.(?:[\\/]|$)/.test(inside);
 }
 

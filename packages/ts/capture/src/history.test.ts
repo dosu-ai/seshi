@@ -11,6 +11,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -150,8 +151,11 @@ describe("sessionHistory", () => {
     };
     expect(parentOf(at("omp", "root", "kid.jsonl"), true)).toBe(at("omp", "root.jsonl"));
     expect(parentOf(at("omp", "root", "kid.jsonl"), false)).toBeUndefined();
-    // Beside it, in a folder both share.
+    // Beside it, in a folder both share, recorded there through a link too.
     expect(parentOf(at("pi", "kid.jsonl"), false)).toBe(at("pi", "root.jsonl"));
+    symlinkSync(at("pi"), at("link"));
+    state.sessions["pi:root"].path = at("link", "root.jsonl");
+    expect(parentOf(at("pi", "kid.jsonl"), false)).toBe(at("link", "root.jsonl"));
   });
 
   it("looks for no log that is not where the state has it, unless asked to", () => {
