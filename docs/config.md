@@ -171,25 +171,56 @@ References are resolved at startup; a missing variable or unreadable file aborts
 `s3://<bucket>/<prefix>` stores sessions in Amazon S3 or an S3-compatible service (with `endpoint`). The bucket must already exist. Seshi resolves credentials in AWS SDK order (first match wins):
 
 1. `store.credentials` in config.
-2. `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY`, then `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (with optional `S3_SESSION_TOKEN` or `AWS_SESSION_TOKEN`).
+2. `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` (with optional `S3_SESSION_TOKEN`), then `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (with optional `AWS_SESSION_TOKEN`). Both halves of a pair must be set together; a half-set pair fails fast rather than falling through to an IAM role, and session tokens are never mixed across prefixes.
 
 Steps 3 and 4 apply **only on AWS endpoints** (no `endpoint`, or a host under `amazonaws.com`, such as a VPC endpoint) so IAM role credentials are never sent to third-party S3-compatible services:
 
 3. **Container credentials:** ECS task role via `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, or EKS Pod Identity via `AWS_CONTAINER_CREDENTIALS_FULL_URI` and `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`.
-4. **EC2 instance metadata (IMDSv2):** Instance profile role with a 1-second timeout. Set `AWS_EC2_METADATA_DISABLED=true` to disable or `AWS_EC2_METADATA_SERVICE_ENDPOINT` to override. When running in a container on EC2 over Docker's bridge network, set the instance's metadata hop limit to `2` or higher so IMDSv2 responds.
+4. **EC2 instance metadata (IMDSv2):** Instance profile role with a 1-second timeout (retrying transient `429`/`5xx` answers once). Set `AWS_EC2_METADATA_DISABLED=true` to disable or `AWS_EC2_METADATA_SERVICE_ENDPOINT` to override. Always set `store.region` (or `AWS_REGION`) explicitly on EC2 because EC2 hosts do not export `AWS_REGION` by default (`seshi` otherwise defaults to `us-east-1`). When running in a container or pod on EC2, set the instance's metadata hop limit (`HttpPutResponseHopLimit`) to `2` or higher so IMDSv2 responds, and allow egress to `169.254.169.254/32` on TCP `80` if you enforce egress rules.
 
-Role credentials are renewed automatically before expiration. Grant the role `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on `arn:aws:s3:::<bucket>/<prefix>/*`, plus `s3:ListBucket` on the bucket.
+Role credentials are renewed automatically 5 minutes before expiration (and keep serving cached keys if a renewal fails before the old keys expire). Grant the role `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on `arn:aws:s3:::<bucket>/<prefix>/*`, plus `s3:ListBucket` on the bucket. Run `seshi doctor --config seshi.toml` to verify bucket reachability, the resolved credential source, and the configured region.
 
 > [!NOTE]
-> **Unsupported AWS auth methods:** Shared profiles (`AWS_PROFILE` in `~/.aws/config`) and EKS IRSA (`AWS_WEB_IDENTITY_TOKEN_FILE`) are not supported yet; provide static keys or use EKS Pod Identity instead. If either variable is set without static keys, Seshi refuses to start rather than silently falling back to an instance role.
+> **SQL workers with ambient roles:** On a LanceDB index without `[search.sql.storage]`, the parent process forwards short-lived credentials for its own IAM role to SQL workers (which covers everything that role can access, not just the index). For read-only isolation and `[search.sql] members = true`, set `[search.sql.storage] role = { arn = "..." }` to a separate read-only IAM role.
+
+> [!NOTE]
+> **Unsupported AWS auth methods:** Shared profiles (`AWS_PROFILE` in `~/.aws/config`) and EKS IRSA (`AWS_WEB_IDENTITY_TOKEN_FILE`) are not supported yet; provide static keys, use EKS Pod Identity, or use an EC2 instance profile instead. If either variable is set without static keys, Seshi refuses to start rather than silently falling back to an instance role.
 
 When a bucket uses SSE-KMS or SSE-C encryption, S3's ETag is not the object's MD5, so Seshi verifies each written object by reading it back (adding one `GET` and one KMS request per write). Enable **S3 Bucket Keys** to reduce KMS costs. Standard SSE-S3 (`AES256`) does not require read-back verification.
 
 ```toml
 [store]
 url = "s3://acme-seshi/prod"
-region = "us-east-2"   # No credentials block needed when using an ECS task role or EC2 instance profile
+region = "us-east-2"   # No credentials block needed when using an ECS task role, EKS Pod Identity, or EC2 instance profile
 ```
+
+**Minimal IAM identity policy for storing sessions (EC2 instance profile, ECS task role, or EKS Pod Identity role):**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::acme-seshi",
+      "Condition": {
+        "StringLike": { "s3:prefix": ["prod", "prod/*"] }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::acme-seshi/prod/*"
+    }
+  ]
+}
+```
+
+Add these actions when using optional features:
+- **Shared LanceDB search (`search.backend = "lance"`):** `s3:AbortMultipartUpload` and `s3:ListMultipartUploadParts` on the prefix, plus `s3:GetBucketLocation` on the bucket.
+- **SSE-KMS bucket encryption:** `kms:Decrypt` and `kms:GenerateDataKey` on the KMS key ARN.
+- **Purging object versions (`seshi sessions rm --purge` on versioned buckets):** `s3:ListBucketVersions` on the bucket and `s3:DeleteObjectVersion` on the prefix.
 
 #### Azure Blob Storage (`az://`)
 

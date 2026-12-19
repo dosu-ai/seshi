@@ -77,7 +77,7 @@ The table below lists the settings most deployments require. See [config.md](con
 | `auth.github.*` | `SESHI_AUTH__GITHUB__CLIENT_ID`, `…__CLIENT_SECRET`, `…__ORGS` | GitHub OAuth sign-in for teams without an OIDC IdP ([Sign-in without Okta or Entra: Google or GitHub](#sign-in-without-okta-or-entra-google-or-github)). |
 | `auth.org_key.enabled` | `SESHI_AUTH__ORG_KEY__ENABLED` | Defaults to `true`. Allows members with the org key to upload as the username provided in `X-Seshi-User`. |
 | `store.url` | `SESHI_STORE__URL` | Required. Bucket location: `s3://bucket/prefix`, `r2://bucket/prefix`, `az://container/prefix`, `gs://bucket/prefix`, or `file:///path`. |
-| `store.credentials.*`, `store.region`, `store.endpoint`, `store.account_id`, `store.account_name` | `SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID`, `SESHI_STORE__ACCOUNT_NAME`, … | Bucket credentials and connection details. When omitted, falls back to standard provider mechanisms: `AWS_*`/`S3_*` (`R2_*` for `r2://`) and ECS/EC2 roles for `s3://`; `AZURE_STORAGE_*` and workload identity for `az://` ([config.md](config.md#azure-blob-storage-az)); Application Default Credentials for `gs://` ([config.md](config.md#google-cloud-storage-gs)). |
+| `store.credentials.*`, `store.region`, `store.endpoint`, `store.account_id`, `store.account_name` | `SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID`, `SESHI_STORE__ACCOUNT_NAME`, … | Bucket credentials and connection details. When omitted, falls back to standard provider mechanisms: `AWS_*`/`S3_*` (`R2_*` for `r2://`) and ECS task roles, EKS Pod Identity, or EC2 instance profiles for `s3://`; `AZURE_STORAGE_*` and workload identity for `az://` ([config.md](config.md#azure-blob-storage-az)); Application Default Credentials for `gs://` ([config.md](config.md#google-cloud-storage-gs)). |
 | `redaction.packs` | `SESHI_REDACTION__PACKS` | Custom redaction rule packs (TOML packs or JSON rule files) layered on top of the built-in pack ([redaction.md](redaction.md)). Startup fails if a pack is invalid or fails its self-tests. |
 | `store.deployment_id`, `store.org` | `SESHI_STORE__DEPLOYMENT_ID`, `SESHI_STORE__ORG` | Recorded in `seshi.json` at the bucket root. The server refuses to start against a bucket marked for a different deployment or organization ([layout.md](../spec/layout.md)). |
 | `server.listen` | `SESHI_SERVER__LISTEN` | Listen address. Defaults to `:7200` (CLI flag: `--listen`). |
@@ -227,9 +227,20 @@ Seshi supports each major cloud provider's native object-storage API directly wi
 
 | Cloud | `store.url` | Credential options |
 |---|---|---|
-| AWS | `s3://bucket/prefix` (with `store.region`) | ECS task role (Fargate or EC2), EKS Pod Identity, or EC2 instance profile. Seshi requests and renews temporary role credentials automatically ([config.md](config.md#amazon-s3-s3)). Also supports `store.credentials` or `AWS_*` variables. |
+| AWS | `s3://bucket/prefix` (with `store.region`) | ECS task role (Fargate or EC2), EKS Pod Identity, or EC2 instance profile (IMDSv2). Seshi requests and renews temporary role credentials automatically ([config.md](config.md#amazon-s3-s3)). Also supports `store.credentials` or `AWS_*` variables. |
 | Google Cloud | `gs://bucket/prefix` | GKE Workload Identity (Kubernetes service account bound to a Google service account with **Storage Object User** on the bucket), `store.credentials.service_account_key`, or `GOOGLE_APPLICATION_CREDENTIALS` ([config.md](config.md#google-cloud-storage-gs)). |
 | Azure | `az://container/prefix` (with `store.account_name`) | AKS Workload Identity (`AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` bound to a managed identity with **Storage Blob Data Contributor** on the container), or `store.credentials.account_key` / `sas_token` ([config.md](config.md#azure-blob-storage-az)). |
+
+**Using an EC2 instance profile (Docker or self-managed Kubernetes on EC2):**
+
+1. Attach an IAM instance profile with the IAM identity policy in [config.md](config.md#amazon-s3-s3) (no static keys needed).
+2. Set `HttpPutResponseHopLimit = 2` (or higher) on the EC2 instance metadata options so containers or pods can reach IMDSv2 (`169.254.169.254`):
+   ```sh
+   aws ec2 modify-instance-metadata-options --instance-id i-... --http-put-response-hop-limit 2
+   ```
+   For Auto Scaling groups or Kubernetes node groups, set `MetadataOptions.HttpPutResponseHopLimit = 2` in the EC2 launch template so new nodes keep the setting.
+3. Configure `store.url` and `store.region` without `[store.credentials]` or `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (and allow egress to `169.254.169.254/32` TCP `80` if your cluster restricts egress with `NetworkPolicy`).
+4. Run `seshi doctor --config seshi.toml` to verify bucket access and confirm `Store credentials` reports `EC2 instance role (IMDSv2)` and your region.
 
 > [!IMPORTANT]
 > Do not use Google Cloud Storage's S3-compatible XML API (`s3://` with `storage.googleapis.com`). GCS's XML API supports `If-Match` and `If-None-Match` only on reads, so it cannot enforce Seshi's conditional write invariants. Always use `gs://`.
