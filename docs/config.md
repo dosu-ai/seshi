@@ -352,7 +352,7 @@ The first policy whose scope matches an envelope reviews it.
 | `repos` | `[]` (all) | Glob patterns matching session `project`. Sessions without a project match only policies with an empty `repos` list. |
 | `on_failure` | `"drop"` | Behavior after retries are exhausted: `"drop"` (writes a `review_failed` drop record) or `"skip"` (stores with regex redaction only, recorded as `skipped`). |
 | `retries` | `3` | Retry attempts with backoff on failed calls or malformed responses (max `10`). |
-| `max_input_chars` | `100000` (`40000` for `typesafe` unless `long_context = true`, `400000` for `openrouter-decisions`) | Maximum record text per model call; longer envelopes are split on turn boundaries. |
+| `max_input_chars` | `100000` (`40000` for `typesafe` unless `long_context = true`, `400000` for `openrouter-decisions` with `langchain/raven-1`) | Maximum record text per model call; longer envelopes are split on turn boundaries. |
 | `drop_when` | `[]` (four built-in cases) | Plain-language drop criteria injected into the decision prompt alongside redactor `categories` ([model-review.md](model-review.md)). Cannot be combined with a custom decision `prompt` or `prompt_file`. |
 | `decision`, `redactor` | none | Step configurations (see below). |
 

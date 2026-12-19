@@ -40,12 +40,16 @@ export function decidesOnly(provider: ReviewProvider): boolean {
 export const DEFAULT_REVIEW_MODEL = "claude-haiku-5-5";
 
 /** Each provider's model when a step names none; a provider not listed needs a model. */
+/** The one model openrouter-decisions was evaluated with: its part size and thresholds are
+ * tuned for it. */
+export const RAVEN_MODEL = "langchain/raven-1";
+
 export const DEFAULT_MODELS: Readonly<Partial<Record<ReviewProvider, string>>> = {
   anthropic: DEFAULT_REVIEW_MODEL,
   typesafe: "jev-latest",
   "openai-decisions": "gpt-6-luna",
   "gemini-decisions": "gemini-decision-2",
-  "openrouter-decisions": "langchain/raven-1",
+  "openrouter-decisions": RAVEN_MODEL,
 };
 
 export const DEFAULT_BASE_URLS: Readonly<Partial<Record<ReviewProvider, string>>> = {
@@ -215,7 +219,7 @@ const policyBase = z.strictObject({
     .min(1_000)
     .optional()
     .describe(
-      `Record text per model call; a longer envelope is split by turn (F3.7). ${DEFAULT_MAX_INPUT_CHARS} by default, ${TYPESAFE_SHORT_CONTEXT_CHARS} for typesafe unless long_context = true, ${OPENROUTER_PART_CHARS} for openrouter-decisions.`,
+      `Record text per model call; a longer envelope is split by turn (F3.7). ${DEFAULT_MAX_INPUT_CHARS} by default, ${TYPESAFE_SHORT_CONTEXT_CHARS} for typesafe unless long_context = true, ${OPENROUTER_PART_CHARS} for openrouter-decisions with ${RAVEN_MODEL}.`,
     ),
   drop_when: z
     .array(z.string().trim().regex(/\S/, "not blank"))
@@ -291,7 +295,9 @@ export function maxInputCharsOf(policy: ReviewPolicy): number {
   if (policy.max_input_chars !== undefined) return policy.max_input_chars;
   const d = policy.decision;
   if (d.provider === "typesafe" && d.long_context !== true) return TYPESAFE_SHORT_CONTEXT_CHARS;
-  if (d.provider === "openrouter-decisions") return OPENROUTER_PART_CHARS;
+  if (d.provider === "openrouter-decisions" && (d.model ?? RAVEN_MODEL) === RAVEN_MODEL) {
+    return OPENROUTER_PART_CHARS;
+  }
   return DEFAULT_MAX_INPUT_CHARS;
 }
 

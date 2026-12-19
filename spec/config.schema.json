@@ -929,7 +929,7 @@
                 "maximum": 10
               },
               "max_input_chars": {
-                "description": "Record text per model call; a longer envelope is split by turn (F3.7). 100000 by default, 40000 for typesafe unless long_context = true, 400000 for openrouter-decisions.",
+                "description": "Record text per model call; a longer envelope is split by turn (F3.7). 100000 by default, 40000 for typesafe unless long_context = true, 400000 for openrouter-decisions with langchain/raven-1.",
                 "type": "integer",
                 "minimum": 1000,
                 "maximum": 9007199254740991

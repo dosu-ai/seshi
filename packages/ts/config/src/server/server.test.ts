@@ -855,6 +855,13 @@ describe("review", () => {
     });
     expect(maxInputCharsOf(policy)).toBe(OPENROUTER_PART_CHARS);
     expect(maxInputCharsOf({ ...policy, max_input_chars: 50_000 })).toBe(50_000);
+    // Only raven-1 was evaluated at 400k-character parts; another model gets the usual default.
+    const other = { ...policy, decision: { ...policy.decision, model: "typesafe/jev-router" } };
+    expect(maxInputCharsOf(other)).toBe(DEFAULT_MAX_INPUT_CHARS);
+    expect(maxInputCharsOf({ ...other, max_input_chars: 30_000 })).toBe(30_000);
+    expect(
+      maxInputCharsOf({ ...policy, decision: { ...policy.decision, model: "langchain/raven-1" } }),
+    ).toBe(OPENROUTER_PART_CHARS);
     expect(
       messages({
         review: {

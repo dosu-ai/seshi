@@ -244,6 +244,7 @@ export {
   maxInputCharsOf,
   OPENROUTER_PART_CHARS,
   PROVIDERS,
+  RAVEN_MODEL,
   type ResolvedStep,
   type ReviewCategory,
   type ReviewPolicy,
