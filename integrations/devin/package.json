@@ -1,7 +1,7 @@
 {
   "name": "@seshi/integration-devin",
   "private": true,
-  "description": "Devin CLI: sessions rebuilt from its database as ATIF, its hooks and installer.",
+  "description": "Devin: CLI sessions rebuilt from its database as ATIF, its hooks and installer, and the Devin Cloud poller.",
   "type": "module",
   "exports": {
     ".": {

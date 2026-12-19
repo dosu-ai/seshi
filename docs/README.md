@@ -45,6 +45,7 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 | [Datadog](datadog.md) | Poll Datadog LLM Observability for Datadog Trajectory sessions. |
 | [S3 sync](s3-sync.md) | Poll an external S3, R2, GCS, or Azure bucket for session transcripts written by external harnesses. |
 | [Cursor Cloud](cursor-cloud.md) | Poll Cursor's Cloud Agents API to capture cloud agent runs. |
+| [Devin Cloud](devin-cloud.md) | Poll Devin's ACP endpoint to replay a member's Devin Cloud sessions. |
 | [Claude Compliance API](claude-compliance.md) | Poll Anthropic's Enterprise Compliance API for Claude Projects, Cowork, and Claude Tag sessions. |
 
 ## Developers

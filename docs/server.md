@@ -100,7 +100,7 @@ By default, both roles run in the same process, which suits single-container dep
 |---|---|---|
 | `heartbeat` | `worker.heartbeat_interval` (`1m`) | Writes `worker/heartbeat.json` with the active worker identity, start time, and each job's last run and error. |
 | `retention` | `6h` | Prunes drop records, failure records, and source health daily counters older than `[records]` retention settings. |
-| `source:<id>` | Source's `interval` | Polls an external source from its checkpoint: Datadog LLM Observability (`type = "datadog"`, [datadog.md](datadog.md)), an object-storage bucket (`type = "s3"`, [s3-sync.md](s3-sync.md)), or Cursor Cloud Agents (`type = "cursor-cloud"`, [cursor-cloud.md](cursor-cloud.md)). |
+| `source:<id>` | Source's `interval` | Polls an external source from its checkpoint: Datadog LLM Observability (`type = "datadog"`, [datadog.md](datadog.md)), an object-storage bucket (`type = "s3"`, [s3-sync.md](s3-sync.md)), Cursor Cloud Agents (`type = "cursor-cloud"`, [cursor-cloud.md](cursor-cloud.md)), or Devin's ACP endpoint (`type = "devin-cloud"`, [devin-cloud.md](devin-cloud.md)). |
 | `assembler` | `worker.assembly_interval` (`30s`) | Publishes OTLP and Datadog sessions whose spans have been quiet for the source's `quiet_period` (based on pending markers). Backlog equals the count of waiting sessions. |
 | `sweep` | `1d` and worker startup | Deletes trace objects older than 1 hour that no session metadata references (leftovers from interrupted redaction backfills, replacements, or publishes; [redaction.md](redaction.md#trying-and-applying-rules)). |
 
@@ -166,6 +166,7 @@ A **source** is any ingestion path other than `POST /v1/sessions` (which uses th
 | `datadog` | **Poll:** Datadog LLM Observability Export API for turns published by Datadog Trajectory. | [datadog.md](datadog.md) |
 | `s3` | **Poll:** Transcripts written to a bucket by external systems (evaluation harnesses, ATIF exports, sandboxes). | [s3-sync.md](s3-sync.md) |
 | `cursor-cloud` | **Poll:** Cursor Cloud Agents API for each Cursor Cloud agent run. | [cursor-cloud.md](cursor-cloud.md) |
+| `devin-cloud` | **Poll:** Devin's ACP endpoint for each Devin Cloud session a member started. | [devin-cloud.md](devin-cloud.md) |
 
 You can add, modify, or remove sources without restarting `seshi serve`. Edit the configuration file or a drop-in under `seshi.d/` and trigger a reload with `SIGHUP` or `POST /v1/admin/reload` ([config.md](config.md#reloading)). Unchanged sources continue running and retain their checkpoints.
 
