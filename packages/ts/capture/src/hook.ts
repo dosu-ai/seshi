@@ -119,7 +119,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       run.host,
       state,
       parent === undefined ? entry : { ...entry, parent_session_id: parent },
-      capture.transcript_path,
+      { path: capture.transcript_path },
     );
     const view = shared?.state ?? state;
     const subject = shared?.session ?? known;

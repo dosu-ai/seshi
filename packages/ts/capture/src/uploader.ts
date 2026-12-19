@@ -1185,9 +1185,10 @@ export class Uploader {
     await updateState(this.paths, (st) => {
       for (const session of Object.values(st.sessions)) {
         const agent = this.agents.get(session.agent);
-        if (!agent || !session.stored || session.rebuild) continue;
+        // No logs are read in the lock: a rebuild of one off only by them is never sent (`off`).
+        if (!agent || !session.stored || session.rebuild || this.offInState(st, session)) continue;
         const entry = listed.get(`${agent.format}\n${uploadId(session)}`);
-        if (!entry || session.rebuilt_for === entry.current || this.off(st, session)) continue;
+        if (!entry || session.rebuilt_for === entry.current) continue;
         const wait = Math.floor(this.random() * this.resendSpreadMs);
         session.rebuild = {
           at: now.toISOString(),
@@ -1269,11 +1270,15 @@ export class Uploader {
   }
 
   /** Turned off, or held, as its decision is (`sharedLogHistory`): so a toggle under the other
-   * name that lands after a pass judged a pi or Oh My Pi session still stops what it sends. */
-  private off(state: CaptureState, session: SessionState): boolean {
+   * name that lands after a pass judged a pi or Oh My Pi subagent still stops what it sends.
+   * `locate` looks for logs that moved: never inside the state's lock. */
+  private off(state: CaptureState, session: SessionState, { locate = false } = {}): boolean {
     if (this.offInState(state, session)) return true;
+    // One with no parent: its decision saved any its log names.
+    if (!session.parent_session_id) return false;
     const agent = this.agents.get(session.agent);
-    const history = agent && sharedLogHistory(agent, this.host, state, session, session.path);
+    const history =
+      agent && sharedLogHistory(agent, this.host, state, session, { path: session.path, locate });
     return (
       history !== undefined &&
       (history.unreadable || sessionToggle(history.state, session.agent, history.session) === "off")
@@ -1395,7 +1400,7 @@ export class Uploader {
       const agent = this.agents.get(session.agent);
       const history =
         agent && session.parent_session_id
-          ? sharedLogHistory(agent, this.host, state, session, session.path)
+          ? sharedLogHistory(agent, this.host, state, session, { path: session.path })
           : undefined;
       // Held, as its upload is, until those logs can be read.
       if (history?.unreadable) continue;
@@ -1671,7 +1676,7 @@ export class Uploader {
     for (;;) {
       const current = readState(this.paths);
       const session = current.sessions[key];
-      if (!session || this.off(current, session)) return { uploaded };
+      if (!session || this.off(current, session, { locate: true })) return { uploaded };
       if (!rebuilding && session.rebuild && this.rebuildDue(session.rebuild)) {
         if (this.rebuildsLeft > 0) {
           this.rebuildsLeft--;

@@ -430,6 +430,13 @@ type ToggleSession = Partial<
   Pick<SessionState, "path" | "session_id" | "toggle" | "toggled_at" | "parent_session_id">
 >;
 
+/** The key a pi or Oh My Pi session has under the other name (`piAlias`). */
+export function aliasKey(agent: string, id: string): string | undefined {
+  if (agent === "pi") return sessionKey("omp", id);
+  if (agent === "omp") return sessionKey("pi", id);
+  return undefined;
+}
+
 /** A shared pi log can be filed under the hook's name and the sweep's
  * name. Only the same session *and* file share capture decisions. */
 export function piAlias(
@@ -437,9 +444,9 @@ export function piAlias(
   agent: string,
   session: ToggleSession | undefined,
 ): SessionState | undefined {
-  if ((agent !== "pi" && agent !== "omp") || !session?.session_id || !session.path)
-    return undefined;
-  const other = state.sessions[sessionKey(agent === "pi" ? "omp" : "pi", session.session_id)];
+  const key = session?.session_id ? aliasKey(agent, session.session_id) : undefined;
+  if (!key || !session?.path) return undefined;
+  const other = state.sessions[key];
   if (!other?.path) return undefined;
   if (session.path === other.path) return other;
   try {

@@ -159,9 +159,12 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
     state: () => readState(paths),
     judge: (state, agent, id, entry) => {
       const capture = loaded.get(agent);
+      // Explore judges every recent session: logs are looked for only for one the state lacks.
       const shared =
         capture &&
-        sharedLogHistory(capture, host, state, entry ?? { agent, session_id: id, first_seen: "" });
+        sharedLogHistory(capture, host, state, entry ?? { agent, session_id: id, first_seen: "" }, {
+          locate: entry === undefined,
+        });
       const view = shared?.state ?? state;
       const subject = shared?.session ?? entry;
       const folder = subject?.cwd ?? (entry ? undefined : cwd);

@@ -10,6 +10,7 @@ import { readFolders } from "./folders";
 import { placeOf } from "./place";
 import type { DecideInput } from "./rules";
 import {
+  aliasKey,
   type CaptureState,
   otherFolders,
   type SessionState,
@@ -24,8 +25,9 @@ export interface History {
    * with what its transcript says. Save its `cwd`, `folders`, `folders_read` and
    * `parent_session_id`. */
   session: SessionState;
-  /** The state it is judged by: with its parents' folders read from their transcripts, and the
-   * parents the state has no record of added from their logs. Never saved as it is. */
+  /** The state it is judged by, holding only the entries a decision reads (the session's and its
+   * parents', and theirs under pi's other name): with its parents' folders read from their
+   * transcripts, and the parents the state has no record of added from their logs. Never saved. */
   state: CaptureState;
   /** Parents in the state whose transcripts named more, by key: save their folders too. */
   parents: Map<string, SessionState>;
@@ -50,7 +52,8 @@ export type ScanCache = Map<string, { folders: string[]; offset: number; hash: s
 
 /** `session`'s history. `session` is the state's entry, or one made for a session the state has
  * no record of (a sweep's or `seshi upload`'s find); `path` is its transcript, when it has one
- * on disk. */
+ * on disk. Without `locate`, a parent's log that is not where the state has it is not looked for
+ * (no new information). */
 export function sessionHistory(
   agent: CaptureAgent,
   host: CaptureHost,
@@ -58,8 +61,15 @@ export function sessionHistory(
   session: SessionState,
   path: string | undefined,
   cache?: ScanCache,
+  { locate = true }: { locate?: boolean } = {},
 ): History {
-  const view: CaptureState = { ...state, sessions: { ...state.sessions } };
+  const view: CaptureState = { ...state, sessions: {} };
+  const put = (key: string, entry: SessionState) => {
+    view.sessions[key] = entry;
+    const other = aliasKey(agent.name, entry.session_id);
+    const alias = other && state.sessions[other];
+    if (alias) view.sessions[other as string] = alias;
+  };
   const parents = new Map<string, SessionState>();
   const parentLogs: LogRead[] = [];
   const unreadable = (at: SessionState): History => ({
@@ -75,7 +85,7 @@ export function sessionHistory(
   const own = path ? scanned(agent, self, path, cache) : { entry: self };
   if (own === undefined) return unreadable(self);
   self = own.entry;
-  view.sessions[sessionKey(agent.name, self.session_id)] = self;
+  put(sessionKey(agent.name, self.session_id), self);
 
   const visited = new Set([self.session_id]);
   let parent = self.parent_session_id;
@@ -88,7 +98,7 @@ export function sessionHistory(
     // Its log where it is now: a recorded path the file has since moved from is no record of it.
     const log =
       (known?.path && existsSync(known.path) ? known.path : undefined) ??
-      agent.locate?.(parent, host) ??
+      (locate ? agent.locate?.(parent, host) : undefined) ??
       (named && existsSync(named) ? named : undefined) ??
       known?.path;
     // No record and no log: it is judged by what is known of it.
@@ -114,7 +124,7 @@ export function sessionHistory(
       if (read.log) parentLogs.push(read.log);
     }
     if (known && entry !== known) parents.set(key, entry);
-    view.sessions[key] = entry;
+    put(key, entry);
     parent = entry.parent_session_id;
     named = info?.session_id === entry.session_id ? parentFile(info, parent) : undefined;
   }
@@ -122,22 +132,25 @@ export function sessionHistory(
 }
 
 /** pi and Oh My Pi can file one log under both names (`piAlias`), so such a session's parents may
- * be known only from their logs: its history at `path` (else the log recorded or found for it),
- * which everything that judges it uses, as uploads do. Undefined for another agent's session. */
+ * be known only from their logs: its history at `path` (else the log recorded, or with `locate`
+ * found, for it), which everything that judges it uses, as uploads do. Undefined for another
+ * agent's session. */
 export function sharedLogHistory(
   agent: CaptureAgent,
   host: CaptureHost,
   state: CaptureState,
   session: SessionState,
-  path?: string,
+  { path, locate = true }: { path?: string; locate?: boolean } = {},
 ): History | undefined {
   if (agent.name !== "pi" && agent.name !== "omp") return undefined;
   const log =
     path ??
     (session.path && existsSync(session.path)
       ? session.path
-      : agent.locate?.(session.session_id, host));
-  return sessionHistory(agent, host, state, session, log);
+      : locate
+        ? agent.locate?.(session.session_id, host)
+        : undefined);
+  return sessionHistory(agent, host, state, session, log, undefined, { locate });
 }
 
 /** `known`, the state's entry, with the folder and parent a find or its log names where it lacks

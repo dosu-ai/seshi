@@ -3674,6 +3674,39 @@ describe("resending stale sessions (X4.9)", () => {
     expect(rebuilds()).toHaveLength(0);
   });
 
+  it("marks a stale Oh My Pi subagent while its parent's log cannot be read, and holds it", async () => {
+    // No log is read in the state's lock: the resend waits, as any upload of it does.
+    writeFileSync(transcript("root"), "");
+    const kid = `${JSON.stringify({ id: "kid", cwd: dir, parent: "root" })}\n`;
+    writeFileSync(transcript("kid"), kid + line("two", "kid"));
+    const omp: CaptureAgent = { ...agent, name: "omp", sweep: [], locate: (id) => transcript(id) };
+    await updateState(paths, (s) => {
+      s.sessions["omp:root"] = {
+        agent: "omp",
+        session_id: "root",
+        first_seen: "x",
+        path: transcript("root"),
+      };
+      s.sessions["omp:kid"] = {
+        agent: "omp",
+        session_id: "kid",
+        first_seen: "x",
+        cwd: dir,
+        path: transcript("kid"),
+        parent_session_id: "root",
+        stored: true,
+        sent: true,
+        secret: "s",
+        file_offset: statSync(transcript("kid")).size,
+      };
+    });
+    server.staleList = [{ format: "claude-code", session_id: "kid", current: "2" }];
+    await uploader({ agents: [omp] }).pass();
+    expect(readState(paths).sessions["omp:kid"]?.rebuild).toMatchObject({ for: "2" });
+    await uploader({ agents: [omp] }).pass();
+    expect(server.uploads).toHaveLength(0);
+  });
+
   it("does not ask before anything was stored, and asks again later after a failure", async () => {
     await uploader().pass();
     expect(server.staleCalls).toBe(0);
