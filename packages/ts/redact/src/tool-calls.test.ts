@@ -36,6 +36,36 @@ describe("the tool-call pass over records (redact_tool_calls)", () => {
     expect(redactToolCallRecords([user]).records).toEqual([user]);
   });
 
+  it("leaves a Grok note a laptop blanked, in a prompt's first block or a later one", () => {
+    // The laptop's blocks `Look.` and `<system-reminder>\n[marker]`, joined.
+    const sent = { role: "user", content: `Look.\n<system-reminder>\n${TOOL_CALL_MARKER}` };
+    expect(redactToolCallRecords([sent as NormalizedRecord], { grok: true })).toEqual({
+      records: [sent],
+      count: 0,
+    });
+    const quoted = { role: "user", content: `${sent.content}\nSECRET` } as NormalizedRecord;
+    expect(redactToolCallRecords([quoted], { grok: true }).records[0]).toEqual({
+      role: "user",
+      content: `Look.\n<system-reminder>${TOOL_CALL_MARKER}`,
+    });
+    // A prompt grok opened with a note is labelled its own.
+    const note = (content: string) =>
+      ({ role: "user", content, synthetic: true }) as unknown as NormalizedRecord;
+    const blanked = note(`<system-reminder>\n${TOOL_CALL_MARKER}`);
+    expect(redactToolCallRecords([blanked], { grok: true })).toEqual({
+      records: [blanked],
+      count: 0,
+    });
+    for (const content of [
+      "<system-reminder>\nSECRET",
+      `SECRET\n<system-reminder>\n${TOOL_CALL_MARKER}`,
+    ]) {
+      expect(redactToolCallRecords([note(content)], { grok: true }).records).toEqual([
+        note(TOOL_CALL_MARKER),
+      ]);
+    }
+  });
+
   it("replaces calls' arguments and results, keeping ids, names, numbers and failure", () => {
     const { records: out, count } = redactToolCallRecords(records);
     expect(out[2]).toMatchObject({

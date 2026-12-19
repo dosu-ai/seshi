@@ -11,6 +11,8 @@ export const GROK_NOTE_OPEN = "<system-reminder>";
 export function redactGrokNotes(text: string): string {
   const at = text.indexOf(GROK_NOTE_OPEN);
   if (at < 0) return text;
+  // What a laptop leaves of a later block that opens with a note, once a prompt's are joined.
+  if (text.slice(at + GROK_NOTE_OPEN.length).trim() === TOOL_CALL_MARKER) return text;
   const prefix = text.slice(0, at);
   return prefix.trim()
     ? `${prefix}${GROK_NOTE_OPEN}${TOOL_CALL_MARKER}`

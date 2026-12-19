@@ -18,6 +18,7 @@
 import type { NormalizedRecord } from "@seshi/model";
 import {
   blankStrings,
+  GROK_NOTE_OPEN,
   hasToolDetail,
   redactCommandOutput,
   redactGrokNotes,
@@ -47,6 +48,10 @@ function blankArgs(args: string): string {
   }
   return hasToolDetail(parsed) ? JSON.stringify(blankStrings(parsed)) : args;
 }
+
+/** What grok's laptop pass leaves of a prompt that opens with one of its notes. */
+const blankedGrokNote = (text: string) =>
+  text.trimStart().startsWith(GROK_NOTE_OPEN) && redactGrokNotes(text) === text;
 
 /** The roles whose text is what was said, which a subagent's session loses too. */
 const TEXT_ROLES = new Set(["user", "assistant", "reasoning", "observation", "system"]);
@@ -82,7 +87,7 @@ export function redactToolCallRecords(
     if (typeof content === "string" && content !== "") {
       const agents = "synthetic" in record && record.synthetic === true;
       if ((options.subagent && TEXT_ROLES.has(record.role)) || agents) {
-        next = withContent(record, TOOL_CALL_MARKER);
+        if (!(grok && blankedGrokNote(content))) next = withContent(record, TOOL_CALL_MARKER);
       } else if (record.role === "user" || record.role === "observation") {
         next = withContent(record, redactCommandOutput(grok ? redactGrokNotes(content) : content));
       }
