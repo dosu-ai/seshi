@@ -1060,18 +1060,23 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     const which = resolveSession(args, state, ctx.env, cwd, now, tracedSessions(ctx));
     if (typeof which === "string") return helpOrUsageError(ctx, json, which, USAGE);
     const known = state.sessions[sessionKey(which.agent, which.id)];
-    const { state: view, session: subject } =
-      which.agent === "pi" || which.agent === "omp"
-        ? await (await import("./pi-status")).piStatus(state, host, which.agent, which.id)
-        : { state, session: known };
+    const {
+      state: view,
+      session: subject,
+      held,
+    } = which.agent === "pi" || which.agent === "omp"
+      ? await (await import("./pi-status")).piStatus(state, host, which.agent, which.id)
+      : { state, session: known, held: undefined };
     session = {
       ...which,
       ...(known ? { state: known } : {}),
-      decision: judge(
-        subject?.cwd ?? cwd,
-        stateFacts(view, which.agent, subject, now),
-        otherFolders(view, which.agent, subject, subject?.cwd ?? cwd),
-      ),
+      decision:
+        held ??
+        judge(
+          subject?.cwd ?? cwd,
+          stateFacts(view, which.agent, subject, now),
+          otherFolders(view, which.agent, subject, subject?.cwd ?? cwd),
+        ),
     };
   }
   const agents = await allCaptureAgents();

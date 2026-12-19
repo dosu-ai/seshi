@@ -8,7 +8,7 @@ import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import type { CaptureAgent, CaptureHost, TranscriptInfo } from "@seshi/kit";
 import { readFolders } from "./folders";
 import { placeOf } from "./place";
-import type { DecideInput } from "./rules";
+import type { DecideInput, Decision } from "./rules";
 import {
   aliasKey,
   type CaptureState,
@@ -130,6 +130,13 @@ export function sessionHistory(
   }
   return { session: self, state: view, parents, unreadable: false, parentLogs };
 }
+
+/** What is said of a pi or Oh My Pi session whose history is `unreadable`: uploads hold it. */
+export const HELD: Decision = {
+  capture: false,
+  level: "unknown",
+  reason: "held until a parent's log can be read",
+};
 
 /** pi and Oh My Pi can file one log under both names (`piAlias`), so such a session's parents may
  * be known only from their logs: its history at `path` (else the log recorded, or with `locate`

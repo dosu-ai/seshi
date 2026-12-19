@@ -779,7 +779,10 @@ export class Uploader {
       // Judged by its whole history: the folders its transcript says it moved to, and its
       // parents', read now, from the state as it is (an earlier session may have changed it).
       const history = sessionHistory(agent, this.host, readState(this.paths), session, path, scans);
-      if (history.unreadable) continue;
+      if (history.unreadable) {
+        this.logOnce(`${key}: held until a log it is judged by can be read`);
+        continue;
+      }
       session = await this.keepHistory(key, history, session);
       const place = placeOf(session.cwd);
       const decision = this.judged(snapshot, history, agent);

@@ -2547,6 +2547,54 @@ describe("seshi upload (F8.1)", () => {
     },
   );
 
+  it("says a pi fork is held while its parent's log cannot be read, wherever it is asked", async () => {
+    const folder = join(machine.dir, ".pi", "agent", "sessions", "--app--");
+    mkdirSync(folder, { recursive: true });
+    const root = "01a27b72-0000-7000-8000-0000000000e8";
+    const fork = "01a27b72-0000-7000-8000-0000000000e9";
+    const path = (id: string) => join(folder, `2026-12-15T20-44-10-000Z_${id}.jsonl`);
+    // Nothing written in it yet: whose it is, and so its parent, is not known.
+    writeFileSync(path(root), "");
+    writeFileSync(path(fork), ompLog(fork, { parentSession: path(root) }, false));
+    const hook = (event: string, more: Record<string, string> = {}) =>
+      machine.seshi(["hook", "pi", event], {
+        stdin: JSON.stringify({
+          session_id: fork,
+          transcript_path: path(fork),
+          cwd: project,
+          parent_session: path(root),
+          ...more,
+        }),
+      });
+    await hook("Stop");
+    const pass = await machine.seshi(["daemon", "--once", "--json"]);
+    expect(JSON.parse(pass.out)).toMatchObject({ uploaded: 0, queued: 0 });
+    expect(readFileSync(join(stateDir(), "capture.log"), "utf8")).toContain(
+      `pi:${fork}: held until a log it is judged by can be read`,
+    );
+    const held = /^held until a parent's log can be read$/;
+    const status = await machine.seshi([
+      "capture",
+      "status",
+      "--session",
+      fork,
+      "--agent",
+      "pi",
+      "--json",
+    ]);
+    expect(JSON.parse(status.out).session).toMatchObject({ capture: false, reason: held });
+    const line = await machine.seshi(["statusline", "--agent", "pi", "--json"], {
+      stdin: JSON.stringify({ session_id: fork, cwd: project }),
+    });
+    expect(JSON.parse(line.out)).toMatchObject({ capturing: false, reason: held });
+    const asked = await hook("Command", { prompt: "/session-capture status" });
+    expect(JSON.parse(asked.out).message).toBe(
+      "Session Capture ⏸ · held until a parent's log can be read",
+    );
+    const doctor = await machine.seshi(["doctor", "--session", fork, "--agent", "pi", "--json"]);
+    expect(JSON.parse(doctor.out).sessions[0].evidence.decision.reason).toMatch(held);
+  });
+
   it("captures an older Oh My Pi session its hook hands over in a folder it shares with pi as omp's", async () => {
     const id = "01a27b72-0000-7000-8000-0000000000e3";
     const env = { PI_CODING_AGENT_SESSION_DIR: join(machine.dir, "pi-sessions") };

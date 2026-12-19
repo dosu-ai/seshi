@@ -3,6 +3,7 @@ import {
   type CapturePaths,
   captureRules,
   decide,
+  HELD,
   identifyFiled,
   otherFolders,
   placeOf,
@@ -165,6 +166,7 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
         sharedLogHistory(capture, host, state, entry ?? { agent, session_id: id, first_seen: "" }, {
           locate: entry === undefined,
         });
+      if (shared?.unreadable) return HELD;
       const view = shared?.state ?? state;
       const subject = shared?.session ?? entry;
       const folder = subject?.cwd ?? (entry ? undefined : cwd);

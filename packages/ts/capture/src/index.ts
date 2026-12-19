@@ -8,6 +8,7 @@ export {
 } from "./files";
 export { type FoldersRead, readFolders } from "./folders";
 export {
+  HELD,
   type History,
   historyFacts,
   keepHistory,

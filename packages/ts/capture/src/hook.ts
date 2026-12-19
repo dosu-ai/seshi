@@ -12,7 +12,7 @@ import {
 } from "@seshi/kit";
 import { writeRecent, writeTraced } from "./current";
 import { writePrivateFile } from "./files";
-import { sharedLogHistory } from "./history";
+import { HELD, sharedLogHistory } from "./history";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
 import { headCommitAt, placeOf } from "./place";
@@ -137,7 +137,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       },
       run.host.platform,
     );
-    return { known, decision, place };
+    return { known, decision, place, held: shared?.unreadable };
   };
   // Labels are resolved here, in the agent's environment (the uploader runs in its own), when
   // the session is first seen, and kept in its state: every later upload sends the same ones.
@@ -153,9 +153,11 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
     return resolved.labels;
   };
   if (result.announce) {
+    // Only said: a Stop still spools it, and the uploader holds it.
+    const { decision, held } = judge(result.announce);
     outcome.announced = {
       session_id: result.announce.session_id,
-      decision: judge(result.announce).decision,
+      decision: held ? HELD : decision,
     };
   }
   for (const capture of result.captures) {
