@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { ensurePrivateDir } from "./files";
 import type { CapturePaths } from "./paths";
+import type { Denial } from "./state";
 
 export const SPOOL_VERSION = 1;
 
@@ -46,8 +47,8 @@ export type SpoolEntry =
       /** The exclude-list entry that kept the session off, and the hook's reason: the session is
        * recorded as excluded for good (`SessionState.excluded`). */
       excluded?: { entry: string; from: "server" | "config"; reason: string };
-      /** A repo's or folder's own rule kept it out (`SessionState.denied`). */
-      denied?: true;
+      /** Where a repo's or folder's own rule kept it out (`SessionState.denied`). */
+      denied?: Record<string, Denial>;
       places?: Record<string, string>;
     }
   | {

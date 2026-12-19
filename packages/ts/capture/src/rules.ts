@@ -1,5 +1,5 @@
 import { cachedRegExp, globSource, remoteMatches, repoExcluded } from "@seshi/model/exclude";
-import type { Toggle } from "./state";
+import { type Denial, denialStands, placeKey, type Toggle } from "./state";
 
 export { excludePattern, normalizeRemote, remoteMatches, repoExcluded } from "@seshi/model/exclude";
 
@@ -141,9 +141,12 @@ export interface Decision {
   /** Set when the session is held (`DecideInput.moved`): the folder that is gone or no longer in
    * the repo recorded for it. */
   held?: string;
-  /** Set when a repo's or folder's own `capture = false` keeps the session out, or kept it out
-   * where it ran when it is held (`SessionState.denied`). */
-  denied?: true;
+  /** Set when a repo's or folder's own `capture = false` keeps the session out: the folder, and
+   * for a `[[capture.paths]]` rule its path. None for a rule its path alone still shows when the
+   * folder is gone. */
+  denied?: { folder: string; path?: string };
+  /** Set with `held` when a release leaves the session held: a rule kept it out there (`denied`). */
+  keptHeld?: "denied";
 }
 
 /** A pause, from `seshi capture pause` to its end (`until`; none while it is open-ended). */
@@ -163,9 +166,9 @@ export interface DecideInput {
   /** Why the exclude list or the server kept the session out (`SessionState.excluded`): it
    * stays out until `seshi capture resend --session`. */
   priorExclusion?: string;
-  /** A repo's or folder's own rule kept the session out where it ran (`SessionState.denied`):
-   * held, it is not released. */
-  priorDenial?: boolean;
+  /** Where a repo's or folder's own rule kept the session out (`SessionState.denied`): one that
+   * reads otherwise now, its rule still there, holds it, and a release leaves it held. */
+  keptOut?: (Denial & { folder: string })[];
   toggle?: Toggle;
   /** When that toggle was set: a session turned on after a pause began is not stopped by it. */
   toggledAt?: string;
@@ -389,7 +392,7 @@ function sharedExclusion(
       capture: false,
       level: "repo",
       reason: "the repo turns capture off (.seshi/config.toml)",
-      denied: true,
+      ...(place.cwd !== undefined ? { denied: { folder: place.cwd } } : {}),
     };
   }
   return undefined;
@@ -464,23 +467,34 @@ const previouslyExcluded: LevelRule = (input) =>
         }`,
       };
 
-const folderMoved: LevelRule = (input) =>
-  input.moved === undefined
-    ? undefined
-    : input.priorDenial
-      ? {
-          capture: false,
-          level: "unknown",
-          reason: `${input.moved} is gone or no longer in the repo seshi first saw it in, and a repo or folder rule (capture = false) kept this session out where it ran, so it stays held: restore that folder to judge it there again`,
-          held: input.moved,
-          denied: true,
-        }
-      : {
-          capture: false,
-          level: "unknown",
-          reason: `${input.moved} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest, judged by the rules where it is now`,
-          held: input.moved,
-        };
+/** The first of `input.keptOut` whose folder reads otherwise now, while its rule stands. */
+function keptOutHere(input: DecideInput): (Denial & { folder: string }) | undefined {
+  const readings = [input.place, ...(input.seen ?? [])];
+  return input.keptOut?.find((d) => {
+    const now = readings.find((p) => p.cwd === d.folder);
+    return now !== undefined && denialStands(d, placeKey(now), input.rules.paths);
+  });
+}
+
+const folderMoved: LevelRule = (input) => {
+  if (input.moved === undefined) return undefined;
+  const denied = keptOutHere(input);
+  if (denied) {
+    return {
+      capture: false,
+      level: "unknown",
+      reason: `${denied.folder} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept this session out, so it stays held: restore that folder to judge it there again`,
+      held: denied.folder,
+      keptHeld: "denied",
+    };
+  }
+  return {
+    capture: false,
+    level: "unknown",
+    reason: `${input.moved} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest, judged by the rules where it is now`,
+    held: input.moved,
+  };
+};
 
 const sessionOff: LevelRule = (input) =>
   input.toggle === "off"
@@ -537,14 +551,17 @@ const sessionToggle: LevelRule = (input) =>
 
 const folderLevel: LevelRule = (input, platform) => {
   const folder = folderRule(input.rules, input.place, platform);
-  return folder
-    ? {
-        capture: folder.capture,
-        level: "folder",
-        reason: `${folder.capture ? "captured" : "not captured"} under ${folder.path} ([[capture.paths]])`,
-        ...(folder.capture ? {} : { denied: true as const }),
-      }
-    : undefined;
+  if (!folder) return undefined;
+  // Only a rule reached through a worktree's checkout or a link goes with the folder.
+  const byPath = folderRule(input.rules, { cwd: input.place.cwd }, platform)?.capture === false;
+  return {
+    capture: folder.capture,
+    level: "folder",
+    reason: `${folder.capture ? "captured" : "not captured"} under ${folder.path} ([[capture.paths]])`,
+    ...(!folder.capture && !byPath && input.place.cwd !== undefined
+      ? { denied: { folder: input.place.cwd, path: folder.path } }
+      : {}),
+  };
 };
 
 function globalLevel(rules: CaptureRules): Decision {

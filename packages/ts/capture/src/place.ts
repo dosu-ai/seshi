@@ -23,11 +23,19 @@ import {
   type CheckoutFolder,
   type DecideInput,
   normalizeRemote,
+  type PathRule,
   type Place,
   type RepoConfig,
   within,
 } from "./rules";
-import { type CaptureState, keptPlaces, placeKey, type SessionState, sessionKey } from "./state";
+import {
+  type CaptureState,
+  denialStands,
+  keptPlaces,
+  placeKey,
+  type SessionState,
+  sessionKey,
+} from "./state";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
 
@@ -606,14 +614,29 @@ export interface Released {
   now?: string;
 }
 
+/** The first folder a repo's or folder's own rule kept `session` out in (`denied`) that reads
+ * otherwise now, while that rule stands (`paths`, the `[[capture.paths]]` rules): a release leaves
+ * it held. */
+export function deniedWhere(
+  session: SessionState,
+  paths: readonly PathRule[] | undefined,
+  nowOf: (folder: string) => string | undefined = (folder) => placeKey(placeOf(folder)),
+): string | undefined {
+  return Object.entries(session.denied ?? {}).find(([folder, denial]) =>
+    denialStands(denial, nowOf(folder), paths),
+  )?.[0];
+}
+
 /** Release `session`'s hold (`seshi capture resend --release`): each moved folder of its
  * conversation (parents and subagents) is recorded on all of them as it reads now, or forgotten
- * when in no repo. An excluded or denied one stays held (`kept`), and so its subagents: released,
- * it would be judged where it is now, which neither the entry nor the rule that kept it out may
- * name. `others`: the rest of the conversation this released. */
+ * when in no repo. One excluded, or held where its own rule kept it out (`deniedWhere`), stays
+ * held (`kept`), and so its subagents: released, it would be judged where it is now, which
+ * neither the entry nor that rule may name. `others`: the rest of the conversation this
+ * released. */
 export function releaseHolds(
   state: CaptureState,
   session: SessionState,
+  paths?: readonly PathRule[],
 ): { released: Released[]; kept: SessionState[]; others: SessionState[] } {
   const family = new Set<SessionState>([session, ...parentsOf(state, session)]);
   for (let grew = true; grew; ) {
@@ -636,7 +659,8 @@ export function releaseHolds(
     Object.entries(keptPlaces(state, member.agent, member)).some(([folder, keys]) =>
       keys.some((k) => k !== nowOf(folder)),
     );
-  const keptOut = (member: SessionState) => member.excluded !== undefined || member.denied;
+  const keptOut = (member: SessionState) =>
+    member.excluded !== undefined || deniedWhere(member, paths, nowOf) !== undefined;
   const wereHeld = [...family].filter((member) => member !== session && held(member));
   const kept: SessionState[] = [];
   for (const member of family) {
@@ -663,8 +687,11 @@ export function releaseHolds(
       was.set(folder, (was.get(folder) ?? new Set()).add(key));
       if (now !== undefined) places[folder] = now;
       else delete places[folder];
+      // Its rule no longer holds it there (`deniedWhere`): accepted where it is now.
+      delete member.denied?.[folder];
     }
     if (Object.keys(places).length === 0) delete member.places;
+    if (member.denied && Object.keys(member.denied).length === 0) delete member.denied;
   }
   const released = [...was].map(([folder, keys]) => {
     const now = nowOf(folder);

@@ -481,7 +481,7 @@ describe("runHook (F9.1)", () => {
         kind: "seen",
         session_id: "a",
         cwd: wt,
-        denied: true,
+        denied: { [wt]: { key: placeKey(placeOf(wt)), path: main } },
         places: { [wt]: placeKey(placeOf(wt)) },
       }),
     ]);

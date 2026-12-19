@@ -32,6 +32,7 @@ export {
 } from "./labels";
 export { type CapturePaths, captureDir, capturePaths } from "./paths";
 export {
+  deniedWhere,
   findRepo,
   gitRemotes,
   headBranch,
@@ -83,6 +84,8 @@ export {
 export {
   backfillSkips,
   type CaptureState,
+  type Denial,
+  denialOf,
   emptyState,
   endPause,
   forgetBackfillsGone,

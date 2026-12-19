@@ -3432,14 +3432,31 @@ describe("the spool and the sweep", () => {
   });
 
   it("records a chat only in its agent's store that its repo's own rule keeps out as denied", async () => {
-    const off = join(dir, "off");
-    mkdirSync(join(off, ".git"), { recursive: true });
-    writeFileSync(join(off, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const repo = (name: string) => {
+      const at = join(dir, name);
+      mkdirSync(join(at, ".git"), { recursive: true });
+      writeFileSync(join(at, ".git", "HEAD"), "ref: refs/heads/main\n");
+      return at;
+    };
+    const [off, later] = [repo("off"), repo("later")];
     mkdirSync(join(off, ".seshi"));
     writeFileSync(join(off, ".seshi", "config.toml"), "capture = false\n");
+    const recorded = placeKey(placeOf(later)) as string;
     await updateState(paths, (s) => {
       s.agents.fake = { installed_at: "2026-10-01T00:00:00Z" };
+      // Known, kept out before its repo turned capture off.
+      s.sessions["fake:db3"] = {
+        agent: "fake",
+        session_id: "db3",
+        first_seen: clock.toISOString(),
+        cwd: later,
+        left_out: clock.toISOString(),
+        places: { [later]: recorded },
+        toggle: "off",
+      };
     });
+    mkdirSync(join(later, ".seshi"));
+    writeFileSync(join(later, ".seshi", "config.toml"), "capture = false\n");
     const chat = (id: string, cwd: string) => ({
       info: { session_id: id, cwd },
       updatedMs: clock.getTime(),
@@ -3447,13 +3464,18 @@ describe("the spool and the sweep", () => {
     });
     const store: CaptureAgent = {
       ...agent,
-      stored: async () => [chat("db1", off), chat("db2", dir)],
+      stored: async () => [chat("db1", off), chat("db2", dir), chat("db3", later)],
     };
     await uploader({ agents: [store] }).pass({ sweep: true });
-    // No copy here, so no pass decides it again: the sweep's record is all there is.
-    expect(session("db1")).toMatchObject({ left_out: clock.toISOString(), denied: true });
+    // No copy here, so no pass decides them again: the sweep's record is all there is.
+    expect(session("db1")).toMatchObject({
+      left_out: clock.toISOString(),
+      denied: { [off]: { key: placeKey(placeOf(off)) } },
+    });
     expect(session("db1").path).toBeUndefined();
     expect(session("db2")).not.toHaveProperty("denied");
+    expect(session("db3")).toMatchObject({ denied: { [later]: { key: recorded } } });
+    expect(session("db3").path).toBeUndefined();
   });
 
   it("forgets a session whose transcript is gone, unless a retraction waits", async () => {
@@ -3911,7 +3933,7 @@ describe("a worktree removed before its session is uploaded", () => {
     // Left out, and recorded with the repo and checkout it was in.
     expect(session()).toMatchObject({
       left_out: clock.toISOString(),
-      denied: true,
+      denied: { [wt]: { key: placeKey(placeOf(wt)), path: main } },
       places: { [wt]: placeKey(placeOf(wt)) },
     });
     // The worktree goes, the chat goes on, and the next sweep finds it again: nothing names it now.
@@ -4071,7 +4093,7 @@ describe("a worktree removed before its session is uploaded", () => {
     hook(wt);
     await uploader().pass();
     expect(server.uploads).toEqual([]);
-    expect(session().denied).toBe(true);
+    expect(session().denied).toEqual({ [wt]: { key: placeKey(placeOf(wt)) } });
     // The repo turns capture on: captured, so no longer denied.
     rmSync(off);
     appendFileSync(transcript(), at(wt, "two"));
@@ -4083,14 +4105,33 @@ describe("a worktree removed before its session is uploaded", () => {
     for (const kind of ["seen", "capture"] as const) {
       appendSpool(paths, {
         v: 1,
-        ...(kind === "seen" ? { kind, denied: true as const } : { kind, event: "Stop" }),
+        ...(kind === "seen" ? { kind, denied: { [wt]: { key: "k" } } } : { kind, event: "Stop" }),
         at: clock.toISOString(),
         agent: "fake",
         session_id: "s1",
       });
       await uploader().pass({ sweep: false });
-      expect(session().denied).toBe(kind === "seen" ? true : undefined);
+      expect(session().denied).toEqual(kind === "seen" ? { [wt]: { key: "k" } } : undefined);
     }
+  });
+
+  it("records no denial by a repo at a session's folder other than the one recorded", async () => {
+    const { wt } = worktree();
+    writeFileSync(transcript(), at(wt, "one"));
+    hook(wt);
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(1);
+    // wt is another repo now, which turns capture off.
+    rmSync(wt, { recursive: true, force: true });
+    mkdirSync(join(wt, ".git"), { recursive: true });
+    writeFileSync(join(wt, ".git", "HEAD"), "ref: refs/heads/main\n");
+    mkdirSync(join(wt, ".seshi"));
+    writeFileSync(join(wt, ".seshi", "config.toml"), "capture = false\n");
+    appendFileSync(transcript(), at(wt, "two"));
+    later();
+    await uploader().pass();
+    expect(server.uploads).toHaveLength(1);
+    expect(session()).not.toHaveProperty("denied");
   });
 
   it("holds a session whose worktree went before its first upload, and says so once a run", async () => {

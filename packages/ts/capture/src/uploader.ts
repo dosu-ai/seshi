@@ -60,6 +60,8 @@ import { type HoldWord, RetractRefused, type SessionSink, SignInNeeded } from ".
 import { readSpool, removeSpool, type SpoolEntry } from "./spool";
 import {
   type CaptureState,
+  type Denial,
+  denialOf,
   freeze,
   KEPT_IN_STORE_MS,
   keepPlaces,
@@ -815,8 +817,8 @@ export class Uploader {
         this.log(`${key}: ${decision.reason}: nothing more of it is sent`);
         continue;
       }
-      if (decision.denied ? !session.denied : decision.capture && session.denied) {
-        session = (await this.save(key, (s) => noteDenial(s, decision))) ?? session;
+      if (noteDenial({ ...session }, decision, judged)) {
+        session = (await this.save(key, (s) => noteDenial(s, decision, judged))) ?? session;
       }
       if (decision.frozen !== undefined && !session.frozen) {
         const offset = decision.frozen;
@@ -926,7 +928,9 @@ export class Uploader {
         delete session.backfill_skipped;
         // A hook left it out by its repo: recorded.
         if (entry.kind === "seen" && entry.places) session.left_out ??= entry.at;
-        if (entry.kind === "seen" && entry.denied) session.denied = true;
+        if (entry.kind === "seen" && entry.denied) {
+          session.denied = { ...session.denied, ...entry.denied };
+        }
         if (entry.kind === "capture") delete session.denied;
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
         for (const folder of entry.folders ?? []) seenIn(session, folder);
@@ -986,6 +990,8 @@ export class Uploader {
     const leftOut: SessionState[] = [];
     // Known sessions' folders with nothing recorded yet (from before).
     const knownRead = new Map<string, Record<string, string>>();
+    // Known chats in an agent's store a repo's or folder's own rule now keeps out.
+    const knownDenied = new Map<string, Record<string, Denial>>();
     // Known chats in an agent's store that the exclude list now decides.
     const knownExcluded = new Map<
       string,
@@ -1046,7 +1052,9 @@ export class Uploader {
           if (recordsWithoutCopy(known)) sweptAgain.add(key);
           if (found.keep) {
             const folder = known.cwd ?? found.info.cwd;
-            const decision = this.decision(snapshot, known, folder, state);
+            const { decision, places } = this.decided(snapshot, known, folder, state);
+            const denial = denialOf(decision, places);
+            if (denial) knownDenied.set(key, denial);
             // The exclude list decides it: kept out for good, as a new one is below, so that
             // dropping the entry later does not send it unasked.
             if (decision.excluded && !known.excluded) {
@@ -1128,6 +1136,7 @@ export class Uploader {
         }
         if (!decision.capture && decision.frozen === undefined) {
           // Kept out while in a repo: recorded, to stay held once the repo is gone.
+          const denial = denialOf(decision, places);
           if (places) {
             leftOut.push(
               keep({
@@ -1139,7 +1148,7 @@ export class Uploader {
                 last_seen: new Date(found.mtimeMs).toISOString(),
                 started_at: started,
                 left_out: now.toISOString(),
-                ...(decision.denied ? { denied: true as const } : {}),
+                ...(denial ? { denied: denial } : {}),
               }),
             );
           }
@@ -1174,6 +1183,10 @@ export class Uploader {
       for (const [key, places] of knownRead) {
         const session = st.sessions[key];
         if (session) keepPlaces(session, places);
+      }
+      for (const [key, denial] of knownDenied) {
+        const session = st.sessions[key];
+        if (session) session.denied = { ...session.denied, ...denial };
       }
       for (const [key, { reason, ...entry }] of knownExcluded) {
         const session = st.sessions[key];
@@ -1362,10 +1375,20 @@ export class Uploader {
     folder: string | undefined,
     state: CaptureState,
   ): Decision {
+    return this.decided(snapshot, session, folder, state).decision;
+  }
+
+  /** `decision`, and the readings of the session's folders to record (`placeKeys`). */
+  private decided(
+    snapshot: RulesSnapshot,
+    session: SessionState,
+    folder: string | undefined,
+    state: CaptureState,
+  ): { decision: Decision; places?: Record<string, string> } {
     const others = otherFolders(state, session.agent, session, folder);
     const kept = keptPlaces(state, session.agent, session);
-    const { read: _, ...where } = placesFor(kept, folder, others);
-    return decide(
+    const { read, ...where } = placesFor(kept, folder, others);
+    const decision = decide(
       {
         rules: snapshot.rules,
         ...(snapshot.error ? { rulesError: snapshot.error } : {}),
@@ -1374,6 +1397,8 @@ export class Uploader {
       },
       this.host.platform,
     );
+    const places = placeKeys(read);
+    return { decision, ...(places ? { places } : {}) };
   }
 
   private judged(snapshot: RulesSnapshot, facts: Omit<DecideInput, "rules">): Decision {

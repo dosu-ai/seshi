@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { ShippedPrefix } from "@seshi/model";
 import { readText, withLock, writePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
-import type { DecideInput, Decision, PauseWindow } from "./rules";
+import type { DecideInput, Decision, PathRule, PauseWindow } from "./rules";
 
 export const STATE_SCHEMA = "seshi/capture-state/1";
 
@@ -136,9 +136,9 @@ export interface SessionState {
   places?: Record<string, string>;
   /** When a skipped session was first recorded, so it can still be held once its repo is gone. */
   left_out?: string;
-  /** A repo's or folder's own rule (`capture = false`) kept it out where it ran
-   * (`Decision.denied`), and no decision captured it since. */
-  denied?: true;
+  /** Folders a repo's or folder's own rule (`capture = false`) kept it out in (`Decision.denied`),
+   * as they read then, until a decision captures it. */
+  denied?: Record<string, Denial>;
   /** When a `seshi upload` that skipped it recorded it. The uploader leaves it alone until a later
    * `seshi upload`, a hook or the sweep finds it, so turning a rule off doesn't send an old
    * backfill. */
@@ -150,6 +150,28 @@ export interface SessionState {
   error?: { code: string; message: string; permanent: boolean; at: string; size?: number };
   next_attempt_at?: string;
   failures?: number;
+}
+
+/** A folder's `placeKey` when its rule kept a session out, and that `[[capture.paths]]` rule's
+ * path. */
+export interface Denial {
+  key: string;
+  path?: string;
+}
+
+/** Whether a denial still holds its session: the folder reads otherwise now (`now`), and its
+ * `[[capture.paths]]` rule is still in `paths`. */
+export function denialStands(
+  denial: Denial,
+  now: string | undefined,
+  paths: readonly PathRule[] | undefined,
+): boolean {
+  return (
+    now !== denial.key &&
+    (denial.path === undefined ||
+      paths === undefined ||
+      paths.some((rule) => rule.path === denial.path && !rule.capture))
+  );
 }
 
 export interface CaptureState {
@@ -388,14 +410,39 @@ export function markExcluded(
   session.excluded ??= { at, message: reason, entry: excluded.entry, from: excluded.from };
 }
 
-/** Record what `decision` says of `session`'s `denied`: a denial sets it, a capture takes it
- * away. */
+/** `decision`'s denial, to record, when its folder reads as `places` (the readings a session
+ * records) has it: one that reads otherwise is judged by another repo's rules. */
+export function denialOf(
+  decision: Pick<Decision, "denied">,
+  places: Record<string, string> | undefined,
+): Record<string, Denial> | undefined {
+  const denied = decision.denied;
+  const key = denied && places?.[denied.folder];
+  if (!denied || key === undefined) return undefined;
+  return { [denied.folder]: { key, ...(denied.path !== undefined ? { path: denied.path } : {}) } };
+}
+
+/** Record `decision` on `session`: its denial, or none once it captures. Whether that changed. */
 export function noteDenial(
   session: SessionState,
   decision: Pick<Decision, "capture" | "denied">,
-): void {
-  if (decision.denied) session.denied = true;
-  else if (decision.capture) delete session.denied;
+  places: Record<string, string> | undefined,
+): boolean {
+  if (decision.capture) {
+    if (session.denied === undefined) return false;
+    delete session.denied;
+    return true;
+  }
+  const denial = denialOf(decision, places);
+  if (!denial || Object.entries(denial).every(([f, d]) => sameDenial(session.denied?.[f], d))) {
+    return false;
+  }
+  session.denied = { ...session.denied, ...denial };
+  return true;
+}
+
+function sameDenial(a: Denial | undefined, b: Denial): boolean {
+  return a?.key === b.key && a.path === b.path;
 }
 
 /** Record a session `seshi upload` skipped. If a hook or the sweep recorded it meanwhile, theirs
@@ -408,7 +455,7 @@ export function recordBackfillSkip(state: CaptureState, skipped: SessionState): 
     return;
   }
   if (skipped.excluded) there.excluded ??= skipped.excluded;
-  if (skipped.denied) there.denied = true;
+  if (skipped.denied) there.denied = { ...there.denied, ...skipped.denied };
   if (skipped.visibility === "owner" && !there.stored && !there.sent) there.visibility = "owner";
 }
 
@@ -461,7 +508,7 @@ export function stateFacts(
 ): Pick<
   DecideInput,
   | "priorExclusion"
-  | "priorDenial"
+  | "keptOut"
   | "toggle"
   | "toggledAt"
   | "paused"
@@ -478,7 +525,9 @@ export function stateFacts(
   const frozen = session?.frozen ?? inheritedFreeze(state, agent, session, parentId);
   return {
     ...(session?.excluded ? { priorExclusion: session.excluded.message } : {}),
-    ...(session?.denied ? { priorDenial: true } : {}),
+    ...(session?.denied
+      ? { keptOut: Object.entries(session.denied).map(([folder, d]) => ({ folder, ...d })) }
+      : {}),
     ...(holder?.toggle ? { toggle: holder.toggle } : {}),
     ...(holder?.toggled_at ? { toggledAt: holder.toggled_at } : {}),
     paused,

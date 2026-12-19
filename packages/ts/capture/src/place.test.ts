@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GIT_CONFIG_MAX_BYTES, REPO_FILE_MAX_BYTES, readUntrustedRepoFile } from "./files";
 import {
+  deniedWhere,
   type FileStamp,
   findRepo,
   gitFolderId,
@@ -335,7 +336,7 @@ describe("releasing a held session its repo or folder rules kept out", () => {
           session_id: "main",
           first_seen: "x",
           places: { [app]: a },
-          denied: true,
+          denied: { [app]: { key: a } },
         },
         "fake:sub": {
           agent: "fake",
@@ -357,6 +358,36 @@ describe("releasing a held session its repo or folder rules kept out", () => {
     expect(released).toEqual([{ folder: tools, was: [t] }]);
     expect(state.sessions["fake:main"]?.places).toEqual({ [app]: a });
     expect(state.sessions["fake:sub"]?.places).toBeUndefined();
+  });
+
+  it("releases it once that rule no longer holds it there", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("tools/.git/HEAD", "ref: refs/heads/main\n");
+    const [app, tools] = [join(dir, "app"), join(dir, "tools")];
+    const [a, t] = [placeKey(placeOf(app)) as string, placeKey(placeOf(tools)) as string];
+    const main: SessionState = {
+      agent: "fake",
+      session_id: "main",
+      first_seen: "x",
+      places: { [app]: a, [tools]: t },
+      // tools still reads as it did: its rule, lifted or not, is checked there.
+      denied: { [tools]: { key: t }, [app]: { key: a, path: "/checkout" } },
+    };
+    const state: CaptureState = {
+      schema: STATE_SCHEMA,
+      agents: {},
+      sessions: { "fake:main": main },
+    };
+    rmSync(join(dir, "app/.git"), { recursive: true, force: true });
+    // While the [[capture.paths]] rule that kept it out in app stands, it stays held.
+    const rule = [{ path: "/checkout", capture: false }];
+    expect(deniedWhere(main, rule)).toBe(app);
+    expect(releaseHolds(state, main, rule).kept).toEqual([main]);
+    // Lifted: released, and that denial goes with the record.
+    expect(deniedWhere(main, [])).toBeUndefined();
+    expect(releaseHolds(state, main, []).released).toEqual([{ folder: app, was: [a] }]);
+    expect(main.places).toEqual({ [tools]: t });
+    expect(main.denied).toEqual({ [tools]: { key: t } });
   });
 });
 

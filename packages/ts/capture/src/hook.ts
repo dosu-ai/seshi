@@ -19,6 +19,7 @@ import { type Decision, decide, folderRule, type Place, turnedOff } from "./rule
 import { captureRules } from "./rules-cache";
 import { appendSpool } from "./spool";
 import {
+  denialOf,
   keptPlaces,
   labelsOpen,
   otherFolders,
@@ -156,6 +157,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       // an org or repo rule kept it out.
       const on = rules.enabled || folderRule(rules, place, run.host.platform)?.capture === true;
       const inRepo = places !== undefined && on;
+      const denial = denialOf(decision, places);
       if (inRepo || (capture.cwd && (decision.level === "org" || decision.level === "repo"))) {
         appendSpool(
           run.paths,
@@ -179,7 +181,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
                   },
                 }
               : {}),
-            ...(decision.denied ? { denied: true as const } : {}),
+            ...(denial ? { denied: denial } : {}),
             ...(places ? { places } : {}),
           },
           now,

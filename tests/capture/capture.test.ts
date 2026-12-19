@@ -2052,15 +2052,21 @@ describe("seshi upload (F8.1)", () => {
     expect(state().sessions[`claude-code:${SESSION}`]).toMatchObject({
       left_out: expect.any(String),
       backfill_skipped: expect.any(String),
-      denied: true,
+      denied: { [wt]: { key: expect.any(String), path: main } },
       places: { [wt]: expect.any(String) },
     });
     // The worktree goes: nothing names the checkout now, and the session is still held.
     rmSync(wt, { recursive: true, force: true });
     await skipped(
-      `${wt} is gone or no longer in the repo seshi first saw it in, and a repo or folder rule (capture = false) kept this session out where it ran, so it stays held`,
+      `${wt} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept this session out, so it stays held`,
     );
     expect(await stored()).toBeNull();
+    // The rule lifted, it is held as any other, and released.
+    machine.cliConfig(`server = "${server.url}"\nuser = "${OWNER}"\n`);
+    await skipped("so this session's uploads are held");
+    const release = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(release.code, release.err).toBe(0);
+    expect(release.out).toContain(`released ${wt}: was in`);
   });
 
   it("records a repo's denial of a session it skips, and drops it once a run captures it", async () => {
@@ -2079,7 +2085,7 @@ describe("seshi upload (F8.1)", () => {
     mkdirSync(join(project, ".seshi"));
     writeFileSync(join(project, ".seshi", "config.toml"), "capture = false\n");
     expect((await machine.seshi(["upload", file])).code).toBe(0);
-    expect(state().sessions[key].denied).toBe(true);
+    expect(state().sessions[key].denied).toEqual({ [project]: { key: expect.any(String) } });
     // And on again.
     rmSync(join(project, ".seshi"), { recursive: true, force: true });
     const run = await machine.seshi(["upload", file, "--json"]);
@@ -2228,19 +2234,22 @@ describe("seshi upload (F8.1)", () => {
     await hook("Stop", { session_id: id, transcript_path: sub, cwd: tools });
     await daemon();
     const key = `claude-code:${id}`;
-    expect(state().sessions[key]).toMatchObject({ parent_session_id: SESSION, denied: true });
     const original = state().sessions[key].places[tools];
+    expect(state().sessions[key]).toMatchObject({
+      parent_session_id: SESSION,
+      denied: { [tools]: { key: original } },
+    });
     for (const folder of [tools, project]) renameSync(join(folder, ".git"), `${folder}-git`);
     appendFileSync(sub, TAIL);
     await daemon();
-    const denial = "a repo or folder rule (capture = false) kept it out where it ran";
+    const denial = `${tools} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept it out`;
     const status = await machine.seshi(["capture", "status"]);
     expect(status.out).toContain(
       `held: ${key}: a folder of it is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept it out; restoring that folder judges it there again`,
     );
     expect(status.out).not.toContain("--release");
     const one = await machine.seshi(["capture", "status", "--session", id]);
-    expect(one.out).toContain("kept this session out where it ran, so it stays held");
+    expect(one.out).toContain("kept this session out, so it stays held");
     expect(one.out).not.toContain("--release");
     const log = readFileSync(join(stateDir(), "capture.log"), "utf8");
     expect(log).toContain(`${key}: ${tools} is gone or no longer in the repo`);
@@ -2248,16 +2257,17 @@ describe("seshi upload (F8.1)", () => {
     // Its parent is released; it is not.
     const parent = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
     expect(parent.code, parent.err).toBe(0);
-    expect(parent.out).toContain(`${key}: not resent, stays held, ${denial}`);
+    expect(parent.out).toContain(`${key}: not resent, stays held: ${denial}`);
     expect(state().sessions[key].places[tools]).toBe(original);
     // Named, it stays held, and nothing of its conversation is released.
     const named = await machine.seshi(["capture", "resend", "--session", id, "--release"]);
     expect(named.code).toBe(6);
-    expect(named.out).toContain(
-      `${key}: not resent, stays held: ${tools} is gone or no longer in the repo seshi first saw it in, and ${denial}`,
-    );
+    expect(named.out).toContain(`${key}: not resent, stays held: ${denial}`);
     expect(named.out).not.toMatch(/released|Not held/);
-    expect(state().sessions[key]).toMatchObject({ denied: true, places: { [tools]: original } });
+    expect(state().sessions[key]).toMatchObject({
+      denied: { [tools]: { key: original } },
+      places: { [tools]: original },
+    });
     await daemon();
     expect(await stored(id)).toBeNull();
   });
@@ -2270,18 +2280,99 @@ describe("seshi upload (F8.1)", () => {
     writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
     await hook();
     await daemon();
-    expect(state().sessions[`claude-code:${SESSION}`].denied).toBe(true);
+    expect(state().sessions[`claude-code:${SESSION}`].denied).toHaveProperty(project);
     rmSync(join(project, ".git"), { recursive: true, force: true });
     heldSubagent();
     const release = await machine.seshi(["capture", "resend", "--session", "sub-1", "--release"]);
     expect(release.code).toBe(6);
     expect(release.out).toContain(
-      `claude-code:${SESSION}: not resent, stays held, a repo or folder rule (capture = false) kept it out where it ran`,
+      `claude-code:${SESSION}: not resent, stays held: ${project} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept it out`,
     );
     expect(release.out).toContain(
       "claude-code:sub-1: not resent, still held through a session of its conversation that a repo or folder rule kept out",
     );
     expect(release.out).not.toMatch(/Its uploads resume|Not held/);
+  });
+
+  it("records no denial by a repo now at a session's folder other than the one it ran in", async () => {
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
+    // Another repo at its path, which turns capture off, then lifts that.
+    renameSync(join(project, ".git"), join(machine.dir, "first-git"));
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    mkdirSync(join(project, ".seshi"));
+    writeFileSync(join(project, ".seshi", "config.toml"), "capture = false\n");
+    appendFileSync(file, TAIL);
+    await hook();
+    await daemon();
+    expect(state().sessions[`claude-code:${SESSION}`]).not.toHaveProperty("denied");
+    rmSync(join(project, ".seshi"), { recursive: true, force: true });
+    const release = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(release.code, release.err).toBe(0);
+    expect(release.out).toContain(`released ${project}: another repo at the same path now`);
+  });
+
+  it("releases a subagent whose own repo's rule still reads where it ran, which judges it", async () => {
+    const tools = join(machine.dir, "tools");
+    for (const folder of [project, tools]) {
+      mkdirSync(join(folder, ".git"), { recursive: true });
+      writeFileSync(join(folder, ".git", "HEAD"), "ref: refs/heads/main\n");
+    }
+    mkdirSync(join(tools, ".seshi"));
+    writeFileSync(join(tools, ".seshi", "config.toml"), "capture = false\n");
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    await daemon();
+    const sub = join(machine.dir, "sub-1.jsonl");
+    writeFileSync(sub, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(tools)}`));
+    const id = "agent-sub-1";
+    await hook("SubagentStop", { agent_id: id, agent_transcript_path: sub });
+    await hook("Stop", { session_id: id, transcript_path: sub, cwd: tools });
+    await daemon();
+    expect(state().sessions[`claude-code:${id}`].denied).toHaveProperty(tools);
+    // Its parent's folder goes, so it is held; tools is as it was.
+    renameSync(join(project, ".git"), `${project}-git`);
+    const release = await machine.seshi(["capture", "resend", "--session", id, "--release"]);
+    expect(release.code, release.err).toBe(0);
+    expect(release.out).not.toContain("not resent");
+    const judged = async () =>
+      (await machine.seshi(["capture", "status", "--session", id, "--json"])).out;
+    expect(JSON.parse(await judged()).session).toMatchObject({ capture: false, level: "repo" });
+    // Its repo lifts the rule: captured.
+    rmSync(join(tools, ".seshi"), { recursive: true, force: true });
+    appendFileSync(sub, TAIL);
+    await daemon();
+    expect(JSON.parse(await judged()).session).toMatchObject({ capture: true });
+    expect(state().sessions[`claude-code:${id}`]).not.toHaveProperty("denied");
+  });
+
+  it("records no denial a [[capture.paths]] rule its folder still shows makes", async () => {
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const config = `server = "${server.url}"\nuser = "${OWNER}"\n`;
+    machine.cliConfig(
+      `${config}[[capture.paths]]\npath = ${JSON.stringify(project)}\ncapture = false\n`,
+    );
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    await daemon();
+    expect(state().sessions[`claude-code:${SESSION}`]).not.toHaveProperty("denied");
+    // Released where the rule still names its folder: still kept out by it.
+    renameSync(join(project, ".git"), join(machine.dir, "first-git"));
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const release = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(release.code, release.err).toBe(0);
+    await daemon();
+    expect(await stored()).toBeNull();
+    // Lifted: captured.
+    machine.cliConfig(config);
+    await daemon();
+    expect(await stored()).not.toBeNull();
   });
 
   it("keeps a held, excluded subagent held when its parent is released", async () => {
@@ -3329,7 +3420,7 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
     const run = await heldInDatabase("repo");
     expect(run.code).toBe(6);
     expect(run.out).toContain(
-      `opencode:ses_held: not resent, stays held: ${project} is gone or no longer in the repo seshi first saw it in, and a repo or folder rule (capture = false) kept it out where it ran`,
+      `opencode:ses_held: not resent, stays held: ${project} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept it out`,
     );
     expect(run.out).not.toMatch(/released|sends it|Not held/);
     expect(await upload()).toEqual([expect.objectContaining({ result: "skipped" })]);

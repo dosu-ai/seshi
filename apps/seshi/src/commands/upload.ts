@@ -9,6 +9,7 @@ import {
   captureRules,
   type Decision,
   decide,
+  denialOf,
   forgetBackfillsGone,
   freeze,
   historyFacts,
@@ -476,8 +477,8 @@ async function upload(
   const leftOut: SessionState[] = [];
   // Earlier backfill skips this run picks: a cancel puts back those it didn't send.
   const reopened = new Map<string, string>();
-  // Known sessions' decisions, for `noteDenial`.
-  const decided = new Map<string, Decision>();
+  // Known sessions' decisions and readings, for `noteDenial`.
+  const decided = new Map<string, { decision: Decision; places?: Record<string, string> }>();
   // Known sessions the exclude list skipped: kept out for good, as the uploader would.
   const excluded = new Map<string, Parameters<typeof markExcluded>[1] & { reason: string }>();
   const seen = new Set<string>();
@@ -533,7 +534,7 @@ async function upload(
       ...(info.started_at ? { started: info.started_at } : {}),
     };
     const decision = decide(input, host.platform);
-    if (!dryRun && known) decided.set(key, decision);
+    if (!dryRun && known) decided.set(key, { decision, ...(places ? { places } : {}) });
     if (!decision.capture) {
       outcomes.push({ path, key, result: "skipped", reason: decision.reason });
       if (!dryRun && decision.frozen !== undefined && !known?.frozen) {
@@ -555,6 +556,7 @@ async function upload(
       // Recorded with this run's flags and left to a later run (`backfill_skipped`).
       if (!dryRun && !known && decision.frozen === undefined && (places || decision.excluded)) {
         const at = now.toISOString();
+        const denial = denialOf(decision, places);
         const session: SessionState = {
           agent: agent.name,
           session_id: info.session_id,
@@ -564,7 +566,7 @@ async function upload(
           last_seen: at,
           left_out: at,
           backfill_skipped: at,
-          ...(decision.denied ? { denied: true as const } : {}),
+          ...(denial ? { denied: denial } : {}),
           ...(options.private ? { visibility: "owner" as const } : {}),
         };
         if (decision.excluded) markExcluded(session, decision.excluded, decision.reason, at);
@@ -686,9 +688,9 @@ async function upload(
       const session = st.sessions[key];
       if (session) keepPlaces(session, places);
     }
-    for (const [key, decision] of decided) {
+    for (const [key, { decision, places }] of decided) {
       const session = st.sessions[key];
-      if (session) noteDenial(session, decision);
+      if (session) noteDenial(session, decision, places);
     }
     for (const [key, { reason, ...entry }] of excluded) {
       const session = st.sessions[key];

@@ -123,13 +123,21 @@ describe("the decision (F9.5)", () => {
   it("marks a denial only where a repo's or folder's own capture = false decides", () => {
     const off = repo({ config: { capture: false } });
     const offFolder = { ...DEFAULT_RULES, paths: [{ path: "/work", capture: false }] };
-    for (const input of [
-      { place: { cwd: "/work/app", repo: off } },
-      { place: { cwd: "/elsewhere" }, seen: [{ cwd: "/work/app", repo: off }] },
-      { rules: offFolder },
-    ]) {
-      expect(judge(input)).toMatchObject({ capture: false, denied: true });
-    }
+    expect(judge({ place: { cwd: "/work/app", repo: off } }).denied).toEqual({
+      folder: "/work/app",
+    });
+    expect(
+      judge({ place: { cwd: "/elsewhere" }, seen: [{ cwd: "/work/app/src", repo: off }] }).denied,
+    ).toEqual({ folder: "/work/app/src" });
+    // A worktree its checkout's rule keeps out: the rule goes with the worktree, so it is named.
+    const worktree: Place = {
+      cwd: "/wt/app",
+      checkoutFolders: [{ checkout: "/work/app", worktree: "/wt/app", cwd: "/work/app" }],
+    };
+    expect(judge({ rules: offFolder, place: worktree }).denied).toEqual({
+      folder: "/wt/app",
+      path: "/work",
+    });
     const redacting = { ...DEFAULT_RULES, redactToolCalls: [{ entry: "/work", path: "/work" }] };
     for (const input of [
       { place: { cwd: "/work/app", repo: repo({ config: { invalid: "bad toml" } }) } },
@@ -141,6 +149,8 @@ describe("the decision (F9.5)", () => {
       { toggle: "off" as const },
       { paused: true },
       { rules: offFolder, moved: "/work/app" },
+      // Its path alone still shows the rule.
+      { rules: offFolder },
     ]) {
       expect(judge(input), JSON.stringify(input)).not.toHaveProperty("denied");
     }
@@ -540,18 +550,22 @@ describe("the org's exclude list (capture.exclude)", () => {
     expect(
       decide({ rules: DEFAULT_RULES, place: { cwd: wt }, priorExclusion: earlier }).reason,
     ).toBe(`excluded earlier: ${earlier}; seshi capture resend --session checks it again`);
-    // One its repo or folder rules kept out names that; not --release, which keeps it held.
+    // One its repo or folder rules kept out there names that, not --release, which keeps it held.
+    const keptOut = [{ folder: wt, key: "as recorded", path: "/home/me" }];
+    const paths = [{ path: "/home/me", capture: false }];
     expect(
-      decide({ rules: DEFAULT_RULES, place: { cwd: wt }, moved: wt, priorDenial: true }),
+      decide({ rules: { ...DEFAULT_RULES, paths }, place: { cwd: wt }, moved: wt, keptOut }),
     ).toEqual({
       capture: false,
       level: "unknown",
-      reason: `${wt} is gone or no longer in the repo seshi first saw it in, and a repo or folder rule (capture = false) kept this session out where it ran, so it stays held: restore that folder to judge it there again`,
+      reason: `${wt} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept this session out, so it stays held: restore that folder to judge it there again`,
       held: wt,
-      denied: true,
+      keptHeld: "denied",
     });
+    // That rule lifted, it is held as any other.
+    expect(decide({ rules: DEFAULT_RULES, place: { cwd: wt }, moved: wt, keptOut })).toEqual(moved);
     // Not held, the rules where it is now decide.
-    expect(decide({ rules: DEFAULT_RULES, place: { cwd: wt }, priorDenial: true })).toMatchObject({
+    expect(decide({ rules: DEFAULT_RULES, place: { cwd: wt }, keptOut })).toMatchObject({
       capture: true,
     });
   });
@@ -720,7 +734,7 @@ describe("the order of the levels: each beats the one below it", () => {
       capture: false,
       level: "repo",
       reason: "the repo turns capture off (.seshi/config.toml)",
-      denied: true,
+      denied: { folder: "/work/secret" },
     });
   });
 

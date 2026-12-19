@@ -6,6 +6,7 @@ import {
   type CaptureState,
   captureRules,
   decide,
+  deniedWhere,
   endPause,
   forgetHandedTranscript,
   freeze,
@@ -1054,6 +1055,13 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
       host.platform,
     );
   };
+  const judgeKnown = (known: SessionState) =>
+    judge(
+      known.cwd ?? cwd,
+      stateFacts(state, known.agent, known, now),
+      otherFolders(state, known.agent, known, known.cwd ?? cwd),
+      keptPlaces(state, known.agent, known),
+    );
   const here = judge(cwd, stateFacts(state, "", undefined, now));
   let session:
     | { agent: string; id: string; state?: SessionState; decision: ReturnType<typeof judge> }
@@ -1121,7 +1129,10 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const stopped = stoppedCount(state);
   const held = state.uploader?.held ?? [];
   // Held where a repo or folder rule kept them out: --release doesn't send them.
-  const denied = held.filter((key) => state.sessions[key]?.denied);
+  const denied = held.filter((key) => {
+    const s = state.sessions[key];
+    return s && judgeKnown(s).keptHeld === "denied";
+  });
   const releasable = held.filter((key) => !denied.includes(key));
   const each = denied.length === 1 ? "it" : "each";
   const recent = Object.entries(state.sessions)
@@ -1508,8 +1519,10 @@ function movedFolder(state: CaptureState, session: SessionState): string | undef
   return placesFor(keptPlaces(state, session.agent, session), session.cwd, others).moved;
 }
 
-/** Why a session `SessionState.denied` marks stays held. */
-const DENIED = "a repo or folder rule (capture = false) kept it out where it ran";
+/** Why a session held in `folder` where its rule kept it out (`deniedWhere`) stays held. */
+function deniedIn(folder: string): string {
+  return `${folder} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept it out`;
+}
 
 function exclusion(excluded: NonNullable<SessionState["excluded"]>): string {
   return excluded.entry !== undefined ? `excluded (${excluded.entry})` : "excluded by the server";
@@ -1539,9 +1552,12 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   if (!args.all && args.session === undefined) {
     return helpOrUsageError(ctx, json, "resend needs --all or --session [<id>]", USAGE);
   }
-  const { paths } = pathsOf(ctx);
+  const { host, paths } = pathsOf(ctx);
   const now = new Date();
   const state = readState(paths);
+  // A [[capture.paths]] rule's denial holds while the rule is there; all do if it can't be read.
+  const snapshot = await captureRules(host, paths);
+  const rules = snapshot.error === undefined ? snapshot.rules.paths : undefined;
   let keys: string[];
   let inStore: string | undefined;
   if (args.all) {
@@ -1599,25 +1615,22 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         }
       }
       // Nor is one its repo or folder rules kept out: they can't be checked where it ran.
-      if (args.release && session.denied) {
-        const moved = movedFolder(st, session);
-        if (moved !== undefined) {
-          skipped.push({
-            key,
-            reason: `stays held: ${moved} is gone or no longer in the repo seshi first saw it in, and ${DENIED}`,
-          });
-          stillHeld = true;
-          continue;
-        }
+      const denied = args.release ? deniedWhere(session, rules) : undefined;
+      if (denied !== undefined) {
+        skipped.push({ key, reason: `stays held: ${deniedIn(denied)}` });
+        stillHeld = true;
+        continue;
       }
       // Accept where its folders are now: the current rules judge it there.
       if (args.release) {
         const goesBy = keptPlaces(st, session.agent, session);
-        const release = releaseHolds(st, session);
+        const release = releaseHolds(st, session, rules);
         released = release.released;
         alsoReleased = release.others.map((other) => sessionKey(other.agent, other.session_id));
         for (const other of release.kept) {
-          const reason = `stays held, ${other.excluded ? exclusion(other.excluded) : DENIED}`;
+          const reason = other.excluded
+            ? `stays held, ${exclusion(other.excluded)}`
+            : `stays held: ${deniedIn(deniedWhere(other, rules) ?? "")}`;
           skipped.push({ key: sessionKey(other.agent, other.session_id), reason });
         }
         if (release.kept.length > 0 && movedFolder(st, session) !== undefined) {

@@ -338,7 +338,13 @@ describe("decision", () => {
     // Its repo or folder rules kept it out where it ran: --release would not send it.
     const denied = decisionCheck(
       evidence((ev) => {
-        ev.decision = { capture: false, level: "unknown", reason: "…", held: "/wt", denied: true };
+        ev.decision = {
+          capture: false,
+          level: "unknown",
+          reason: "…",
+          held: "/wt",
+          keptHeld: "denied",
+        };
       }),
     );
     expect(denied.hint).toBeUndefined();
