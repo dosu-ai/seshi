@@ -226,6 +226,16 @@ describe("a session's parent", () => {
   });
   const parent = () => identifyGrokLog(join(dir(), "updates.jsonl"), first(id))?.parent_session_id;
 
+  it("is looked for only beside a session whose summary says it is not a subagent", () => {
+    // Reading every group for every session makes a backfill quadratic.
+    expect(parent()).toBe(SESSION);
+    const main = JSON.stringify({ session_kind: "main" });
+    writeFileSync(join(dir(), "summary.json"), main);
+    expect(parent()).toBeUndefined();
+    writeFileSync(join(home, ".grok", "sessions", GROUP, SUBAGENT, "summary.json"), main);
+    expect(identifyGrokLog(log(SUBAGENT), first(SUBAGENT))?.parent_session_id).toBe(SESSION);
+  });
+
   it.skipIf(process.platform === "win32")("is found past a symlink loop", () => {
     symlinkSync(join(group(), "loop"), join(group(), "loop"));
     expect(parent()).toBe(SESSION);

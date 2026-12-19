@@ -178,9 +178,26 @@ function changed(index: ParentIndex) {
   return false;
 }
 
+/** Whether `session`'s summary says it is not a subagent; one without a summary yet may be. */
+function ordinary(session: string): boolean {
+  try {
+    const summary: unknown = JSON.parse(readFileSync(join(session, "summary.json"), "utf8"));
+    return isObject(summary) && summary.session_kind !== "subagent";
+  } catch {
+    return false;
+  }
+}
+
+/** The session whose folder holds `subagents/<id>/`, looked for beside `id`, then, unless `id`'s
+ * summary says it is not a subagent, in every group and in resumed subagents' records. */
 export function parentOf(log: string, id: string, indexes?: ParentIndexes): string | undefined {
   if (!ID.test(id) || id === "." || id === "..") return undefined;
   const folder = dirname(dirname(log));
+  const beside = sessionsIn(folder).find(
+    (parent) =>
+      parent !== id && ID.test(parent) && existsSync(join(folder, parent, "subagents", id)),
+  );
+  if (beside || ordinary(join(folder, id))) return beside;
   const root = dirname(folder);
   const grouped = basename(root) === "sessions" || groupFolder(folder) !== undefined;
   const key = grouped ? `root:${root}` : `group:${folder}`;
