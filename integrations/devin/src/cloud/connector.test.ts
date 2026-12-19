@@ -1176,6 +1176,23 @@ describe("devin-cloud source", () => {
     expect(devin.replays).toEqual(["devin-c", "devin-m", "devin-p", "devin-c", "devin-s"]);
   });
 
+  test("a child waits for a parent let go before whose archive the store fails to give", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-s", { at: T0 - 5000 });
+    devin.broken.add("devin-s");
+    const ctx = new FakeContext(devin);
+    for (let i = 0; i < 5; i++) await ctx.poll();
+    devin.broken.clear();
+    devin.touch("devin-s", ctx.now);
+    devin.add("devin-c", { at: ctx.now + 1000, updates: childUpdates("s") });
+    ctx.historyDown.add("devin-s");
+    await ctx.poll();
+    ctx.historyDown.clear();
+    await ctx.poll();
+    expect(ctx.failures.map((f) => f.session_key)).toEqual(["devin-s"]);
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-s", "devin-c"]);
+  });
+
   test.each([403, 404])(
     "applies an archived parent's repositories on owner lookup %i",
     async (status) => {

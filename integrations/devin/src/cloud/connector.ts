@@ -736,9 +736,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             past = await historical(key, known);
           } catch (err) {
             if (!(err instanceof HistoryUnreadable)) throw err;
+            // Not `handled`: a child listed this poll waits for it, whatever it was let go with.
             tally.errors++;
             pending.add(key);
-            handled.add(key);
             ctx.log.error(`${err.message}; read again next poll`);
             continue;
           }
