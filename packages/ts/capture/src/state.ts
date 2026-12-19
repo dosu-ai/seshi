@@ -495,10 +495,11 @@ export function sendLimit(session: Pick<SessionState, "frozen">, size: number): 
   return session.frozen ? Math.min(size, session.frozen.offset) : size;
 }
 
-/** What the decision function needs to know about a session from the state file: its exclusion, its toggle
- * (its own or a parent's) and when it was set, the pause in force, every pause recorded, and
- * where a pause stopped it or would stop it. Every caller of `decide` builds its input from
- * here, so hooks, the sweep, the uploader and the status line judge a session alike (F9.3). */
+/** What the decision function needs to know about a session from the state file: its exclusion,
+ * where it or a session above it was kept out, its toggle (its own or a parent's) and when it was
+ * set, the pause in force, every pause recorded, and where a pause stopped it or would stop it.
+ * Every caller of `decide` builds its input from here, so hooks, the sweep, the uploader and the
+ * status line judge a session alike (F9.3). */
 export function stateFacts(
   state: CaptureState,
   agent: string,
@@ -509,6 +510,7 @@ export function stateFacts(
   DecideInput,
   | "priorExclusion"
   | "keptOut"
+  | "session"
   | "toggle"
   | "toggledAt"
   | "paused"
@@ -523,11 +525,21 @@ export function stateFacts(
   const paused = isPaused(state, now);
   const pauses = pauseWindows(state);
   const frozen = session?.frozen ?? inheritedFreeze(state, agent, session, parentId);
+  const keptOut = [
+    ...deniedIn(session),
+    ...aboveOf(state, agent, session, parentId)
+      .flatMap((above) => [
+        ...deniedIn(above),
+        ...(above.excluded
+          ? Object.entries(above.places ?? {}).map(([folder, key]) => ({ folder, key }))
+          : []),
+      ])
+      .map((d) => ({ ...d, above: true as const })),
+  ];
   return {
     ...(session?.excluded ? { priorExclusion: session.excluded.message } : {}),
-    ...(session?.denied
-      ? { keptOut: Object.entries(session.denied).map(([folder, d]) => ({ folder, ...d })) }
-      : {}),
+    ...(keptOut.length > 0 ? { keptOut } : {}),
+    ...(session ? { session: { agent: session.agent, session_id: session.session_id } } : {}),
     ...(holder?.toggle ? { toggle: holder.toggle } : {}),
     ...(holder?.toggled_at ? { toggledAt: holder.toggled_at } : {}),
     paused,
@@ -538,6 +550,30 @@ export function stateFacts(
     ...(pauses.length > 0 ? { pauses } : {}),
     ...((session?.parent_session_id ?? parentId) !== undefined ? { subagent: true } : {}),
   };
+}
+
+function deniedIn(session: SessionState | undefined): (Denial & { folder: string })[] {
+  return Object.entries(session?.denied ?? {}).map(([folder, d]) => ({ folder, ...d }));
+}
+
+/** The sessions above `session` (its parent, the parent's parent, …) the state knows. */
+function aboveOf(
+  state: CaptureState,
+  agent: string,
+  session: Pick<SessionState, "parent_session_id"> | undefined,
+  parentId?: string,
+): SessionState[] {
+  const above: SessionState[] = [];
+  const seen = new Set<string>();
+  let parent = session?.parent_session_id ?? parentId;
+  while (parent !== undefined && !seen.has(parent)) {
+    seen.add(parent);
+    const at = state.sessions[sessionKey(agent, parent)];
+    if (!at) break;
+    above.push(at);
+    parent = at.parent_session_id;
+  }
+  return above;
 }
 
 /** The folders a session is judged by besides `cwd` (the one being judged, F9.5): every folder

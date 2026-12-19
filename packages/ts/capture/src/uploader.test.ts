@@ -4145,7 +4145,7 @@ describe("a worktree removed before its session is uploaded", () => {
     await run.pass();
     expect(server.uploads).toEqual([]);
     expect(logged).toEqual([
-      `fake:s1: ${wt} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest, judged by the rules where it is now`,
+      `fake:s1: ${wt} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session s1 --agent fake --release sends the rest, judged by the rules where it is now`,
     ]);
     // For capture status, until it is no longer held.
     expect(readState(paths).uploader?.held).toEqual(["fake:s1"]);

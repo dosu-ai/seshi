@@ -145,8 +145,9 @@ export interface Decision {
    * for a `[[capture.paths]]` rule its path. None for a rule its path alone still shows when the
    * folder is gone. */
   denied?: { folder: string; path?: string };
-  /** Set with `held` when a release leaves the session held: a rule kept it out there (`denied`). */
-  keptHeld?: "denied";
+  /** Set with `held` when a release leaves the session held: a rule kept it out there (`denied`),
+   * or a session above it that stays held is held there (`above`). */
+  keptHeld?: "denied" | "above";
 }
 
 /** A pause, from `seshi capture pause` to its end (`until`; none while it is open-ended). */
@@ -166,9 +167,12 @@ export interface DecideInput {
   /** Why the exclude list or the server kept the session out (`SessionState.excluded`): it
    * stays out until `seshi capture resend --session`. */
   priorExclusion?: string;
-  /** Where a repo's or folder's own rule kept the session out (`SessionState.denied`): one that
+  /** Where a repo's or folder's own rule kept the session out (`SessionState.denied`), and
+   * (`above`) where a session above it was kept out, or every folder of one excluded: one that
    * reads otherwise now, its rule still there, holds it, and a release leaves it held. */
-  keptOut?: (Denial & { folder: string })[];
+  keptOut?: (Denial & { folder: string; above?: true })[];
+  /** The session, to name in what to run. */
+  session?: { agent: string; session_id: string };
   toggle?: Toggle;
   /** When that toggle was set: a session turned on after a pause began is not stopped by it. */
   toggledAt?: string;
@@ -468,7 +472,7 @@ const previouslyExcluded: LevelRule = (input) =>
       };
 
 /** The first of `input.keptOut` whose folder reads otherwise now, while its rule stands. */
-function keptOutHere(input: DecideInput): (Denial & { folder: string }) | undefined {
+function keptOutHere(input: DecideInput): (Denial & { folder: string; above?: true }) | undefined {
   const readings = [input.place, ...(input.seen ?? [])];
   return input.keptOut?.find((d) => {
     const now = readings.find((p) => p.cwd === d.folder);
@@ -479,6 +483,15 @@ function keptOutHere(input: DecideInput): (Denial & { folder: string }) | undefi
 const folderMoved: LevelRule = (input) => {
   if (input.moved === undefined) return undefined;
   const denied = keptOutHere(input);
+  if (denied?.above) {
+    return {
+      capture: false,
+      level: "unknown",
+      reason: `${denied.folder} is gone or no longer in the repo seshi first saw it in, and a session above this one stays held there, so this one does too: restore that folder to resume them`,
+      held: denied.folder,
+      keptHeld: "above",
+    };
+  }
   if (denied) {
     return {
       capture: false,
@@ -488,10 +501,13 @@ const folderMoved: LevelRule = (input) => {
       keptHeld: "denied",
     };
   }
+  const which = input.session
+    ? `${input.session.session_id} --agent ${input.session.agent}`
+    : "<id>";
   return {
     capture: false,
     level: "unknown",
-    reason: `${input.moved} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest, judged by the rules where it is now`,
+    reason: `${input.moved} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session ${which} --release sends the rest, judged by the rules where it is now`,
     held: input.moved,
   };
 };

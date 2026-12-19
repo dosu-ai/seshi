@@ -2114,10 +2114,11 @@ describe("seshi upload (F8.1)", () => {
     await hook();
     expect((await daemon()).summary).toMatchObject({ uploaded: 0 });
     const held = await machine.seshi(["capture", "status", "--session", SESSION]);
-    expect(held.out).toContain("seshi capture resend --session <id> --release");
+    const release = `seshi capture resend --session ${SESSION} --agent claude-code --release`;
+    expect(held.out).toContain(release);
     const summary = await machine.seshi(["capture", "status"]);
     expect(summary.out).toContain(
-      `held: claude-code:${SESSION}: a folder of it is gone or no longer in the repo seshi first saw it in; seshi capture resend --session <id> --release sends the rest`,
+      `held: claude-code:${SESSION}: a folder of it is gone or no longer in the repo seshi first saw it in; ${release} sends the rest`,
     );
     // Asked for: accepted where it is now, and sent whole.
     const run = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
@@ -2282,7 +2283,24 @@ describe("seshi upload (F8.1)", () => {
     await daemon();
     expect(state().sessions[`claude-code:${SESSION}`].denied).toHaveProperty(project);
     rmSync(join(project, ".git"), { recursive: true, force: true });
-    heldSubagent();
+    // Held only through its parent's record of project.
+    const sub = join(machine.dir, "sub-1.jsonl");
+    writeFileSync(sub, HEAD);
+    heldSubagent({ places: undefined, path: sub });
+    await daemon();
+    const above = "a session above it stays held, and so does it";
+    expect((await machine.seshi(["capture", "status"])).out).toContain(
+      `held: claude-code:sub-1: ${above}; restoring that session's folder resumes it`,
+    );
+    const status = await machine.seshi(["capture", "status", "--session", "sub-1"]);
+    expect(status.out).toContain("a session above this one stays held there, so this one does too");
+    for (const said of [
+      (await machine.seshi(["capture", "status"])).out,
+      status.out,
+      readFileSync(join(stateDir(), "capture.log"), "utf8"),
+    ]) {
+      expect(said).not.toContain("--release");
+    }
     const release = await machine.seshi(["capture", "resend", "--session", "sub-1", "--release"]);
     expect(release.code).toBe(6);
     expect(release.out).toContain(
@@ -2412,6 +2430,9 @@ describe("seshi upload (F8.1)", () => {
       rmSync(join(project, ".git"), { recursive: true, force: true });
       heldSubagent(more);
       const key = `claude-code:${SESSION}`;
+      const status = await machine.seshi(["capture", "status", "--session", "sub-1"]);
+      expect(status.out).toContain("a session above this one stays held there");
+      expect(status.out).not.toContain("--release");
       const release = await machine.seshi(["capture", "resend", "--session", "sub-1", "--release"]);
       // Still held, whatever else was released.
       expect(release.code).toBe(6);

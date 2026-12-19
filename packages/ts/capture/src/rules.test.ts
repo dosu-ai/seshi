@@ -527,13 +527,23 @@ describe("the org's exclude list (capture.exclude)", () => {
   it("holds a session whose folder no longer reads as the repo seshi first saw it in", () => {
     // A worktree of ~/payroll, removed since: now a folder in no repo.
     const wt = "/home/me/.copilot/repos/copilot-worktrees/payroll/b1";
-    const moved = decide({ rules: DEFAULT_RULES, place: { cwd: wt }, moved: wt, toggle: "on" });
+    const input: DecideInput = {
+      rules: DEFAULT_RULES,
+      place: { cwd: wt },
+      moved: wt,
+      toggle: "on",
+    };
+    const moved = decide(input);
     expect(moved).toEqual({
       capture: false,
       level: "unknown",
       reason: `${wt} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest, judged by the rules where it is now`,
       held: wt,
     });
+    // Named when known.
+    expect(decide({ ...input, session: { agent: "copilot", session_id: "s1" } }).reason).toContain(
+      "seshi capture resend --session s1 --agent copilot --release sends the rest",
+    );
     // An exclusion that matches as it is now still decides, for good.
     const out: CaptureRules = { ...DEFAULT_RULES, exclude: [folder("/home/me/.copilot")] };
     expect(decide({ rules: out, place: { cwd: wt }, moved: wt }).excluded).toBeDefined();
@@ -561,6 +571,13 @@ describe("the org's exclude list (capture.exclude)", () => {
       reason: `${wt} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept this session out, so it stays held: restore that folder to judge it there again`,
       held: wt,
       keptHeld: "denied",
+    });
+    // Kept out above it, it says so.
+    expect(
+      decide({ ...input, keptOut: [{ folder: wt, key: "as recorded", above: true }] }),
+    ).toMatchObject({
+      reason: `${wt} is gone or no longer in the repo seshi first saw it in, and a session above this one stays held there, so this one does too: restore that folder to resume them`,
+      keptHeld: "above",
     });
     // That rule lifted, it is held as any other.
     expect(decide({ rules: DEFAULT_RULES, place: { cwd: wt }, moved: wt, keptOut })).toEqual(moved);

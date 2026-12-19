@@ -1127,14 +1127,23 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const queued = (state.uploader?.queued ?? 0) + spoolCount(paths);
   const running = uploaderRunning(paths, now);
   const stopped = stoppedCount(state);
-  const held = state.uploader?.held ?? [];
-  // Held where a repo or folder rule kept them out: --release doesn't send them.
-  const denied = held.filter((key) => {
+  // Held sessions by what a release would do: send the rest, or leave them held (`keptHeld`).
+  const held = (state.uploader?.held ?? []).map((key) => {
     const s = state.sessions[key];
-    return s && judgeKnown(s).keptHeld === "denied";
+    return { key, kind: (s && judgeKnown(s).keptHeld) ?? "releasable" };
   });
-  const releasable = held.filter((key) => !denied.includes(key));
-  const each = denied.length === 1 ? "it" : "each";
+  const heldLine = (kind: "releasable" | "denied" | "above") => {
+    const keys = held.filter((h) => h.kind === kind).map((h) => h.key);
+    if (keys.length === 0 || session) return [];
+    const one = keys.length === 1 ? state.sessions[keys[0] as string] : undefined;
+    const [it, which] = one ? ["it", `${one.session_id} --agent ${one.agent}`] : ["each", "<id>"];
+    const why = {
+      releasable: `a folder of ${it} is gone or no longer in the repo seshi first saw it in; seshi capture resend --session ${printable(which)} --release sends the rest`,
+      denied: `a folder of ${it} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept ${it} out; restoring that folder judges ${it} there again`,
+      above: `a session above ${it} stays held, and so ${one ? "does it" : "do they"}; restoring that session's folder resumes ${one ? "it" : "them"}`,
+    }[kind];
+    return [`  ${style.warn("held")}: ${keys.map(printable).join(", ")}: ${why}`];
+  };
   const recent = Object.entries(state.sessions)
     .sort(([, a], [, b]) => (b.last_seen ?? "").localeCompare(a.last_seen ?? ""))
     .slice(0, 5);
@@ -1206,16 +1215,9 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
             `  ${style.warn("stopped")}: ${stopped} session${stopped === 1 ? "" : "s"} stopped by a pause send nothing more; seshi capture on --session <id> uploads one in full`,
           ]
         : []),
-      ...(releasable.length > 0 && !session
-        ? [
-            `  ${style.warn("held")}: ${releasable.map(printable).join(", ")}: a folder of ${releasable.length === 1 ? "it" : "each"} is gone or no longer in the repo seshi first saw it in; seshi capture resend --session <id> --release sends the rest`,
-          ]
-        : []),
-      ...(denied.length > 0 && !session
-        ? [
-            `  ${style.warn("held")}: ${denied.map(printable).join(", ")}: a folder of ${each} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept ${each} out; restoring that folder judges ${each} there again`,
-          ]
-        : []),
+      ...heldLine("releasable"),
+      ...heldLine("denied"),
+      ...heldLine("above"),
       `  uploads go to: ${target ? printable(target) : "nowhere yet (seshi login --server <url>, or seshi init --serverless)"}`,
       `  uploader: ${running ? "running" : "not running"}${service ? " (service)" : ""} · ${queued} queued${state.uploader?.last_run ? ` · last ran ${state.uploader.last_run}` : ""}`,
       ...(problems.sign_in
