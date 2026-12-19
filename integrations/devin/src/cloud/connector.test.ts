@@ -1176,6 +1176,24 @@ describe("devin-cloud source", () => {
     expect(devin.replays).toEqual(["devin-c", "devin-m", "devin-p", "devin-c", "devin-s"]);
   });
 
+  test("what a session is known to name excludes it though the store fails to give its archive", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: OLD });
+    devin.add("devin-c", { at: T0, updates: childUpdates("p") });
+    devin.add("devin-x", { at: T0 + 1000, repos: ["acme/secret"] });
+    const ctx = new FakeContext(devin);
+    // Kept by a rewind to the start, say.
+    ctx.cursor = { v: 1, sessions: { "devin-p": { at: iso(T0), observed: ["acme/secret"] } } };
+    ctx.exclude = ["acme/secret"];
+    ctx.historyDown = new Set(["devin-p", "devin-x"]);
+    await ctx.poll();
+    const cursor = readDevinCloudCursor(ctx.cursor);
+    for (const key of ["devin-p", "devin-c", "devin-x"]) {
+      expect(cursor.sessions[key]?.excluded).toBe("acme/secret");
+    }
+    expect(cursor.pending).toEqual([]);
+  });
+
   test("a child waits for a parent let go before whose archive the store fails to give", async () => {
     const devin = new FakeDevin();
     devin.add("devin-s", { at: T0 - 5000 });

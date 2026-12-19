@@ -591,6 +591,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             if (gone !== undefined && (!moved || handled.has(parent))) return { unread: gone };
             // Read this poll and failed: the child waits for it.
             if (handled.has(parent)) return { wait: parent };
+            // What it is known to have named settles it before its archive is read.
+            const noted = ctx.excludedBy?.(matchable(known?.observed ?? []));
+            if (noted !== undefined) return leaveOut(noted);
             let observed: string[];
             try {
               observed = await historical(parent, known);
@@ -731,23 +734,26 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             handled.add(key);
             await save();
           };
-          let past: string[];
-          try {
-            past = await historical(key, known);
-          } catch (err) {
-            if (!(err instanceof HistoryUnreadable)) throw err;
-            // Not `handled`: a child listed this poll waits for it, whatever it was let go with.
-            tally.errors++;
-            pending.add(key);
-            ctx.log.error(`${err.message}; read again next poll`);
-            continue;
-          }
-          if (past.length) entry.observed = past;
           // Before anything of the session is read: an excluded one never enters seshi. The
-          // repositories its last read named, and its parents', count too.
-          const excludedBy = ctx.excludedBy?.(
-            matchable([...session.repos, ...(known?.repos ?? []), ...past]),
+          // repositories its last read named, and its parents', count too, then those archived.
+          let excludedBy = ctx.excludedBy?.(
+            matchable([...session.repos, ...(known?.repos ?? []), ...(known?.observed ?? [])]),
           );
+          if (excludedBy === undefined) {
+            let past: string[];
+            try {
+              past = await historical(key, known);
+            } catch (err) {
+              if (!(err instanceof HistoryUnreadable)) throw err;
+              // Not `handled`: a child listed this poll waits for it, whatever it was let go with.
+              tally.errors++;
+              pending.add(key);
+              ctx.log.error(`${err.message}; read again next poll`);
+              continue;
+            }
+            if (past.length) entry.observed = past;
+            excludedBy = ctx.excludedBy?.(matchable(past));
+          }
           if (excludedBy !== undefined) {
             await exclude(excludedBy);
             continue;
