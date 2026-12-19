@@ -12,7 +12,8 @@ sbx run claude --kit ./deploy/sandbox/seshi-sandbox-kit
 `seshi-sandbox-kit/` is the kit, and `examples/` has an environment file for each agent.
 [DEMO.md](DEMO.md) is a scripted walkthrough, and `demo.sh` runs and resets it.
 
-You need `sbx` 0.54 or later, signed in with `sbx login`, on macOS 14 or later on Apple
+You need `sbx` 0.54 or later, signed in with `sbx login` and with its network policy
+initialized (`sbx policy init balanced`), on macOS 14 or later on Apple
 silicon, Windows 11, or Ubuntu 24.04 with KVM. `sbx` brings its own runtime, so a published kit
 needs nothing else. Building the kit from this folder (`--kit ./deploy/sandbox/seshi-sandbox-kit`)
 uses your Docker's Buildx, with a builder that can export OCI images
@@ -196,17 +197,20 @@ SHA-256 digests in `seshi-sandbox-kit.dockerfile` and `SHA256SUMS` when the kit 
   stdin, signs out of anything at seshi's default server that is not a device token (before
   `seshi login` moves the default), signs in once with the same checks, makes that server the
   default and signs out of other servers the same way, stops a running uploader, and sends what
-  is queued. It exits non-zero if
+  is queued. If the sandbox profile already recorded another owner, both `start` and `login`
+  refuse to overwrite it or drain queued sessions under the new owner; flush or discard pending
+  sessions as the original owner first, or pass `--replace-owner` to `seshi-sandbox login` to
+  switch owners explicitly. It exits non-zero if
   the sign-in fails; a token the server refuses is one it does not know, or one that has
   expired or been revoked, and the message says how to make a new one.
 - **On demand**, `seshi-sandbox status` checks `seshi capture status --json` for each detected
   agent's hooks and for capture being on (not turned off with `seshi capture off`, and not
-  paused), and makes the same sign-in check as `start`, for the server the helper last signed in
-  to (recorded beside the capture state): `seshi whoami --server <server>` must name an owner,
-  and the credential must be a device token. Then it checks the sign-in the capture hooks use:
-  `seshi whoami --json` with no `--server` (and, when `SESHI_SERVER` is set, again without it,
-  for `config.toml`'s `server`) must be that same server, with a device token, and `logins.json`
-  must list no sign-in to another server. Server URLs match
+  paused), and makes the same sign-in check as `start`, for the server and owner the helper last
+  signed in with (recorded beside the capture state): `seshi whoami --server <server>` must name
+  that owner, and the credential must be a device token. Then it checks the sign-in the capture
+  hooks use: `seshi whoami --json` with no `--server` (and, when `SESHI_SERVER` or
+  `SESHI_MANAGED_CONFIG` is set, again without them, for `config.toml`'s `server`) must be that
+  same server, with a device token, and `logins.json` must list no sign-in to another server. Server URLs match
   when they differ only by a trailing slash; the same server under another URL (its IP address
   for its host name, say) is another sign-in to seshi, and fails. It exits 0 only when all
   detected agents have hooks installed, capture is on, and those checks pass; it changes
@@ -331,8 +335,10 @@ tamper-proof security audit log.
 The sandbox's disk survives `sbx stop` and a restart, and the startup hook sends what was
 queued. `sbx rm` deletes it, with any session the uploader has not sent yet. Each finished turn
 is uploaded within seconds, so what is at risk is the last turn, or everything while the server
-is unreachable. Flush first (as the `agent` user — `flush` refuses to run as another user such as
-`root`), and remove the sandbox only if the flush succeeds:
+is unreachable. Before flushing, finish the active agent turn and stop the agent from starting
+new turns (a turn that finishes after `flush` and before removal can be lost). Then flush first
+(as the `agent` user — `flush` refuses to run as another user such as `root`), and remove the
+sandbox only if the flush succeeds:
 
 ```sh
 sbx exec <name> -- seshi-sandbox flush && sbx stop <name> && sbx rm <name>
@@ -360,11 +366,14 @@ example environment files' `preRemove` flush, and that is a last try, not a guar
 you approve the removal, and if it fails, `sbx` warns and removes the sandbox anyway. Flush with
 `sbx exec` before `sbx env rm` too. The `preRemove` step's own `sbx exec` starts a stopped
 sandbox, and `sbx env rm` (0.55) then refuses to remove a running one ("stop it or re-run with
---force"), so `sbx stop` before it does not help. Let the flush decide, and force the removal:
+--force"), so `sbx stop` before it does not help. Finish the active agent turn and prevent new turns first, then let the flush decide and force
+the removal:
 
 ```sh
 sbx exec <name> -- seshi-sandbox flush && sbx env rm --force <file>
-``` `sbx run --rm` removes the sandbox when the agent exits, with
+```
+
+`sbx run --rm` removes the sandbox when the agent exits, with
 no step in between, so don't use `--rm` for sessions you want kept.
 
 ## Codex

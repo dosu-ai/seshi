@@ -6,7 +6,7 @@
 #
 #   seshi-sandbox setup                                    # add capture hooks to the agents here
 #   seshi-sandbox start --server=<url> [--host=<host:port>] # sign in with a device token, drain queue
-#   seshi-sandbox login --server=<url>                     # sign in with a device token on stdin
+#   seshi-sandbox login --server=<url> [--replace-owner]   # sign in with a device token on stdin
 #   seshi-sandbox status                                   # check hooks, capture, sign-in; exit 1 if broken
 #   seshi-sandbox flush [--moved-ok]                       # send everything; exit 1 if any is left
 #
@@ -510,39 +510,146 @@ config_file_of() {
   printf '%s/config.toml' "$(config_dir_of)"
 }
 
-# The top-level `$1 = ...` line of config.toml (the key bare, or quoted as "$1" or '$1', which
-# TOML takes for the same key), as it is written; nothing when there is none. $1 is a plain word.
+# The owner recorded for this profile in sandbox-profile, or empty when none is recorded yet.
+recorded_owner() {
+  prof_file="$(state_dir_of)/sandbox-profile"
+  [ -r "$prof_file" ] || return 0
+  [ "$(profile_get home "$prof_file")" = "$HOME" ] || return 0
+  [ "$(profile_get state_dir "$prof_file")" = "$(state_dir_of)" ] || return 0
+  [ "$(profile_get config_dir "$prof_file")" = "$(config_dir_of)" ] || return 0
+  profile_get owner "$prof_file"
+}
+
+# Returns 0 (conflict) when this profile already recorded an owner and $1 is a different one,
+# unless $2 is 1 (--replace-owner). Sets RECORDED_OWNER to the recorded owner when returning 0.
+owner_conflict() {
+  RECORDED_OWNER=""
+  [ "${2:-0}" = 1 ] && return 1
+  prev_owner=$(recorded_owner)
+  if [ -n "$prev_owner" ] && [ "$prev_owner" != "$1" ]; then
+    RECORDED_OWNER=$prev_owner
+    return 0
+  fi
+  return 1
+}
+
+# The top-level `$1 = ...` entry of config.toml (the key bare, or quoted as "$1" or '$1', which
+# TOML takes for the same key), as it is written (all lines for a multiline TOML string);
+# nothing when there is none. $1 is a plain word.
 config_line() {
   config=$(config_file_of)
   [ -r "$config" ] || return 0
   KEY=$1 awk '
-    BEGIN { k = ENVIRON["KEY"]; q = sprintf("%c", 39) }
+    BEGIN { k = ENVIRON["KEY"]; q = sprintf("%c", 39); q3 = q q q }
+    function scan_basic(s, pos,   i, n, c, esc, qlen, rest) {
+      n = length(s); esc = 0; i = pos
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (esc) { esc = 0; i++; continue }
+        if (c == "\\") { esc = 1; i++; continue }
+        if (substr(s, i, 3) == "\"\"\"") {
+          qlen = 0
+          while (i + qlen <= n && substr(s, i + qlen, 1) == "\"") qlen++
+          if (qlen > 5) return -1
+          rest = substr(s, i + qlen)
+          if (rest !~ /^[ \t]*(#.*)?$/) return -1
+          return 1
+        }
+        i++
+      }
+      return 0
+    }
+    function scan_literal(s, pos,   i, n, qlen, rest) {
+      n = length(s); i = pos
+      while (i <= n) {
+        if (substr(s, i, 3) == q3) {
+          qlen = 0
+          while (i + qlen <= n && substr(s, i + qlen, 1) == q) qlen++
+          if (qlen > 5) return -1
+          rest = substr(s, i + qlen)
+          if (rest !~ /^[ \t]*(#.*)?$/) return -1
+          return 1
+        }
+        i++
+      }
+      return 0
+    }
+    function rhs_of(line,   eq, r) {
+      eq = index(line, "=")
+      r = substr(line, eq + 1)
+      sub(/^[ \t]*/, "", r)
+      return r
+    }
+    in_ml != "" {
+      if (capturing) print
+      rc = (in_ml == "basic" ? scan_basic($0, 1) : scan_literal($0, 1))
+      if (rc == 1) { in_ml = ""; if (capturing) exit }
+      else if (rc < 0) exit 1
+      next
+    }
     /^[[:space:]]*\[/ { exit }
     {
       s = $0
       sub(/^[[:space:]]*/, "", s)
-      if (substr(s, 1, length(k)) == k) s = substr(s, length(k) + 1)
-      else if (substr(s, 1, length(k) + 2) == "\"" k "\"" || substr(s, 1, length(k) + 2) == q k q) s = substr(s, length(k) + 3)
-      else next
-      if (s ~ /^[[:space:]]*=/) { print; exit }
+      matched = 0
+      if (substr(s, 1, length(k)) == k) { rest = substr(s, length(k) + 1); matched = (rest ~ /^[[:space:]]*=/) }
+      else if (substr(s, 1, length(k) + 2) == "\"" k "\"" || substr(s, 1, length(k) + 2) == q k q) {
+        rest = substr(s, length(k) + 3); matched = (rest ~ /^[[:space:]]*=/)
+      }
+      if (matched) {
+        print
+        r = rhs_of($0)
+        if (substr(r, 1, 3) == "\"\"\"") {
+          rc = scan_basic(r, 4)
+          if (rc == 0) { in_ml = "basic"; capturing = 1; next }
+          if (rc < 0) exit 1
+        } else if (substr(r, 1, 3) == q3) {
+          rc = scan_literal(r, 4)
+          if (rc == 0) { in_ml = "literal"; capturing = 1; next }
+          if (rc < 0) exit 1
+        }
+        exit
+      }
+      if (index($0, "=") > 0 && $0 !~ /^[[:space:]]*#/) {
+        r = rhs_of($0)
+        if (substr(r, 1, 3) == "\"\"\"" && scan_basic(r, 4) == 0) in_ml = "basic"
+        else if (substr(r, 1, 3) == q3 && scan_literal(r, 4) == 0) in_ml = "literal"
+      }
     }
   ' "$config"
 }
 
 config_server_line() { config_line server; }
 
-# The string a `key = "value"` (or 'value') line $1 holds; nothing for no line.
+# The string a `key = "value"` (single-line or multiline TOML string) entry $1 holds; nothing
+# for no line.
 line_value() {
   printf '%s\n' "$1" | awk '
-    NF == 0 { exit }
-    {
-      v = $0
-      sub(/^[^=]*=[[:space:]]*/, "", v)
-      q = substr(v, 1, 1)
-      if (q == "\"" || q == sprintf("%c", 39)) { v = substr(v, 2); sub(q ".*$", "", v) }
+    { buf = (NR == 1 ? $0 : buf "\n" $0) }
+    END {
+      if (buf ~ /^[[:space:]]*$/) exit
+      eq = index(buf, "=")
+      if (eq == 0) exit
+      v = substr(buf, eq + 1)
+      sub(/^[ \t]*/, "", v)
+      q = sprintf("%c", 39)
+      if (substr(v, 1, 3) == "\"\"\"" || substr(v, 1, 3) == q q q) {
+        delim = substr(v, 1, 1)
+        v = substr(v, 4)
+        if (substr(v, 1, 1) == "\r") v = substr(v, 2)
+        if (substr(v, 1, 1) == "\n") v = substr(v, 2)
+        # Strip trailing comment/spaces after the closing triple quote, then the 3 closing quotes.
+        sub(/[ \t]*(#[^\n]*)?[ \t\r\n]*$/, "", v)
+        if (length(v) >= 3 && substr(v, length(v) - 2, 3) == delim delim delim) {
+          v = substr(v, 1, length(v) - 3)
+          print v
+        }
+        exit
+      }
+      first = substr(v, 1, 1)
+      if (first == "\"" || first == q) { v = substr(v, 2); sub(first ".*$", "", v) }
       else sub(/[[:space:]#].*$/, "", v)
       print v
-      exit
     }'
 }
 
@@ -551,7 +658,9 @@ config_server() { line_value "$(config_server_line)"; }
 
 # Rewrite config.toml with the top-level `$1` line $2 in place of the one there (empty $2: none):
 # before the first [table], every other line left byte for byte as it was, a missing last newline
-# included. A config.toml that is a symlink is written through it, so the link stays.
+# included. Handles multiline TOML string values (`"""..."""` / `'\'''\'''\''...'\'''\'''\''`) as complete values,
+# and refuses unreadable files or unsupported/malformed syntax without modifying config.toml. A
+# config.toml that is a symlink is written through it, so the link stays.
 put_config_line() {
   config=$(config_file_of)
   mkdir -p "$(dirname "$config")" || return 1
@@ -564,15 +673,66 @@ put_config_line() {
   else
     target=$config
   fi
+  input_file=/dev/null
   noeol=0
-  if [ -s "$target" ] && [ "$(tail -c 1 "$target" | od -An -tx1 | tr -d ' \n')" != 0a ]; then
-    noeol=1
+  if [ -e "$target" ]; then
+    if [ ! -r "$target" ]; then
+      say "cannot read $target; left it as it is"
+      return 1
+    fi
+    input_file=$target
+    if [ -s "$target" ]; then
+      last_hex=$(tail -c 1 "$target" | od -An -tx1 | tr -d ' \n') || {
+        say "cannot read $target; left it as it is"
+        return 1
+      }
+      [ "$last_hex" != 0a ] && noeol=1
+    fi
   fi
   tmp="$target.seshi-sandbox.$$"
-  (
+  if ! (
     umask 077
-    { [ ! -e "$target" ] || cat "$target"; } | KEY=$1 LINE=$2 NOEOL=$noeol awk '
-      BEGIN { k = ENVIRON["KEY"]; line = ENVIRON["LINE"]; q = sprintf("%c", 39) }
+    KEY=$1 LINE=$2 NOEOL=$noeol awk '
+      BEGIN { k = ENVIRON["KEY"]; line = ENVIRON["LINE"]; q = sprintf("%c", 39); q3 = q q q }
+      function scan_basic(s, pos,   i, n, c, esc, qlen, rest) {
+        n = length(s); esc = 0; i = pos
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (esc) { esc = 0; i++; continue }
+          if (c == "\\") { esc = 1; i++; continue }
+          if (substr(s, i, 3) == "\"\"\"") {
+            qlen = 0
+            while (i + qlen <= n && substr(s, i + qlen, 1) == "\"") qlen++
+            if (qlen > 5) return -1
+            rest = substr(s, i + qlen)
+            if (rest !~ /^[ \t]*(#.*)?$/) return -1
+            return 1
+          }
+          i++
+        }
+        return 0
+      }
+      function scan_literal(s, pos,   i, n, qlen, rest) {
+        n = length(s); i = pos
+        while (i <= n) {
+          if (substr(s, i, 3) == q3) {
+            qlen = 0
+            while (i + qlen <= n && substr(s, i + qlen, 1) == q) qlen++
+            if (qlen > 5) return -1
+            rest = substr(s, i + qlen)
+            if (rest !~ /^[ \t]*(#.*)?$/) return -1
+            return 1
+          }
+          i++
+        }
+        return 0
+      }
+      function rhs_of(src,   eq, r) {
+        eq = index(src, "=")
+        r = substr(src, eq + 1)
+        sub(/^[ \t]*/, "", r)
+        return r
+      }
       function is_key(   s) {
         s = $0
         sub(/^[[:space:]]*/, "", s)
@@ -582,18 +742,44 @@ put_config_line() {
         return s ~ /^[[:space:]]*=/
       }
       function put(s) { out[++n] = s }
+      in_ml != "" {
+        if (!dropping) put($0)
+        rc = (in_ml == "basic" ? scan_basic($0, 1) : scan_literal($0, 1))
+        if (rc == 1) { in_ml = ""; dropping = 0 }
+        else if (rc < 0) { bad = 1; exit 1 }
+        next
+      }
       !intable && /^[[:space:]]*\[/ {
         if (!done && line != "") { put(line); added = n }
         done = 1
         intable = 1
       }
       !intable && is_key() {
+        r = rhs_of($0)
+        if (substr(r, 1, 1) == "[" || substr(r, 1, 1) == "{") { bad = 1; exit 1 }
         if (!done && line != "") put(line)
         done = 1
+        if (substr(r, 1, 3) == "\"\"\"") {
+          rc = scan_basic(r, 4)
+          if (rc < 0) { bad = 1; exit 1 }
+          if (rc == 0) { in_ml = "basic"; dropping = 1 }
+        } else if (substr(r, 1, 3) == q3) {
+          rc = scan_literal(r, 4)
+          if (rc < 0) { bad = 1; exit 1 }
+          if (rc == 0) { in_ml = "literal"; dropping = 1 }
+        }
         next
       }
-      { put($0) }
+      {
+        if (!intable && index($0, "=") > 0 && $0 !~ /^[[:space:]]*#/) {
+          r = rhs_of($0)
+          if (substr(r, 1, 3) == "\"\"\"" && scan_basic(r, 4) == 0) { in_ml = "basic"; dropping = 0 }
+          else if (substr(r, 1, 3) == q3 && scan_literal(r, 4) == 0) { in_ml = "literal"; dropping = 0 }
+        }
+        put($0)
+      }
       END {
+        if (bad || in_ml != "") exit 1
         if (!done && line != "") { put(line); added = n }
         for (i = 1; i <= n; i++) {
           printf "%s", out[i]
@@ -601,8 +787,13 @@ put_config_line() {
           if (i < n || ENVIRON["NOEOL"] != 1 || added == n) printf "\n"
         }
       }
-    ' >"$tmp"
-  ) && mv "$tmp" "$target"
+    ' "$input_file" >"$tmp"
+  ); then
+    rm -f "$tmp"
+    say "could not update $target; left it as it is"
+    return 1
+  fi
+  mv "$tmp" "$target"
 }
 
 put_config_server_line() { put_config_line server "$1"; }
@@ -775,13 +966,14 @@ credential_problem() {
 }
 
 # `seshi whoami --json` for $2: a server URL (asked with --server), `@default` (no --server: the
-# server the capture hooks upload to, SESHI_SERVER or else config.toml's `server`) or `@config`
-# (no --server and no SESHI_SERVER: config.toml's alone). $1 is the timeout in seconds.
+# server the capture hooks upload to, SESHI_SERVER or SESHI_MANAGED_CONFIG or config.toml's
+# `server`) or `@config` (no --server, SESHI_SERVER or SESHI_MANAGED_CONFIG: config.toml's
+# alone). $1 is the timeout in seconds.
 run_whoami() {
   case "$2" in
     @default) run_with_timeout "$1" "$SESHI" whoami --json 2>&1 ;;
     @config) (
-      unset SESHI_SERVER
+      unset SESHI_SERVER SESHI_MANAGED_CONFIG
       run_with_timeout "$1" "$SESHI" whoami --json 2>&1
     ) ;;
     *) run_with_timeout "$1" "$SESHI" whoami --server "$2" --json 2>&1 ;;
@@ -847,7 +1039,7 @@ sign_out() {
   case "$1" in
     @default) "$SESHI" logout >/dev/null 2>&1 ;;
     @config) (
-      unset SESHI_SERVER
+      unset SESHI_SERVER SESHI_MANAGED_CONFIG
       "$SESHI" logout >/dev/null 2>&1
     ) ;;
     *) "$SESHI" logout --server "$1" >/dev/null 2>&1 ;;
@@ -902,14 +1094,35 @@ explain_identity() {
   esac
 }
 
-# After `seshi login` exits 0: the server must name an owner and the credential must be a device
-# token, or the sign-in is not recorded and the credential is dropped, so the uploader sends
-# nothing to whatever answered and the sandbox keeps no credential that can do more than upload.
-# `seshi login` has made the server its default by then; a refused one is put back as it was
-# ($3, the config.toml `server` line from before, or none).
+# After `seshi login` exits 0: the server must name an owner, the credential must be a device
+# token, and (unless $4 is 1 for `--replace-owner`) the owner must match any owner already
+# recorded for this sandbox profile. Otherwise the sign-in is not recorded and the credential is
+# dropped, so the uploader sends nothing to whatever answered and the sandbox keeps no credential
+# that can do more than upload or attribute pending sessions to another owner. `seshi login` has
+# made the server its default by then; a refused one is put back as it was ($3, the config.toml
+# `server` entry from before, or none).
 record_sign_in() {
   server=$1
+  allow_replace=${4:-0}
   if read_identity "$2" "$server"; then
+    if owner_conflict "$WHO_OWNER" "$allow_replace"; then
+      sign_out "$server" || true
+      say "refused to switch sandbox owner from $RECORDED_OWNER to $WHO_OWNER on $WHO_SERVER; $(signed_out_words). Flush pending sessions as $RECORDED_OWNER first, or run: seshi-sandbox login --server=$server --replace-owner"
+      if [ "$(config_server_line)" != "$3" ]; then
+        if put_config_server_line "$3"; then
+          say "put seshi's default server back as it was (${3:-none})"
+        else
+          say "warning: could not put seshi's default server back; config.toml still names $server"
+        fi
+      fi
+      return 1
+    fi
+    if [ "$allow_replace" = 1 ]; then
+      prev=$(recorded_owner)
+      if [ -n "$prev" ] && [ "$prev" != "$WHO_OWNER" ]; then
+        say "replacing recorded sandbox owner $prev with $WHO_OWNER on $WHO_SERVER"
+      fi
+    fi
     write_profile "$WHO_SERVER" "$WHO_OWNER" ||
       say "warning: could not record signed-in sandbox profile"
     CHECKED_SERVER=$WHO_SERVER
@@ -930,17 +1143,19 @@ record_sign_in() {
 
 # The sign-in the capture hooks use, checked against $1, the server this kit signed in to and
 # checked: `seshi whoami --json` with no --server, which asks seshi's default server
-# (SESHI_SERVER, else config.toml's `server`), and with SESHI_SERVER set, config.toml's alone as
-# well, since a hook may run without it. Each must be $1 and pass the device-token check. Sets
-# DEFAULT_PROBLEM and DEFAULT_SOURCE (`@default` or `@config`) for the first that does not, and
-# returns 1 then. $2 is the timeout in seconds.
+# (SESHI_SERVER, SESHI_MANAGED_CONFIG, or config.toml's `server`), and with either override set,
+# config.toml's alone as well, since a hook may run without it. Each must be $1 and pass the
+# device-token check. Sets DEFAULT_PROBLEM and DEFAULT_SOURCE (`@default` or `@config`) for the
+# first that does not, and returns 1 then. $2 is the timeout in seconds.
 check_default() {
   DEFAULT_PROBLEM=""
   DEFAULT_SOURCE=""
   for source in @default @config; do
-    if [ "$source" = @config ] && [ -z "${SESHI_SERVER:-}" ]; then continue; fi
+    if [ "$source" = @config ] && [ -z "${SESHI_SERVER:-}" ] && [ -z "${SESHI_MANAGED_CONFIG:-}" ]; then continue; fi
     if [ "$source" = @default ] && [ -n "${SESHI_SERVER:-}" ]; then
       named="seshi's default sign-in (SESHI_SERVER=$SESHI_SERVER)"
+    elif [ "$source" = @default ] && [ -n "${SESHI_MANAGED_CONFIG:-}" ]; then
+      named="seshi's default sign-in (SESHI_MANAGED_CONFIG=$SESHI_MANAGED_CONFIG)"
     else
       named="seshi's default sign-in (server in $(config_file_of))"
     fi
@@ -971,16 +1186,19 @@ check_default() {
   return 0
 }
 
-# Sign out of a sign-in at seshi's default server (SESHI_SERVER's, and config.toml's) that is
-# not a device token: one made by hand with `seshi login`, say. $1 is the timeout.
+# Sign out of a sign-in at seshi's default server (SESHI_SERVER's, SESHI_MANAGED_CONFIG's, and
+# config.toml's) that is not a device token: one made by hand with `seshi login`, say. $1 is the
+# timeout.
 drop_default_strays() {
   for source in @default @config; do
-    if [ "$source" = @config ] && [ -z "${SESHI_SERVER:-}" ]; then continue; fi
+    if [ "$source" = @config ] && [ -z "${SESHI_SERVER:-}" ] && [ -z "${SESHI_MANAGED_CONFIG:-}" ]; then continue; fi
     if read_identity "$1" "$source" || [ "$WHO_PROBLEM" = "not signed in" ]; then continue; fi
     bad="the sign-in to $WHO_SERVER as $WHO_OWNER at seshi's default server ($WHO_PROBLEM)"
     # Where the hooks sent what they sent with it: the server the default names.
     if [ "$source" = @default ] && [ -n "${SESHI_SERVER:-}" ]; then
       note_moved "$SESHI_SERVER"
+    elif [ "$source" = @default ] && [ -n "${SESHI_MANAGED_CONFIG:-}" ] && [ -n "$WHO_SERVER" ] && [ "$WHO_SERVER" != "the server it names" ]; then
+      note_moved "$WHO_SERVER"
     else
       note_moved "$(config_server)"
     fi
@@ -1087,6 +1305,7 @@ login_with() {
   token=$2
   max_tries=${3:-${LOGIN_TRIES:-60}}
   token_source=${4:-env}
+  allow_replace=${5:-0}
   check_timeout
   wait_secs=${LOGIN_WAIT:-15}
   try_timeout=${LOGIN_TIMEOUT:-15}
@@ -1103,7 +1322,7 @@ login_with() {
     case "$code" in
       0)
         [ -n "$out" ] && printf '%s\n' "$out"
-        record_sign_in "$server" "$try_timeout" "$before"
+        record_sign_in "$server" "$try_timeout" "$before" "$allow_replace"
         return
         ;;
       2 | 3 | 5)
@@ -1143,11 +1362,19 @@ login() {
   check_timeout
   CHECKED_SERVER=""
   if read_identity "${LOGIN_TIMEOUT:-15}" "$server"; then
-    write_profile "$WHO_SERVER" "$WHO_OWNER" ||
-      say "warning: could not record signed-in sandbox profile"
-    CHECKED_SERVER=$WHO_SERVER
-    say "signed in to $WHO_SERVER as $WHO_OWNER"
-    return 0
+    if owner_conflict "$WHO_OWNER" 0; then
+      note_moved "$server"
+      DEFAULT_MOVED=1
+      sign_out "$server" || true
+      say "refused to keep the sign-in to $WHO_SERVER as $WHO_OWNER: sandbox profile is for owner $RECORDED_OWNER; $(signed_out_words). Sign in as $RECORDED_OWNER, or switch owners explicitly with: seshi-sandbox login --server=$server --replace-owner"
+      [ -n "${SESHI_TOKEN:-}" ] || return 1
+    else
+      write_profile "$WHO_SERVER" "$WHO_OWNER" ||
+        say "warning: could not record signed-in sandbox profile"
+      CHECKED_SERVER=$WHO_SERVER
+      say "signed in to $WHO_SERVER as $WHO_OWNER"
+      return 0
+    fi
   elif [ "$WHO_PROBLEM" != "not signed in" ] && [ "$WHO_PROBLEM" != "no owner" ]; then
     # Signed in to this server already, by hand, with something that is not a device token.
     sign_out "$server" || true
@@ -1157,21 +1384,24 @@ login() {
     say "not signed in, and no SESHI_TOKEN. Sign in inside the sandbox: <device token> | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server (or, for an https:// server, store the token on the host with 'sbx secret set seshi')"
     return 1
   fi
-  login_with "$server" "$SESHI_TOKEN" "" env
+  login_with "$server" "$SESHI_TOKEN" "" env 0
 }
 
-# `seshi-sandbox login --server=<url>`: a device token typed or piped into the sandbox. The token
-# is then stored in the sandbox (credentials.json, 0600), unlike one the proxy adds.
+# `seshi-sandbox login --server=<url> [--replace-owner]`: a device token typed or piped into the
+# sandbox. The token is then stored in the sandbox (credentials.json, 0600), unlike one the
+# proxy adds.
 login_cmd() {
   server=""
+  replace_owner=0
   for arg in "$@"; do
     case "$arg" in
       --server=*) server=${arg#--server=} ;;
+      --replace-owner) replace_owner=1 ;;
       *) say "unknown argument $arg"; return 2 ;;
     esac
   done
   if [ -z "$server" ]; then
-    say "usage: <device token> | seshi-sandbox login --server=<url>"
+    say "usage: <device token> | seshi-sandbox login --server=<url> [--replace-owner]"
     return 2
   fi
   token=$(cat)
@@ -1187,7 +1417,7 @@ login_cmd() {
   check_timeout
   DEFAULT_BEFORE=$(default_server_now)
   drop_default_strays "${LOGIN_TIMEOUT:-15}"
-  login_with "$server" "$token" 1 stdin || return 1
+  login_with "$server" "$token" 1 stdin "$replace_owner" || return 1
   pin_default "$CHECKED_SERVER" "${LOGIN_TIMEOUT:-15}" || true
   # A running uploader keeps the server and credential it started with, whichever they were.
   restart_uploader always || true
@@ -1213,11 +1443,12 @@ start() {
   if [ -n "$server" ]; then
     # Before setup, whose `seshi capture install` says where sessions go: seshi's default
     # server. One signed in by hand goes now, and when this server is already signed in with a
-    # device token it becomes the default; login below checks both again either way. What the
-    # default was before any of it, `seshi login` included, is kept for pin_default.
+    # device token for the recorded owner (or none recorded yet) it becomes the default; login
+    # below checks both again either way. What the default was before any of it, `seshi login`
+    # included, is kept for pin_default.
     check_timeout
     DEFAULT_BEFORE=$(default_server_now)
-    if read_identity "${LOGIN_TIMEOUT:-15}" "$server"; then
+    if read_identity "${LOGIN_TIMEOUT:-15}" "$server" && ! owner_conflict "$WHO_OWNER" 0; then
       pin_default "$WHO_SERVER" "${LOGIN_TIMEOUT:-15}" quiet
     else
       drop_default_strays "${LOGIN_TIMEOUT:-15}"
@@ -1304,6 +1535,10 @@ status() {
     return 1
   fi
   who=$WHO_OWNER
+  if owner_conflict "$who" 0; then
+    say "sign-in FAILED: sandbox profile is for owner $RECORDED_OWNER, but signed in to $server as $who. Sign in as $RECORDED_OWNER, or switch owners explicitly with: seshi-sandbox login --server=$server --replace-owner"
+    return 1
+  fi
   # The sign-in the capture hooks upload with must be the same one.
   if ! check_default "$server" "${STATUS_TIMEOUT:-15}"; then
     say "sign-in FAILED: $who on $server has a device token, but $DEFAULT_PROBLEM. Run seshi-sandbox start --server=$server, which makes $server the default again"
@@ -1576,7 +1811,7 @@ case "${1:-}" in
   status) status ;;
   flush) shift; flush "$@" ;;
   *)
-    echo "usage: seshi-sandbox setup | start --server=<url> [--host=<host:port>] | login --server=<url> | status | flush [--moved-ok]" >&2
+    echo "usage: seshi-sandbox setup | start --server=<url> [--host=<host:port>] | login --server=<url> [--replace-owner] | status | flush [--moved-ok]" >&2
     exit 2
     ;;
 esac

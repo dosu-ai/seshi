@@ -352,7 +352,19 @@ case "$1" in
     if [ -n "\${WHOAMI_FILE:-}" ]; then cp "$WHOAMI_FILE" "$cred"; else printf '%s' "$WHOAMI" >"$cred"; fi
     if [ "\${SESHI_SERVER:-$default}" != "$server" ]; then
       mkdir -p "$(dirname "$config")"; touch "$config"
-      { echo "server = \\"$server\\""; grep -v '^server = ' "$config"; } >"$config.new"; mv "$config.new" "$config"
+      awk -v s="$server" '
+        BEGIN { q2 = sprintf("%c%c%c", 34, 34, 34); q3 = sprintf("%c%c%c", 39, 39, 39) }
+        ml == "b" { if (index($0, q2) > 0) ml = ""; next }
+        ml == "l" { if (index($0, q3) > 0) ml = ""; next }
+        /^server = / {
+          if (index($0, "server = " q2) == 1) { if (index(substr($0, 13), q2) == 0) ml = "b" }
+          else if (index($0, "server = " q3) == 1) { if (index(substr($0, 13), q3) == 0) ml = "l" }
+          if (!done) { print "server = \\"" s "\\""; done = 1 }
+          next
+        }
+        { print }
+        END { if (!done) print "server = \\"" s "\\"" }
+      ' "$config" >"$config.new"; mv "$config.new" "$config"
     fi
     logins ;;
   whoami) [ -n "$server" ] && [ -f "$cred" ] || {
@@ -796,12 +808,12 @@ exit 0`,
     it("login drops a stray at the old default before signing in, and stops only the hooks' uploader", () => {
       signInByHand(OTHER, adminOn(OTHER));
       const uploader = fakeProc({ uploader: true });
-      // Not the hooks' uploader: a service's, a look-alike program, another profile's, root's.
+      const otherUid = typeof process.getuid === "function" && process.getuid() === 0 ? 65534 : 0;
       const others = [
         fakeProc({ args: ["daemon", "--keep-alive"] }),
         fakeProc({ exe: "/usr/bin/true" }),
         fakeProc({ home: join(dir, "other-home") }),
-        fakeProc({ uid: 0 }),
+        fakeProc({ uid: otherUid }),
       ];
       const out = login(DEVICE);
       expect(out.status, out.stdout + out.stderr).toBe(0);
@@ -888,6 +900,55 @@ exit 0`,
       expect(out.status, out.stdout).toBe(1);
       expect(out.stdout).toContain("logins.json cannot be read");
     });
+
+    it("refuses to overwrite a recorded owner on start, status, or login unless --replace-owner is given", () => {
+      const ownerB = whoami({
+        owner: "other@example.com",
+        kind: "device",
+        role: "member",
+        scopes: ["sessions:write"],
+      });
+      profile(SERVER);
+      signInByHand(SERVER, ownerB);
+      const uploader = fakeProc({ uploader: true });
+
+      let out = runHelper(["status"], {});
+      expect(out.status, out.stdout).toBe(1);
+      expect(out.stdout).toContain("sandbox profile is for owner dev@example.com");
+      expect(out.stdout).toContain("signed in to http://seshi:7200 as other@example.com");
+
+      out = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {});
+      expect(out.status, out.stdout).toBe(0);
+      expect(out.stdout).toContain(
+        "refused to keep the sign-in to http://seshi:7200 as other@example.com",
+      );
+      expect(out.stdout).toContain("sandbox profile is for owner dev@example.com");
+      expect(existsSync(credFile(SERVER))).toBe(false);
+      expect(existsSync(uploader)).toBe(false);
+      expect(read(profileFile())).toContain("owner=dev@example.com\n");
+      expect(targets()).toBe("");
+
+      out = login(ownerB);
+      expect(out.status, out.stdout).toBe(1);
+      expect(out.stdout).toContain(
+        "refused to switch sandbox owner from dev@example.com to other@example.com",
+      );
+      expect(existsSync(credFile(SERVER))).toBe(false);
+      expect(read(profileFile())).toContain("owner=dev@example.com\n");
+      expect(targets()).toBe("");
+
+      out = runHelper(
+        ["login", `--server=${SERVER}`, "--replace-owner"],
+        { WHOAMI: ownerB },
+        "tok\n",
+      );
+      expect(out.status, out.stdout + out.stderr).toBe(0);
+      expect(out.stdout).toContain(
+        "replacing recorded sandbox owner dev@example.com with other@example.com",
+      );
+      expect(read(profileFile())).toContain("owner=other@example.com\n");
+      expect(targets()).toBe(`daemon ${SERVER}\n`);
+    });
   });
 
   describe("config.toml", () => {
@@ -912,6 +973,56 @@ exit 0`,
         capture: { x: "\t" },
       });
     });
+
+    it.each([
+      ["multiline basic", `server = """\n${OTHER}\n"""`],
+      ["multiline literal", `server = '''\n${OTHER}\n'''`],
+    ])(
+      "replaces a complete %s TOML server string on pin and restores it on rollback",
+      (_name, entry) => {
+        mkdirSync(join(dir, "home", ".config", "seshi"), { recursive: true });
+        const before = `# mine\n${entry}\nkeychain = false\n`;
+        writeFileSync(configFile(), before);
+        const refused = login(ADMIN);
+        expect(refused.status).toBe(1);
+        expect(read(configFile())).toBe(before);
+
+        writeFileSync(credFile(SERVER), DEVICE);
+        const started = runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {});
+        expect(started.status, started.stdout + started.stderr).toBe(0);
+        const text = read(configFile());
+        expect(text).toBe(`# mine\nserver = "${SERVER}"\nkeychain = false\n`);
+        expect(Bun.TOML.parse(text)).toEqual({ server: SERVER, keychain: false });
+      },
+    );
+
+    it("leaves config.toml untouched on unterminated multiline TOML syntax", () => {
+      mkdirSync(join(dir, "home", ".config", "seshi"), { recursive: true });
+      const broken = `server = """\n${OTHER}\n`;
+      writeFileSync(configFile(), broken);
+      const out = runHelper(["setup"], {});
+      expect(out.status).toBe(0);
+      expect(read(configFile())).toBe(broken);
+    });
+
+    it.skipIf(typeof process.getuid === "function" && process.getuid() === 0)(
+      "does not overwrite an unreadable config.toml",
+      () => {
+        mkdirSync(join(dir, "home", ".config", "seshi"), { recursive: true });
+        const original = `server = "${OTHER}"\nkeychain = true\n`;
+        writeFileSync(configFile(), original);
+        chmodSync(configFile(), 0o000);
+        try {
+          const out = runHelper(["setup"], {});
+          expect(out.status).toBe(0);
+          expect(out.stdout).toContain("cannot read");
+          chmodSync(configFile(), 0o600);
+          expect(read(configFile())).toBe(original);
+        } finally {
+          chmodSync(configFile(), 0o600);
+        }
+      },
+    );
 
     it("writes through a config.toml that is a symlink", () => {
       writeFileSync(credFile(SERVER), DEVICE);
@@ -1530,4 +1641,61 @@ exit 0`,
     expect(demo).toContain("LABEL=dev.seshi.demo.run");
     expect(demo).toMatch(/^\s+write_labels \|\| fail/m);
   });
+
+  it("pins s() to the demo server and encodes kit paths literally as YAML strings", () => {
+    expect(demo).toContain('SESHI_SERVER="$SERVER" seshi "$@"');
+    const kitPath = "/tmp/a&b/seshi-sandbox-kit";
+    const generated = spawnSync(
+      "awk",
+      [
+        `function yaml_quote(s, i, c, out) {
+          out = "\\""
+          for (i = 1; i <= length(s); i++) {
+            c = substr(s, i, 1)
+            if (c == "\\\\" || c == "\\"") out = out "\\\\" c
+            else out = out c
+          }
+          return out "\\""
+        }
+        /^name:[[:space:]]/ { print "name: " ENVIRON["BOX_NAME"]; next }
+        {
+          idx = index($0, "../seshi-sandbox-kit")
+          if (idx > 0 && $0 ~ /^[[:space:]]*-[[:space:]]*source:[[:space:]]*\\.\\.\\/seshi-sandbox-kit[[:space:]]*$/) {
+            print substr($0, 1, idx - 1) yaml_quote(ENVIRON["KIT_PATH"]) substr($0, idx + length("../seshi-sandbox-kit"))
+            next
+          }
+          print
+        }`,
+        join(SANDBOX, "examples", "claude.sbxenv.yaml"),
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, BOX_NAME: "seshi-claude-demo-12345678", KIT_PATH: kitPath },
+      },
+    );
+    expect(generated.status, generated.stderr).toBe(0);
+    const parsed = Bun.YAML.parse(generated.stdout) as { name: string; kits: { source: string }[] };
+    expect(parsed.name).toBe("seshi-claude-demo-12345678");
+    expect(parsed.kits[0]?.source).toBe(kitPath);
+  });
+
+  it.skipIf(typeof process.getuid === "function" && process.getuid() === 0)(
+    "keeps the binding record when credentials.yaml cannot be read during reset",
+    () => {
+      writeFileSync(
+        credentials(),
+        "bindings:\n  seshi:\n    apiKey:\n      domains:\n        - localhost:17431\n",
+      );
+      record(`${BASE}binding=localhost:17431\n`);
+      chmodSync(credentials(), 0o000);
+      try {
+        const out = reset();
+        expect(out.status).toBe(1);
+        expect(out.stderr).toContain("could not read");
+        expect(runEnv()).toContain("binding=localhost:17431");
+      } finally {
+        chmodSync(credentials(), 0o600);
+      }
+    },
+  );
 });

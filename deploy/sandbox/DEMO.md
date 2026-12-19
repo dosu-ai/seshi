@@ -13,7 +13,8 @@ and waits for Enter between scenes so you can talk.
 
 ## Once per machine
 
-You need `sbx` 0.54 or later signed in (`sbx login`), Docker with Buildx, `jq`, and `seshi`
+You need `sbx` 0.54 or later signed in (`sbx login`) with its network policy initialized
+(`sbx policy init balanced`), Docker with Buildx, `jq`, and `seshi`
 (`curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh | sh`). `sbx`
 builds the kit from this folder with Buildx: on OrbStack, or any builder on the `docker` driver
 without the containerd image store, create a `docker-container` builder and export
@@ -109,9 +110,18 @@ taken over.
 **A failed flush keeps the sessions only until the next `demo.sh` or `demo.sh reset`.** When
 scene 9's flush fails, the demo stops and keeps the sandbox, whose disk holds the sessions it
 has not uploaded. Running `demo.sh` again, or `demo.sh reset`, removes that sandbox without
-flushing it again, and those sessions with it. Before either, bring the server back (`docker
-compose -p <project> ps`, with `<project>` from `grep project= ~/.seshi-demo/run.env`), run
-`sbx exec <sandbox> -- seshi-sandbox flush` until it exits 0, and only then clean up.
+flushing it again, and those sessions with it. Before either, restart the stopped demo server
+using the run's recorded values from `~/.seshi-demo/run.env` (`run_id`, `project`, `port`,
+`sandbox`):
+
+```sh
+KIT_HOST_PORT=<port> docker compose -p <project> \
+  -f ~/.seshi-demo/run-<run_id>/docker/compose.yaml \
+  -f ~/.seshi-demo/run-<run_id>/docker/compose.demo.yaml \
+  --project-directory ~/.seshi-demo/run-<run_id>/docker up -d --wait
+```
+
+Then run `sbx exec <sandbox> -- seshi-sandbox flush` until it exits 0, and only then clean up.
 
 To rehearse without pressing Enter: `DEMO_AUTO=1 demo.sh`. `DEMO_STOP_AFTER=2` stops it once
 the sandbox is signed in (scene 2), for a quick check before a talk.

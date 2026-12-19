@@ -79,7 +79,7 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     compose logs --no-color seshi 2>/dev/null | tail -40 || true
   fi
-  docker rm -f "$BOX" "$BOX-fake" >/dev/null 2>&1 || true
+  docker rm -f "$BOX" "$BOX-fake" "$BOX-kit" >/dev/null 2>&1 || true
   compose down -v --remove-orphans >/dev/null 2>&1 || true
   docker image rm -f "$TEST_IMAGE" >/dev/null 2>&1 || true
   if [ -n "$BUILT_KIT" ]; then docker image rm -f "$BUILT_KIT" >/dev/null 2>&1 || true; fi
@@ -741,6 +741,10 @@ NO_TO_OUT=$(docker exec -i -u agent -w /home/agent "$BOX" \
   fail "start failed without timeout on PATH"
 NO_TO_COUNT=$(printf '%s\n' "$NO_TO_OUT" | grep -c "'timeout' is not on PATH" || true)
 [ "$NO_TO_COUNT" = 1 ] || fail "expected 1 missing-timeout note, got $NO_TO_COUNT: $NO_TO_OUT"
+printf '%s\n' "$NO_TO_OUT" | grep -q 'attempt 1' ||
+  fail "missing-timeout scenario did not log attempt 1: $NO_TO_OUT"
+printf '%s\n' "$NO_TO_OUT" | grep -q 'attempt 2' ||
+  fail "missing-timeout scenario did not retry to attempt 2: $NO_TO_OUT"
 
 echo "== flush fails when a session is permanently refused"
 # The kit uploads only with a device token, and a device token may upload, so the refusal here

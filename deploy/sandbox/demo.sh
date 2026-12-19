@@ -185,9 +185,14 @@ bad_record() {
   fail "$RUN_FILE has $1, which demo.sh did not write; it removes nothing. Look at what is there, and remove it and the file yourself"
 }
 
-# The host's seshi, with the run's own config and no keychain (an SSH session cannot open it).
+# The host's seshi, pinned to this run's server, with its own config and no keychain (an SSH
+# session cannot open it).
 s() {
-  XDG_CONFIG_HOME="$RUN_DIR/config" XDG_STATE_HOME="$RUN_DIR/state" SESHI_KEYCHAIN=false seshi "$@"
+  (
+    unset SESHI_CONFIG SESHI_MANAGED_CONFIG
+    XDG_CONFIG_HOME="$RUN_DIR/config" XDG_STATE_HOME="$RUN_DIR/state" \
+      SESHI_KEYCHAIN=false SESHI_SERVER="$SERVER" seshi "$@"
+  )
 }
 # This run's server, and nothing else: its own project name, its own copy of the compose file,
 # and the override that labels what it makes with the run id.
@@ -394,13 +399,21 @@ remove_binding() {
     note "could not read $SBX_CREDENTIALS; left the binding for $BINDING on the record"
     return 1
   else
-    if without_binding "$BINDING" >"$SBX_CREDENTIALS.demo.$$" &&
-      chmod 600 "$SBX_CREDENTIALS.demo.$$"; then
-      mv "$SBX_CREDENTIALS.demo.$$" "$SBX_CREDENTIALS"
-    fi
-    if binding_listed "$BINDING"; then
+    if ! { without_binding "$BINDING" >"$SBX_CREDENTIALS.demo.$$" &&
+      chmod 600 "$SBX_CREDENTIALS.demo.$$" &&
+      mv "$SBX_CREDENTIALS.demo.$$" "$SBX_CREDENTIALS"; }; then
       rm -f "$SBX_CREDENTIALS.demo.$$"
-      note "could not take $BINDING out of the seshi binding in $SBX_CREDENTIALS; remove that one line by hand"
+      note "could not update $SBX_CREDENTIALS to remove $BINDING; left the binding on the record"
+      return 1
+    fi
+    listed_after=0
+    binding_listed "$BINDING" || listed_after=$?
+    if [ "$listed_after" != 1 ]; then
+      if [ "$listed_after" = 0 ]; then
+        note "could not take $BINDING out of the seshi binding in $SBX_CREDENTIALS; remove that one line by hand"
+      else
+        note "could not verify $SBX_CREDENTIALS after removing $BINDING; left the binding on the record"
+      fi
       return 1
     fi
     ok "removed the seshi binding for $BINDING this run added (the rest of $SBX_CREDENTIALS is as it was)"
@@ -658,13 +671,27 @@ run() {
   caption "The last demo run's sandbox, server and sessions go (only what its run record lists); a fresh server on port $DEMO_PORT takes their place."
   reset
   new_run
-  # The example, with this run's sandbox name and the kit's full path.
-  awk -v box="$BOX" -v kit="$KIT_DIR/seshi-sandbox-kit" '
-    /^name:[[:space:]]/ { print "name: " box; next }
-    /source:[[:space:]]*\.\.\/seshi-sandbox-kit/ {
-      sub(/\.\.\/seshi-sandbox-kit/, kit)
+  # The example, with this run's sandbox name and the kit's literal full path as a YAML string
+  # (via ENVIRON, so `&` or `\` in the checkout path is never expanded by awk).
+  BOX_NAME="$BOX" KIT_PATH="$KIT_DIR/seshi-sandbox-kit" awk '
+    function yaml_quote(s,   i, c, out) {
+      out = "\""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\" || c == "\"") out = out "\\" c
+        else out = out c
+      }
+      return out "\""
     }
-    { print }
+    /^name:[[:space:]]/ { print "name: " ENVIRON["BOX_NAME"]; next }
+    {
+      idx = index($0, "../seshi-sandbox-kit")
+      if (idx > 0 && $0 ~ /^[[:space:]]*-[[:space:]]*source:[[:space:]]*\.\.\/seshi-sandbox-kit[[:space:]]*$/) {
+        print substr($0, 1, idx - 1) yaml_quote(ENVIRON["KIT_PATH"]) substr($0, idx + length("../seshi-sandbox-kit"))
+        next
+      }
+      print
+    }
   ' "$ENV_FILE" >"$DEMO_ENV_FILE"
   cp "$DOCKER_DIR/compose.yaml" "$DEMO_DOCKER_DIR/compose.yaml"
   cp "$DOCKER_DIR/.env.example" "$DEMO_DOCKER_DIR/.env" && chmod 600 "$DEMO_DOCKER_DIR/.env"
@@ -690,10 +717,15 @@ run() {
   scene "2. Create the sandbox"
   caption "Creating it installs seshi's capture hooks in Claude Code. Then seshi in the sandbox signs in with a device token, once: every later boot keeps it."
   # The environment's binding lets the sandbox's own sign-in reach the server. The run owns
-  # that domain only when no binding listed it before.
-  if ! binding_listed "$SANDBOX_HOST"; then
+  # that domain only after confirming it was absent (status 1); an unreadable file stops here
+  # so reset can never later delete a pre-existing binding.
+  listed=0
+  binding_listed "$SANDBOX_HOST" || listed=$?
+  if [ "$listed" = 1 ]; then
     BINDING=$SANDBOX_HOST
     run_set binding "$BINDING"
+  elif [ "$listed" != 0 ]; then
+    fail "cannot read $SBX_CREDENTIALS to check whether $SANDBOX_HOST is already bound; fix its permissions before running demo.sh"
   fi
   run_set sandbox "$BOX"
   # Scene 1 showed the plan, so apply it without asking again (sbx asks for --force without a
