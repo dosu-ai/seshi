@@ -187,6 +187,35 @@ describe("checkServerConfig", () => {
     expect(report.warnings).toEqual([]);
   });
 
+  it("warns that openrouter-decisions is untested with a model other than raven-1", () => {
+    const report = (model?: string) =>
+      checkServerConfig(
+        config(
+          {},
+          {
+            review: {
+              policies: [
+                {
+                  id: "p",
+                  decision: {
+                    provider: "openrouter-decisions",
+                    api_key: "or-key",
+                    ...(model ? { model } : {}),
+                  },
+                  redactor: { provider: "anthropic", api_key: "sk-test" },
+                },
+              ],
+            },
+          },
+        ),
+      ).warnings;
+    expect(report()).toEqual([]);
+    expect(report("langchain/raven-1")).toEqual([]);
+    expect(report("typesafe/jev-router")).toEqual([
+      "review policy 'p' uses openrouter-decisions with typesafe/jev-router, which seshi has not evaluated: its default thresholds were tuned for langchain/raven-1, and its parts default to 100000 characters unless max_input_chars is set",
+    ]);
+  });
+
   it("warns that server.public_url does nothing", () => {
     expect(
       checkServerConfig(config({}, { server: { public_url: "https://seshi.acme.com" } })).warnings,

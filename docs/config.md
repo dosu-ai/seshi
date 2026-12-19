@@ -352,7 +352,7 @@ The first policy whose scope matches an envelope reviews it.
 | `repos` | `[]` (all) | Glob patterns matching session `project`. Sessions without a project match only policies with an empty `repos` list. |
 | `on_failure` | `"drop"` | Behavior after retries are exhausted: `"drop"` (writes a `review_failed` drop record) or `"skip"` (stores with regex redaction only, recorded as `skipped`). |
 | `retries` | `3` | Retry attempts with backoff on failed calls or malformed responses (max `10`). |
-| `max_input_chars` | `100000` (`40000` for `typesafe` unless `long_context = true`) | Maximum record text per model call; longer envelopes are split on turn boundaries. |
+| `max_input_chars` | `100000` (`40000` for `typesafe` unless `long_context = true`, `400000` for `openrouter-decisions` with `langchain/raven-1`) | Maximum record text per model call; longer envelopes are split on turn boundaries. |
 | `drop_when` | `[]` (four built-in cases) | Plain-language drop criteria injected into the decision prompt alongside redactor `categories` ([model-review.md](model-review.md)). Cannot be combined with a custom decision `prompt` or `prompt_file`. |
 | `decision`, `redactor` | none | Step configurations (see below). |
 
@@ -360,17 +360,17 @@ The first policy whose scope matches an envelope reviews it.
 
 | Key | Default | Description |
 |---|---|---|
-| `provider` | `"anthropic"` (redactor inherits decision's) | `"anthropic"`, `"openai-compatible"`, or (for `decision` only) `"typesafe"`, `"openai-decisions"`, or `"gemini-decisions"` ([model-review.md](model-review.md)). `"bedrock"` and `"vertex"` are not built yet; use an OpenAI-compatible gateway instead. |
-| `model` | `claude-haiku-5-5` (`anthropic`), `jev-latest` (`typesafe`), `gpt-6-luna` (`openai-decisions`), `gemini-decision-2` (`gemini-decisions`) | Model identifier. Required for `openai-compatible`. |
-| `api_key` | none | Secret. Required for `anthropic`, `typesafe`, `openai-decisions`, `gemini-decisions`, and `openai-compatible` without a custom `base_url`. |
-| `base_url` | `https://api.anthropic.com`, `https://api.openai.com/v1`, `https://generativelanguage.googleapis.com/v1beta` | Custom proxy, OpenAI-compatible server, or local model URL. For `openai-compatible` and `openai-decisions`, include `/v1` (`/v1beta` for `gemini-decisions`); Seshi appends only `/chat/completions` or `/decisions`. |
+| `provider` | `"anthropic"` (redactor inherits decision's) | `"anthropic"`, `"openai-compatible"`, or (for `decision` only) `"typesafe"`, `"openai-decisions"`, `"gemini-decisions"`, or `"openrouter-decisions"` ([model-review.md](model-review.md)). `"bedrock"` and `"vertex"` are not built yet; use an OpenAI-compatible gateway instead. |
+| `model` | `claude-haiku-5-5` (`anthropic`), `jev-latest` (`typesafe`), `gpt-6-luna` (`openai-decisions`), `gemini-decision-2` (`gemini-decisions`), `langchain/raven-1` (`openrouter-decisions`) | Model identifier. Required for `openai-compatible`. |
+| `api_key` | none | Secret. Required for `anthropic`, `typesafe`, `openai-decisions`, `gemini-decisions`, `openrouter-decisions`, and `openai-compatible` without a custom `base_url`. |
+| `base_url` | `https://api.anthropic.com`, `https://api.openai.com/v1`, `https://generativelanguage.googleapis.com/v1beta`, `https://openrouter.ai/api/v1` | Custom proxy, OpenAI-compatible server, or local model URL. For `openai-compatible` and `openai-decisions`, include `/v1` (`/v1beta` for `gemini-decisions`, `/api/v1` for `openrouter-decisions`); Seshi appends only `/chat/completions` or `/decisions`. |
 | `prompt`, `prompt_file` | built-in prompt | Custom inline prompt or file path (re-read on every [reload](#reloading)). Specify at most one. |
 | `max_tokens` | `4096` (`decision`), `16000` (`redactor`) | Output token cap including reasoning tokens. Not used by decision models, which produce no text output. |
 | `effort` | model default | `anthropic` only: `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. |
 | `max_input_tokens` | `100000` | `anthropic` only (min `10000`): maximum input tokens per call including prompt and schema (keeps Haiku prompts within the 100k rate tier). Large requests are measured via Anthropic's free token-counting endpoint and split further if needed; an unsplittable field fails as `too_long`. |
 | `timeout` | `"60s"` (`"10s"` for decision models; `"30s"` for `typesafe` with `long_context = true`) | Per-call timeout. |
 | `long_context` | `false` | `decision` step with `typesafe` only: sends Jev's long-context header (262k tokens), keeping chunk size at `100000` characters. When `false`, Jev uses its faster 32k limit with `40000`-character chunks. |
-| `thresholds` | `typesafe`: `{ drop = 0.85, redact = 0.5 }`; `openai-decisions`: `{ drop = 0.91, redact = 0.9 }`; `gemini-decisions`: `{ drop = 0.75, redact = 0.5 }` | `decision` step with decision models only. Drops when drop score `>= drop`; otherwise redacts when flag or drop score `>= redact`; otherwise allows. Values in `(0, 1]` with `redact <= drop`; setting `drop` below the default `redact` lowers `redact` to match. |
+| `thresholds` | `typesafe`: `{ drop = 0.85, redact = 0.5 }`; `openai-decisions`: `{ drop = 0.91, redact = 0.9 }`; `gemini-decisions`: `{ drop = 0.75, redact = 0.5 }`; `openrouter-decisions`: `{ drop = 0.7, redact = 0.5 }` | `decision` step with decision models only. Drops when drop score `>= drop`; otherwise redacts when flag or drop score `>= redact`; otherwise allows. Values in `(0, 1]` with `redact <= drop`; setting `drop` below the default `redact` lowers `redact` to match. |
 
 The `redactor` step also accepts `categories` (`name`, `description`, `examples`) defining what to redact and the replacement marker (`[redacted:<name>]`). Built-in categories are `secret`, `personal`, and `customer-data`.
 

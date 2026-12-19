@@ -15,6 +15,7 @@ function policyWith(model: KeywordModel, extra: Partial<Policy> = {}): Policy {
     onFailure: "drop",
     retries: 0,
     maxInputChars: 100_000,
+    redactorInputChars: 100_000,
     decision: {
       provider: new LlmDecision(new FakeProvider({ model: "judge", keywords: model }), "judge", 10),
       timeoutMs: 10,

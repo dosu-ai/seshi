@@ -1,5 +1,10 @@
 import { insecureRemoteUrl } from "./server/common";
-import { resolveSteps, type ServerConfig } from "./server/index";
+import {
+  DEFAULT_MAX_INPUT_CHARS,
+  RAVEN_MODEL,
+  resolveSteps,
+  type ServerConfig,
+} from "./server/index";
 
 export interface CheckReport {
   warnings: string[];
@@ -62,6 +67,14 @@ export function checkServerConfig(config: ServerConfig): CheckReport {
 
   for (const policy of config.review.policies) {
     const steps = resolveSteps(policy);
+    if (
+      steps.decision.provider === "openrouter-decisions" &&
+      steps.decision.model !== RAVEN_MODEL
+    ) {
+      warnings.push(
+        `review policy '${policy.id}' uses openrouter-decisions with ${steps.decision.model}, which seshi has not evaluated: its default thresholds were tuned for ${RAVEN_MODEL}, and its parts default to ${DEFAULT_MAX_INPUT_CHARS} characters unless max_input_chars is set`,
+      );
+    }
     for (const step of ["decision", "redactor"] as const) {
       const model = steps[step];
       const where = model.base_url ? ` at ${model.base_url}` : "";
