@@ -6,7 +6,7 @@ export const WRAPPER_VERSION = "seshi/review-prompt/1";
  * records are about, not how much sensitive text they hold: text the work handled, such as query
  * results full of customer rows, is redacted, because what the work was doing is worth keeping. */
 export const DEFAULT_DROP_CASES: readonly string[] = [
-  "a performance review, disciplinary matter or other HR matter about a named person",
+  "layoffs, terminations, a performance review, disciplinary matter or other HR matter about a named person",
   "salaries, compensation or payroll for named people",
   "personal matters unrelated to work, such as taxes, health or housing",
   "board, fundraising or acquisition material, such as deal terms or a cap table",

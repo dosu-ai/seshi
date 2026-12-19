@@ -64,12 +64,14 @@ For every stored write reviewed by a policy, Seshi writes an audit record to `ow
 
 Use `drop` based on what a session is *about*, not the volume of sensitive text it contains. By default, Seshi drops four categories:
 
-1. HR matters involving a named person (such as a performance review).
+1. HR matters involving a named person (such as layoffs, terminations or a performance review).
 2. Salaries or payroll for named individuals.
 3. Personal matters unrelated to work (such as taxes or health).
 4. Board, fundraising, or acquisition material.
 
 Everything else is redacted rather than dropped, including a query result full of customer rows, so the underlying engineering work is preserved.
+
+Changing the default drop cases changes the default decision prompt, so the policy hash recorded with each decision changes too. Layoffs and terminations were added to the first case in December 2026; a policy with its own `drop_when` or decision prompt is unaffected.
 
 To define your own drop criteria, list plain-language rules in `drop_when`. The redactor's `categories` remain the backstop for everything else, and Seshi injects both lists into the decision prompt automatically so redaction rules are maintained in one place:
 
@@ -77,7 +79,7 @@ To define your own drop criteria, list plain-language rules in `drop_when`. The 
 [[review.policies]]
 id = "default"
 drop_when = [
-  "a performance review, disciplinary matter or other HR matter about a named person",
+  "layoffs, terminations, a performance review, disciplinary matter or other HR matter about a named person",
   "a security incident that is restricted to the security team",
   "anything about Project Falcon",
 ]
