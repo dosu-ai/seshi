@@ -16,7 +16,7 @@
  * (`./results`). */
 
 import { existsSync, readdirSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 import {
   applyFileChanges,
   attachStatusLine,
@@ -25,6 +25,7 @@ import {
   captureCommandPrompt,
   commandLine,
   detachStatusLine,
+  expandTilde,
   type FileChange,
   type HookCapture,
   type HookHandler,
@@ -110,7 +111,34 @@ function resultHook(event: (typeof RESULT_EVENTS)[number]): HookHandler {
   };
 }
 
-export const CURSOR_HOOKS: readonly HookHandler[] = [
+/** Whether `path` is a grok log under `$GROK_HOME/sessions/`. */
+function inGrokHome(path: string, host: CaptureHost): boolean {
+  const home = host.env.GROK_HOME;
+  if (!home || basename(path) !== "updates.jsonl") return false;
+  const inside = relative(join(expandTilde(home, host.home), "sessions"), path);
+  return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside);
+}
+
+/** Why a call is from the grok CLI, which runs `~/.cursor/hooks.json` when its
+ * `cursor_hook_entries` is on. grok sends Cursor's fields, its own session id as
+ * `conversation_id`, with its log under `.grok/sessions/` or `$GROK_HOME/sessions/` (none before
+ * a prompt) and its session in `GROK_SESSION_ID`. grok's own hooks capture it. */
+function fromGrok(payload: unknown, host: CaptureHost): string | undefined {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
+  const object = payload as Record<string, unknown>;
+  const path = stringField(object, "transcript_path");
+  if (path && (/[\\/]\.grok[\\/]sessions[\\/]/.test(path) || inGrokHome(path, host))) {
+    return `its log ${path}`;
+  }
+  const id = stringField(object, "conversation_id") ?? stringField(object, "session_id");
+  const env = host.env;
+  if (env.GROK_HOOK_EVENT && id && id === env.GROK_SESSION_ID) {
+    return "GROK_SESSION_ID names this session";
+  }
+  return undefined;
+}
+
+const HOOKS: readonly HookHandler[] = [
   { event: "stop", parse: (payload, host) => ({ captures: [capture(payload, false, host)] }) },
   { event: "sessionEnd", parse: (payload, host) => ({ captures: [capture(payload, true, host)] }) },
   {
@@ -133,6 +161,19 @@ export const CURSOR_HOOKS: readonly HookHandler[] = [
   },
   ...RESULT_EVENTS.map(resultHook),
 ];
+
+export const CURSOR_HOOKS: readonly HookHandler[] = HOOKS.map((handler) => ({
+  ...handler,
+  parse(payload, host) {
+    const grok = fromGrok(payload, host);
+    if (grok)
+      return {
+        captures: [],
+        ignored: `${AGENT} ${handler.event}: ignored a call from grok (${grok})`,
+      };
+    return handler.parse(payload, host);
+  },
+}));
 
 /** Which conversation an agent transcript is: its file name. The first records must look like
  * Cursor's (`{role, message}`). */

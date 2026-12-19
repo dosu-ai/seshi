@@ -37,6 +37,7 @@ Format = Literal[
     "cursor",
     "devin",
     "droid",
+    "grok",
     "opencode",
     "pi",
     "gemini-cli",

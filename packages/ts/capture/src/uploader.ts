@@ -72,7 +72,7 @@ import {
   uploadId,
   waitsForParent,
 } from "./state";
-import { type FoundTranscript, identifySafely, readHead, sweepAgent } from "./sweep";
+import { type FoundTranscript, forScan, identifySafely, readHead, sweepAgent } from "./sweep";
 import type { HeldUploaderLock } from "./uploader-lock";
 
 export interface PreRedactInput {
@@ -389,18 +389,6 @@ function replacedSince(session: SessionState, from: string, offset: number): boo
   }
   const now = fileCheck(from, sent.end);
   return now !== undefined && (now.head !== sent.head || now.seam !== sent.seam);
-}
-
-function whyNotSessionTranscript(
-  agent: CaptureAgent,
-  path: string,
-  session: SessionState,
-): string | undefined {
-  const info = identifySafely(agent, path, readHead(path));
-  if (info?.session_id === session.session_id) return undefined;
-  return info
-    ? `${path} is session ${info.session_id}'s transcript`
-    : `${path} is not a ${agent.name} transcript`;
 }
 
 function mayReplaceOwnSession(session: SessionState): boolean {
@@ -738,11 +726,12 @@ export class Uploader {
     let snapshot = initial;
     let orgChecked = false;
     const scans: ScanCache = new Map();
+    const agents = new Map([...this.agents].map(([name, agent]) => [name, forScan(agent)]));
     for (const key of keys) {
       if (summary.signIn) break;
       let session = state.sessions[key];
       if (!session || this.off(state, session)) continue;
-      const agent = this.agents.get(session.agent);
+      const agent = agents.get(session.agent);
       if (!agent || !this.due(session)) continue;
       const path = await this.transcriptOf(key, session, agent);
       if (!path) continue;
@@ -946,10 +935,11 @@ export class Uploader {
     // What finds' histories learned of parents the state knows (a parent link read from a log).
     const parents = new Map<string, SessionState>();
     const scans: ScanCache = new Map();
-    for (const agent of this.agents.values()) {
-      const installed = state.agents[agent.name]?.installed_at;
+    for (const source of this.agents.values()) {
+      const installed = state.agents[source.name]?.installed_at;
       const floor = since ?? (installed ? new Date(installed) : undefined);
       if (!floor) continue;
+      const agent = forScan(source);
       const swept = await sweepAgent(agent, this.host, floor.getTime(), {
         onProblem: (problem) => this.logOnce(`sweep: ${problem}`),
         known: (id) => state.sessions[sessionKey(agent.name, id)] !== undefined,
@@ -1716,11 +1706,17 @@ export class Uploader {
       mustSendWhole(session, path, from, limit, agent);
     const replacing = retry.replace || replaceAgain;
     if (!whole && fileOffset >= limit) return { stop: {} };
-    const notTranscript = whyNotSessionTranscript(agent, path, session);
-    if (notTranscript !== undefined) {
+    const info = identifySafely(agent, path, readHead(path));
+    if (info?.session_id !== session.session_id) {
+      const notTranscript = info
+        ? `${path} is session ${info.session_id}'s transcript`
+        : `${path} is not a ${agent.name} transcript`;
       await this.refuse(key, "not_a_transcript", notTranscript, size);
       return { stop: { failed: true } };
     }
+    // A parent first identified after the capture decision must have its
+    // policy checked on the next pass before sending any of this session.
+    if (info.parent_session_id && !session.parent_session_id) return { stop: {} };
     if (redactToolCalls && !agent.redactToolCalls) {
       const why = `the org redacts tool calls here (capture.redact_tool_calls), and seshi cannot redact ${agent.name}'s: nothing of it is uploaded`;
       await this.refuse(key, "tool_calls_not_redactable", why, size);

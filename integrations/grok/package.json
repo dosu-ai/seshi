@@ -1,0 +1,19 @@
+{
+  "name": "@seshi/integration-grok",
+  "private": true,
+  "description": "xAI's grok CLI: the session log adapter, its hooks and installer.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts"
+    },
+    "./capture": {
+      "bun": "./src/capture.ts"
+    }
+  },
+  "dependencies": {
+    "@seshi/formats": "workspace:*",
+    "@seshi/kit": "workspace:*",
+    "@seshi/model": "workspace:*"
+  }
+}
