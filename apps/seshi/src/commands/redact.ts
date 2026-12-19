@@ -1,5 +1,5 @@
 import { type ParseArgsConfig, parseArgs } from "node:util";
-import { loadServerConfig, parseDuration } from "@seshi/config";
+import { loadServerConfig, parseDuration, parseTime } from "@seshi/config";
 import { NormalizeError } from "@seshi/formats";
 import type { NormalizedRecord, Writer } from "@seshi/model";
 import { type BackfillSession, backfillRedaction } from "@seshi/pipeline";
@@ -321,11 +321,13 @@ interface BackfillValues {
 function sinceOf(value: string, now: Date): Date {
   const ms = parseDuration(value);
   if (ms !== undefined) return new Date(now.getTime() - ms);
-  const at = new Date(value);
-  if (Number.isNaN(at.getTime())) {
-    throw new UsageError("--since must be a duration (30d, 12h) or a date or time");
+  const at = parseTime(value);
+  if (at === undefined) {
+    throw new UsageError(
+      "--since must be a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (30d, 12h)",
+    );
   }
-  return at;
+  return new Date(at);
 }
 
 function sessionLine(s: BackfillSession, dryRun: boolean): string {

@@ -190,7 +190,8 @@ export interface ReadChangesOptions {
   /** The last key already processed (the cross-owner feed: the last page's `cursor`); omit
    * to start from the beginning. */
   after?: string;
-  /** Alternative to `after`: start from this time (ISO 8601). Ignored when `after` is given. */
+  /** Alternative to `after`: start from this time, a date or an RFC 3339 time with its offset.
+   * `after` wins when given, but `since` is still checked. */
   since?: string;
   limit?: number;
 }

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { parseTime } from "@seshi/config";
 import { SourceError } from "@seshi/sources";
 import { isPreconditionFailed } from "@seshi/store";
 import { EXIT, type ExitCode } from "../cli/exit";
@@ -42,11 +43,17 @@ export async function run(ctx: CommandContext): Promise<number> {
   if (!id) return helpOrUsageError(ctx, json, "reprocess needs --source <id>", USAGE);
   let since: Date | undefined;
   if (values.since !== undefined) {
-    since = new Date(values.since);
-    if (Number.isNaN(since.getTime())) {
-      return helpOrUsageError(ctx, json, "--since must be a date or time", USAGE);
+    const at = parseTime(values.since);
+    if (at === undefined) {
+      return helpOrUsageError(
+        ctx,
+        json,
+        "--since must be a date (2026-11-01) or a time with its offset (2026-11-01T10:00:00Z)",
+        USAGE,
+      );
     }
-    if (since.getTime() > Date.now()) {
+    since = new Date(at);
+    if (at > Date.now()) {
       return helpOrUsageError(ctx, json, `--since ${since.toISOString()} is in the future`, USAGE);
     }
   }

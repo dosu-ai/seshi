@@ -534,8 +534,8 @@ The API builds each query's views from the caller, never from the statement:
 
 1. `caller(request, "sql")` gives the principal; `viewerFor` gives `everything` (admin, service)
    or the owners the caller is (`aliases.storedAs`), as for search.
-2. `since` and `until` are parsed by the API (ISO dates or durations like `7d`) into two
-   instants.
+2. `since` and `until` are parsed by the API (a date, a time with its offset, or an age like
+   `7d`) into two instants.
 3. `sqlViews(engine, viewer, window, tables)` writes the three views. Owner names are checked
    against the owner pattern, then quoted with the existing `sqlString`; instants are written as
    literals in the engine's form; table locations come from the active generation in `meta` (or
@@ -882,63 +882,9 @@ claude mcp add seshi -- seshi mcp
 
 ### Tools
 
-`list_sessions`:
-
-```json
-{"type": "object", "properties": {
-  "owner":  {"type": "string"}, "agent": {"type": "string"}, "repo": {"type": "string"},
-  "branch": {"type": "string"}, "model": {"type": "string"},
-  "labels": {"type": "object", "additionalProperties": {"type": "string"}},
-  "since":  {"type": "string", "default": "7d", "description": "ISO date or duration (7d, 24h)"},
-  "until":  {"type": "string"},
-  "limit":  {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
-  "after":  {"type": "string", "description": "the cursor from the last page"}}}
-```
-
-`read_session`:
-
-```json
-{"type": "object", "required": ["session"], "properties": {
-  "session":   {"type": "string", "description": "owner/archive_id, format/session_id, or a seshi URL"},
-  "from":      {"type": "integer", "minimum": 0},
-  "to":        {"type": "integer", "minimum": 0},
-  "around":    {"type": "integer", "minimum": 0, "description": "a seq from search; reads context events either side"},
-  "context":   {"type": "integer", "minimum": 0, "maximum": 50, "default": 5},
-  "mode":      {"enum": ["condensed", "full"], "default": "condensed"},
-  "roles":     {"type": "array", "items": {"enum": ["user", "assistant", "tool_call", "tool_result", "system", "observation", "reasoning"]}},
-  "event":     {"type": "integer", "description": "read one event's text in pieces, with offset"},
-  "offset":    {"type": "integer", "minimum": 0},
-  "max_chars": {"type": "integer", "minimum": 1000, "maximum": 30000, "default": 30000},
-  "head":      {"type": "string", "description": "fail if the session changed since this head"}}}
-```
-
-`search`:
-
-```json
-{"type": "object", "required": ["query"], "properties": {
-  "query":   {"type": "string", "description": "words; \"a phrase\", a OR b, -word, prefix*"},
-  "role":    {"type": "array", "items": {"enum": ["user", "assistant", "tool_call", "tool_result", "system", "observation", "reasoning"]}},
-  "owner":   {"type": "string"}, "agent": {"type": "string"}, "repo": {"type": "string"},
-  "branch":  {"type": "string"}, "model": {"type": "string"},
-  "labels":  {"type": "object", "additionalProperties": {"type": "string"}},
-  "since":   {"type": "string", "description": "ISO date or duration (7d, 24h)"},
-  "until":   {"type": "string"},
-  "sort":    {"enum": ["relevance", "recent"], "default": "relevance"},
-  "limit":   {"type": "integer", "minimum": 1, "maximum": 20, "default": 10},
-  "matches": {"type": "integer", "minimum": 1, "maximum": 5, "default": 3}}}
-```
-
-`sql`:
-
-```json
-{"type": "object", "required": ["sql"], "properties": {
-  "sql":      {"type": "string", "maxLength": 16384, "description": "one SELECT over sessions, events and llm_calls"},
-  "since":    {"type": "string", "default": "30d"},
-  "until":    {"type": "string"},
-  "max_rows": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 200}}}
-```
-
-Each tool sets `readOnlyHint: true` and `openWorldHint: false`.
+`list_sessions`, `read_session`, `search` and `sql`. Their input schemas, each field described,
+are `TOOLS` in `apps/seshi/src/mcp/tools.ts`, which `tools/list` answers with. Each tool sets
+`readOnlyHint: true` and `openWorldHint: false`.
 
 ### The `sql` tool's description
 

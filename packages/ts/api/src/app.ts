@@ -19,6 +19,7 @@ import {
 import {
   ConfigError,
   parseDuration,
+  parseTime,
   RUNTIME_SECTIONS,
   SealingError,
   STORED_KEY_NAME,
@@ -456,6 +457,18 @@ function intParam(url: URL, name: string, fallback: number, max: number): number
   const n = Number.parseInt(raw, 10);
   if (!Number.isInteger(n) || n < 1) throw new HttpError(400, "bad_query", `${name} must be ≥ 1`);
   return Math.min(n, max);
+}
+
+/** A query parameter that is a date or an RFC 3339 time with its offset, as RFC 3339; empty is
+ * absent, as in the search routes. */
+function timeParam(url: URL, name: string): string | undefined {
+  const raw = url.searchParams.get(name);
+  if (raw === null || raw === "") return undefined;
+  const at = parseTime(raw);
+  if (at === undefined) {
+    throw new HttpError(400, "bad_query", `${name} is not a date or a time with its offset`);
+  }
+  return new Date(at).toISOString();
 }
 
 function bool(body: Record<string, unknown>, key: string): boolean {
@@ -1131,12 +1144,13 @@ export function createApp(instance: Instance) {
     requireReadOwner(principal, owner, aliases);
     // The metadata the page read (to name an old entry's format), so it is not read again here.
     const read: MetadataRead = new Map();
+    const since = timeParam(url, "since");
     const page: ChangesPage = await readChanges(
       store,
       owner,
       {
         after: url.searchParams.get("after") ?? undefined,
-        since: url.searchParams.get("since") ?? undefined,
+        ...(since !== undefined ? { since } : {}),
         limit: intParam(url, "limit", 100, 1000),
       },
       read,
@@ -1173,11 +1187,12 @@ export function createApp(instance: Instance) {
     if (url.searchParams.has("owner")) {
       throw new HttpError(400, "bad_query", "owner: this feed is every owner's; use /v1/changes");
     }
+    const since = timeParam(url, "since");
     return fromSearch((search) =>
       search.changes(
         {
           after: url.searchParams.get("after") ?? undefined,
-          since: url.searchParams.get("since") ?? undefined,
+          ...(since !== undefined ? { since } : {}),
           limit: intParam(url, "limit", FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT),
         },
         { signal: request.signal },
@@ -1354,10 +1369,15 @@ export function createApp(instance: Instance) {
       throw new HttpError(400, "bad_field", "scopes must be a list of scopes");
     }
     const expiresAt = str(body, "expires_at");
-    const expires = expiresAt === undefined ? undefined : new Date(expiresAt);
-    if (expires !== undefined && Number.isNaN(expires.getTime())) {
-      throw new HttpError(400, "bad_field", "expires_at must be an RFC 3339 time");
+    const expiresMs = expiresAt === undefined ? undefined : parseTime(expiresAt);
+    if (expiresAt !== undefined && expiresMs === undefined) {
+      throw new HttpError(
+        400,
+        "bad_field",
+        "expires_at must be a date or an RFC 3339 time with its offset",
+      );
     }
+    const expires = expiresMs === undefined ? undefined : new Date(expiresMs);
     const visibility = visibilityField(body.visibility);
     const owner = str(body, "owner");
     const email = str(body, "email");
@@ -1561,13 +1581,7 @@ export function createApp(instance: Instance) {
     if (after !== undefined && !after.startsWith(keys.records(kind, id))) {
       throw new HttpError(400, "bad_query", `after is not a key of ${id}'s ${kind} records`);
     }
-    const sinceParam = url.searchParams.get("since");
-    let since: string | undefined;
-    if (sinceParam !== null) {
-      const at = new Date(sinceParam);
-      if (Number.isNaN(at.getTime())) throw new HttpError(400, "bad_query", "since is not a time");
-      since = at.toISOString();
-    }
+    const since = timeParam(url, "since");
     const page = await listRecords(store, kind, id, {
       limit,
       ...(after !== undefined ? { after } : since !== undefined ? { since } : {}),

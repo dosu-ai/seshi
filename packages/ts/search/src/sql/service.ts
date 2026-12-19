@@ -1,4 +1,5 @@
 import { OwnerAliases, type Principal, seesEverything } from "@seshi/auth";
+import { parseTime } from "@seshi/config";
 import type {
   SqlIndexInfo,
   SqlRequest,
@@ -250,9 +251,11 @@ function instant(value: unknown, name: string, now: number): number | undefined 
   if (typeof value !== "string") throw new SqlRequestError(`${name} must be a string`);
   const age = AGE.exec(value.trim());
   if (age) return now - Number(age[1]) * (AGE_UNITS[age[2] as string] as number);
-  const ms = Date.parse(value);
-  if (!Number.isFinite(ms)) {
-    throw new SqlRequestError(`${name} must be an RFC 3339 time or an age (30d, 12h)`);
+  const ms = parseTime(value);
+  if (ms === undefined) {
+    throw new SqlRequestError(
+      `${name} must be a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (30d, 12h)`,
+    );
   }
   return ms;
 }

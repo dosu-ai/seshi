@@ -258,6 +258,7 @@
     "packages/ts/pipeline": {
       "name": "@seshi/pipeline",
       "dependencies": {
+        "@seshi/config": "workspace:*",
         "@seshi/formats": "workspace:*",
         "@seshi/model": "workspace:*",
         "@seshi/redact": "workspace:*",
@@ -286,6 +287,7 @@
       "dependencies": {
         "@guanmingchiu/sqlparser-ts": "0.64.0",
         "@seshi/auth": "workspace:*",
+        "@seshi/config": "workspace:*",
         "@seshi/model": "workspace:*",
         "@seshi/store": "workspace:*",
       },
