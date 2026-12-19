@@ -59,7 +59,8 @@ const TEXT_ROLES = new Set(["user", "assistant", "reasoning", "observation", "sy
 export interface ToolCallRedaction {
   /** The session is a subagent's: all of it is its parent's tool call. */
   subagent?: boolean;
-  /** Also applies to incremental chunks without a meta record. */
+  /** The session is grok's, so its notes to the model are blanked. When unset, a meta record
+   * says so, which a later chunk lacks. */
   grok?: boolean;
 }
 
