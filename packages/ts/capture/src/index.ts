@@ -32,12 +32,17 @@ export {
 } from "./labels";
 export { type CapturePaths, captureDir, capturePaths } from "./paths";
 export {
+  deniedWhere,
   findRepo,
   gitRemotes,
   headBranch,
   parseRepoConfig,
+  placeKeys,
   placeOf,
+  placesFor,
   REPO_CONFIG,
+  type Released,
+  releaseHolds,
 } from "./place";
 export {
   type CaptureRules,
@@ -77,19 +82,29 @@ export {
   spoolCount,
 } from "./spool";
 export {
+  backfillSkips,
   type CaptureState,
+  type Denial,
+  denialOf,
   emptyState,
   endPause,
+  forgetBackfillsGone,
   freeze,
   installedCommand,
   isPaused,
+  keepPlaces,
+  keptPlaces,
   labelsOpen,
   MAX_PAUSES,
+  markExcluded,
   newSecret,
+  noteDenial,
   otherFolders,
   type Problem,
   pauseWindows,
+  placesAgreeing,
   readState,
+  recordBackfillSkip,
   type SessionState,
   STATE_SCHEMA,
   StateUnreadable,
