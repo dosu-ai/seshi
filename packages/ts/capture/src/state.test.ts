@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { appendLog, LOG_MAX_BYTES, LockTimeout, withLock, writePrivateFile } from "./files";
 import { type CapturePaths, captureDir, capturePaths } from "./paths";
+import { DEFAULT_RULES, decide } from "./rules";
 import { appendSpool, readSpool, removeSpool, spoolCount } from "./spool";
 import {
   backfillSkips,
@@ -30,6 +31,7 @@ import {
   readState,
   recordBackfillSkip,
   type SessionState,
+  STATE_SCHEMA,
   StateUnreadable,
   sessionKey,
   stateFacts,
@@ -201,6 +203,24 @@ describe("the state file (F9.5)", () => {
     expect(stateFacts(state, "a", state.sessions["a:c"], now)).toMatchObject({ frozen: 10 });
     expect(stateFacts(state, "a", undefined, now, "p")).toMatchObject({ frozen: 0 });
     expect(stateFacts(emptyState(), "a", undefined, now)).toEqual({ paused: false, uploaded: 0 });
+  });
+
+  it("holds a subagent through every record of an excluded session above it", () => {
+    const excluded = { at: "x", message: "the org excludes acme/app" };
+    const state: CaptureState = {
+      schema: STATE_SCHEMA,
+      agents: {},
+      sessions: {
+        "a:g": { agent: "a", session_id: "g", first_seen: "x", places: { "/g": "kg" } },
+        "a:p": { agent: "a", session_id: "p", first_seen: "x", parent_session_id: "g", excluded },
+        "a:c": { agent: "a", session_id: "c", first_seen: "x", parent_session_id: "p" },
+      },
+    };
+    const facts = stateFacts(state, "a", state.sessions["a:c"], new Date());
+    expect(facts.keptOut).toEqual([{ folder: "/g", key: "kg", above: true }]);
+    // The grandparent's folder moved: a release leaves the excluded parent, and so this, held.
+    const held = decide({ rules: DEFAULT_RULES, place: { cwd: "/g" }, moved: "/g", ...facts });
+    expect(held.keptHeld).toBe("above");
   });
 
   it("names an upload after its retractions, and makes long random secrets", () => {

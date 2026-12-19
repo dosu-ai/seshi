@@ -530,8 +530,11 @@ export function stateFacts(
     ...aboveOf(state, agent, session, parentId)
       .flatMap((above) => [
         ...deniedIn(above),
+        // An excluded one keeps every record it is held through, as a release leaves it.
         ...(above.excluded
-          ? Object.entries(above.places ?? {}).map(([folder, key]) => ({ folder, key }))
+          ? Object.entries(keptPlaces(state, agent, above)).flatMap(([folder, keys]) =>
+              keys.map((key) => ({ folder, key })),
+            )
           : []),
       ])
       .map((d) => ({ ...d, above: true as const })),
