@@ -347,7 +347,7 @@ upload_unsettled_sessions() {
     function intentional_skip(r) {
       if (r == "") return 0
       if (r ~ /cannot be read:|could not be read|no transcript there|where the session ran is not known/) return 0
-      return (r ~ /^(the org excludes |the repo turns capture off|the repo'\''s remote is not one the org captures|not in a git repo, and the org captures only its repos|turned off for this session|stopped by a pause|capture is paused|it started while capture was paused|not captured under |capture is off for this user|it also ran in )/)
+      return (r ~ /^(the org excludes |the repo turns capture off|the repo'\''s remote is not one the org captures|not in a git repo, and the org captures only its repos|turned off for this session|stopped by a pause|capture is paused|it started while capture was paused|not captured under |capture is off for this user|it also ran in |a subagent'\''s session is its parent'\''s tool call, and )/)
     }
     function flush_item() {
       if (res == "") return
@@ -1100,28 +1100,30 @@ explain_identity() {
   esac
 }
 
-# Run read_identity against staged XDG_CONFIG_HOME ($1) so the real credentials and config.toml
-# remain untouched until the credential passes all device-token and owner checks.
+# Run read_identity against staged XDG_CONFIG_HOME ($1) with SESHI_TOKEN/SESHI_USER cleared so
+# loopback env credentials never mask the staged credential and real files remain untouched.
 stage_read_identity() {
   stage_dir=$1
   stage_timeout=$2
   stage_server=$3
-  had_xdg=0
-  saved_xdg=""
-  if [ "${XDG_CONFIG_HOME+set}" = set ]; then
-    had_xdg=1
-    saved_xdg=$XDG_CONFIG_HOME
-  fi
+  had_xdg=0; saved_xdg=""
+  had_tok=0; saved_tok=""
+  had_usr=0; saved_usr=""
+  had_kc=0; saved_kc=""
+  if [ "${XDG_CONFIG_HOME+set}" = set ]; then had_xdg=1; saved_xdg=$XDG_CONFIG_HOME; fi
+  if [ "${SESHI_TOKEN+set}" = set ]; then had_tok=1; saved_tok=$SESHI_TOKEN; fi
+  if [ "${SESHI_USER+set}" = set ]; then had_usr=1; saved_usr=$SESHI_USER; fi
+  if [ "${SESHI_KEYCHAIN+set}" = set ]; then had_kc=1; saved_kc=$SESHI_KEYCHAIN; fi
   XDG_CONFIG_HOME=$stage_dir
-  export XDG_CONFIG_HOME
+  SESHI_KEYCHAIN=false
+  export XDG_CONFIG_HOME SESHI_KEYCHAIN
+  unset SESHI_TOKEN SESHI_USER
   stage_rc=0
   read_identity "$stage_timeout" "$stage_server" || stage_rc=$?
-  if [ "$had_xdg" = 1 ]; then
-    XDG_CONFIG_HOME=$saved_xdg
-    export XDG_CONFIG_HOME
-  else
-    unset XDG_CONFIG_HOME
-  fi
+  if [ "$had_xdg" = 1 ]; then XDG_CONFIG_HOME=$saved_xdg; export XDG_CONFIG_HOME; else unset XDG_CONFIG_HOME; fi
+  if [ "$had_tok" = 1 ]; then SESHI_TOKEN=$saved_tok; export SESHI_TOKEN; else unset SESHI_TOKEN; fi
+  if [ "$had_usr" = 1 ]; then SESHI_USER=$saved_usr; export SESHI_USER; else unset SESHI_USER; fi
+  if [ "$had_kc" = 1 ]; then SESHI_KEYCHAIN=$saved_kc; export SESHI_KEYCHAIN; else unset SESHI_KEYCHAIN; fi
   return "$stage_rc"
 }
 
@@ -1292,8 +1294,14 @@ login_with() {
       say "could not create temporary staging directory for sign-in"
       return 1
     }
-    out=$(printf '%s' "$token" | XDG_CONFIG_HOME="$stage" SESHI_SERVER="$server" SESHI_KEYCHAIN=false \
-      run_with_timeout "$try_timeout" "$SESHI" login --server "$server" --token - 2>&1)
+    out=$(printf '%s' "$token" | (
+      unset SESHI_TOKEN SESHI_USER
+      XDG_CONFIG_HOME=$stage
+      SESHI_SERVER=$server
+      SESHI_KEYCHAIN=false
+      export XDG_CONFIG_HOME SESHI_SERVER SESHI_KEYCHAIN
+      run_with_timeout "$try_timeout" "$SESHI" login --server "$server" --token - 2>&1
+    ))
     code=$?
     case "$code" in
       0)
@@ -1310,8 +1318,13 @@ login_with() {
           return 1
         fi
         rm -rf "$stage"
-        real_out=$(printf '%s' "$token" | SESHI_SERVER="$server" SESHI_KEYCHAIN=false \
-          run_with_timeout "$try_timeout" "$SESHI" login --server "$server" --token - 2>&1)
+        real_out=$(printf '%s' "$token" | (
+          unset SESHI_TOKEN SESHI_USER
+          SESHI_SERVER=$server
+          SESHI_KEYCHAIN=false
+          export SESHI_SERVER SESHI_KEYCHAIN
+          run_with_timeout "$try_timeout" "$SESHI" login --server "$server" --token - 2>&1
+        ))
         real_code=$?
         if [ "$real_code" -ne 0 ]; then
           [ -n "$real_out" ] && printf '%s\n' "$real_out"
@@ -1418,14 +1431,11 @@ login_cmd() {
     say "no token on stdin: <device token> | sbx exec -i <sandbox> -- seshi-sandbox login --server=$server"
     return 2
   fi
-  keychain_off || say "could not write the seshi CLI config"
   CHECKED_SERVER=""
-  # Before `seshi login`, which makes the server it signs in to the default: what the default
-  # was, and anything at it that is not a device token, while it is still the default.
   check_timeout
   DEFAULT_BEFORE=$(default_server_now)
-  drop_default_strays "${LOGIN_TIMEOUT:-15}"
   login_with "$server" "$token" 1 stdin "$replace_owner" || return 1
+  keychain_off || say "could not write the seshi CLI config"
   pin_default "$CHECKED_SERVER" "${LOGIN_TIMEOUT:-15}" || true
   # A running uploader keeps the server and credential it started with, whichever they were.
   restart_uploader always || true

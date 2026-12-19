@@ -353,6 +353,10 @@ case "$1" in
     logins ;;
   whoami)
     [ -z "\${WHOAMI_WARN:-}" ] || printf '%s\n' "$WHOAMI_WARN" >&2
+    if [ -n "\${SESHI_TOKEN:-}" ] && [ "\${SESHI_SERVER:-}" = "$server" ]; then
+      printf '%s' "\${LOOPBACK_WHOAMI:-$WHOAMI}"
+      exit 0
+    fi
     [ -n "$server" ] && [ -f "$cred" ] || {
       printf '{"error":{"code":"not_signed_in","message":"not signed in to %s"}}\\n' "$server" >&2; exit 5; }
     cat "$cred" ;;
@@ -565,6 +569,18 @@ exit 0`,
         uploaded("skipped", "the repo turns capture off (.seshi/config.toml)"),
       );
       expect(excluded.status, excluded.stdout + excluded.stderr).toBe(0);
+
+      const subagentExcluded = flush(
+        uploaded(
+          "skipped",
+          "a subagent's session is its parent's tool call, and the org redacts tool calls in acme/app (workspace)",
+        ),
+        uploaded(
+          "skipped",
+          "a subagent's session is its parent's tool call, and the org redacts tool calls in acme/app (workspace)",
+        ),
+      );
+      expect(subagentExcluded.status, subagentExcluded.stdout + subagentExcluded.stderr).toBe(0);
     });
 
     it("blocks removal when the upload after the pass fails", () => {
@@ -739,13 +755,19 @@ exit 0`,
       expect(targets()).toBe("");
     });
 
-    it("preserves an existing valid sign-in on the same server when a refused login is attempted", () => {
+    it("preserves an existing valid sign-in and config.toml (even keychain = true) on a refused login", () => {
       expect(login(DEVICE).status).toBe(0);
-      const out = login(ADMIN);
+      writeFileSync(configFile(), `keychain = true\nserver = "${SERVER}"\n`);
+      const out = login(ADMIN, {
+        SESHI_SERVER: SERVER,
+        SESHI_TOKEN: "ambient-device-tok",
+        LOOPBACK_WHOAMI: DEVICE,
+      });
       expect(out.status).toBe(1);
+      expect(out.stdout).toContain("the credential is admin, not a device token");
       expect(out.stdout).toContain("did not store the refused credential");
       expect(read(credFile(SERVER))).toBe(DEVICE);
-      expect(defaultServer()).toBe(SERVER);
+      expect(read(configFile())).toBe(`keychain = true\nserver = "${SERVER}"\n`);
       expect(runHelper(["status"], {}).status).toBe(0);
     });
 
