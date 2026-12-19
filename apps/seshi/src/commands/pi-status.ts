@@ -3,7 +3,7 @@ import type { CaptureHost } from "@seshi/kit";
 import { captureAgent } from "../capture-agents";
 
 /** A pi or Oh My Pi session as it is judged (`sharedLogHistory`), without queueing a copy;
- * `held` when the uploader holds it. */
+ * `held`, said in place of a decision to capture, when the uploader holds it. */
 export async function piStatus(state: CaptureState, host: CaptureHost, name: string, id: string) {
   const known = state.sessions[sessionKey(name, id)];
   const agent = await captureAgent(name);

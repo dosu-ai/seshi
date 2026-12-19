@@ -2597,8 +2597,28 @@ describe("seshi upload (F8.1)", () => {
     expect(JSON.parse(asked.out).message).toBe(
       "Session Capture ⏸ · held until a parent's log can be read",
     );
-    const doctor = await machine.seshi(["doctor", "--session", fork, "--agent", "pi", "--json"]);
-    expect(JSON.parse(doctor.out).sessions[0].evidence.decision.reason).toMatch(held);
+    const doctor = () => machine.seshi(["doctor", "--session", fork, "--agent", "pi", "--json"]);
+    expect(JSON.parse((await doctor()).out).sessions[0].evidence.decision.reason).toMatch(held);
+    // Turned off, it is off first.
+    await machine.seshi(["capture", "off", "--session", fork, "--agent", "pi"]);
+    const off = "turned off for this session";
+    const after = await machine.seshi([
+      "capture",
+      "status",
+      "--session",
+      fork,
+      "--agent",
+      "pi",
+      "--json",
+    ]);
+    expect(JSON.parse(after.out).session.reason).toBe(off);
+    const footer = await machine.seshi(["statusline", "--agent", "pi", "--json"], {
+      stdin: JSON.stringify({ session_id: fork, cwd: project }),
+    });
+    expect(JSON.parse(footer.out).reason).toBe(off);
+    const told = await hook("Command", { prompt: "/session-capture status" });
+    expect(JSON.parse(told.out).message).toBe(`Session Capture ⏸ · ${off}`);
+    expect(JSON.parse((await doctor()).out).sessions[0].evidence.decision.reason).toBe(off);
   });
 
   it("captures an older Oh My Pi session its hook hands over in a folder it shares with pi as omp's", async () => {

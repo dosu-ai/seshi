@@ -1067,16 +1067,15 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     } = which.agent === "pi" || which.agent === "omp"
       ? await (await import("./pi-status")).piStatus(state, host, which.agent, which.id)
       : { state, session: known, held: undefined };
+    const decision = judge(
+      subject?.cwd ?? cwd,
+      stateFacts(view, which.agent, subject, now),
+      otherFolders(view, which.agent, subject, subject?.cwd ?? cwd),
+    );
     session = {
       ...which,
       ...(known ? { state: known } : {}),
-      decision:
-        held ??
-        judge(
-          subject?.cwd ?? cwd,
-          stateFacts(view, which.agent, subject, now),
-          otherFolders(view, which.agent, subject, subject?.cwd ?? cwd),
-        ),
+      decision: held && decision.capture ? held : decision,
     };
   }
   const agents = await allCaptureAgents();

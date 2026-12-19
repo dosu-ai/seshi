@@ -166,11 +166,10 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
         sharedLogHistory(capture, host, state, entry ?? { agent, session_id: id, first_seen: "" }, {
           locate: entry === undefined,
         });
-      if (shared?.unreadable) return HELD;
       const view = shared?.state ?? state;
       const subject = shared?.session ?? entry;
       const folder = subject?.cwd ?? (entry ? undefined : cwd);
-      return decide(
+      const decision = decide(
         {
           rules: snapshot.rules,
           ...(snapshot.error ? { rulesError: snapshot.error } : {}),
@@ -180,6 +179,8 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
         },
         host.platform,
       );
+      // Its own off, pause or exclusion is said first.
+      return shared?.unreadable && decision.capture ? HELD : decision;
     },
     // What a hook would leave out for the session, resolved as a hook does (with this
     // environment): the CLI config's labels and the repo's, limits included.

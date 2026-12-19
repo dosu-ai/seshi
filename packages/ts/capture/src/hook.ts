@@ -157,7 +157,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
     const { decision, held } = judge(result.announce);
     outcome.announced = {
       session_id: result.announce.session_id,
-      decision: held ? HELD : decision,
+      decision: held && decision.capture ? HELD : decision,
     };
   }
   for (const capture of result.captures) {

@@ -181,18 +181,17 @@ export async function run(ctx: CommandContext): Promise<number> {
       process.cwd();
 
   const snapshot = await captureRules(host, paths);
-  const decision =
-    held ??
-    decide(
-      {
-        rules: snapshot.rules,
-        ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-        place: placeOf(cwd),
-        ...(view ? stateFacts(view, agent, subject, now) : {}),
-        seen: otherFolders(view, agent, subject, cwd).map(placeOf),
-      },
-      host.platform,
-    );
+  const judged = decide(
+    {
+      rules: snapshot.rules,
+      ...(snapshot.error ? { rulesError: snapshot.error } : {}),
+      place: placeOf(cwd),
+      ...(view ? stateFacts(view, agent, subject, now) : {}),
+      seen: otherFolders(view, agent, subject, cwd).map(placeOf),
+    },
+    host.platform,
+  );
+  const decision = held && judged.capture ? held : judged;
   const line = statusLine({
     state,
     decision,
