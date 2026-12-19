@@ -320,6 +320,46 @@ describe("releasing a held session", () => {
   });
 });
 
+describe("releasing a held session its repo or folder rules kept out", () => {
+  it("leaves it held, and a subagent held through it", () => {
+    write("app/.git/HEAD", "ref: refs/heads/main\n");
+    write("tools/.git/HEAD", "ref: refs/heads/main\n");
+    const [app, tools] = [join(dir, "app"), join(dir, "tools")];
+    const [a, t] = [placeKey(placeOf(app)) as string, placeKey(placeOf(tools)) as string];
+    const state: CaptureState = {
+      schema: STATE_SCHEMA,
+      agents: {},
+      sessions: {
+        "fake:main": {
+          agent: "fake",
+          session_id: "main",
+          first_seen: "x",
+          places: { [app]: a },
+          denied: true,
+        },
+        "fake:sub": {
+          agent: "fake",
+          session_id: "sub",
+          first_seen: "x",
+          parent_session_id: "main",
+          places: { [tools]: t },
+        },
+      },
+    };
+    rmSync(join(dir, "app/.git"), { recursive: true, force: true });
+    rmSync(join(dir, "tools/.git"), { recursive: true, force: true });
+    const { released, kept, others } = releaseHolds(
+      state,
+      state.sessions["fake:sub"] as SessionState,
+    );
+    expect(kept.map((s) => s.session_id)).toEqual(["main"]);
+    expect(others).toEqual([]);
+    expect(released).toEqual([{ folder: tools, was: [t] }]);
+    expect(state.sessions["fake:main"]?.places).toEqual({ [app]: a });
+    expect(state.sessions["fake:sub"]?.places).toBeUndefined();
+  });
+});
+
 describe("git files", () => {
   it("reads remotes and the branch without git", () => {
     expect(gitRemotes(GIT_CONFIG)).toEqual(["github.com/acme/app", "github.com/me/app"]);

@@ -2058,7 +2058,7 @@ describe("seshi upload (F8.1)", () => {
     // The worktree goes: nothing names the checkout now, and the session is still held.
     rmSync(wt, { recursive: true, force: true });
     await skipped(
-      `${wt} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest`,
+      `${wt} is gone or no longer in the repo seshi first saw it in, and a repo or folder rule (capture = false) kept this session out where it ran, so it stays held`,
     );
     expect(await stored()).toBeNull();
   });
@@ -2085,6 +2085,13 @@ describe("seshi upload (F8.1)", () => {
     const run = await machine.seshi(["upload", file, "--json"]);
     expect(JSON.parse(run.out).sessions).toEqual([expect.objectContaining({ result: "uploaded" })]);
     expect(state().sessions[key]).not.toHaveProperty("denied");
+    // Held now, it is released as any other.
+    renameSync(join(project, ".git"), join(machine.dir, "first-git"));
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const release = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(release.code, release.err).toBe(0);
+    expect(release.out).toContain(`released ${project}: another repo at the same path now`);
   });
 
   it("releases a held session when asked, judging it where its folder is now", async () => {
@@ -2202,6 +2209,80 @@ describe("seshi upload (F8.1)", () => {
     writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
     return tools;
   };
+
+  it("keeps a subagent its repo kept out held, by name or through its parent's release", async () => {
+    const tools = join(machine.dir, "tools");
+    for (const folder of [project, tools]) {
+      mkdirSync(join(folder, ".git"), { recursive: true });
+      writeFileSync(join(folder, ".git", "HEAD"), "ref: refs/heads/main\n");
+    }
+    mkdirSync(join(tools, ".seshi"));
+    writeFileSync(join(tools, ".seshi", "config.toml"), "capture = false\n");
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    await daemon();
+    const sub = join(machine.dir, "sub-1.jsonl");
+    writeFileSync(sub, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(tools)}`));
+    const id = "agent-sub-1";
+    await hook("SubagentStop", { agent_id: id, agent_transcript_path: sub });
+    await hook("Stop", { session_id: id, transcript_path: sub, cwd: tools });
+    await daemon();
+    const key = `claude-code:${id}`;
+    expect(state().sessions[key]).toMatchObject({ parent_session_id: SESSION, denied: true });
+    const original = state().sessions[key].places[tools];
+    for (const folder of [tools, project]) renameSync(join(folder, ".git"), `${folder}-git`);
+    appendFileSync(sub, TAIL);
+    await daemon();
+    const denial = "a repo or folder rule (capture = false) kept it out where it ran";
+    const status = await machine.seshi(["capture", "status"]);
+    expect(status.out).toContain(
+      `held: ${key}: a folder of it is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept it out; restoring that folder judges it there again`,
+    );
+    expect(status.out).not.toContain("--release");
+    const one = await machine.seshi(["capture", "status", "--session", id]);
+    expect(one.out).toContain("kept this session out where it ran, so it stays held");
+    expect(one.out).not.toContain("--release");
+    const log = readFileSync(join(stateDir(), "capture.log"), "utf8");
+    expect(log).toContain(`${key}: ${tools} is gone or no longer in the repo`);
+    expect(log).not.toContain("--release");
+    // Its parent is released; it is not.
+    const parent = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
+    expect(parent.code, parent.err).toBe(0);
+    expect(parent.out).toContain(`${key}: not resent, stays held, ${denial}`);
+    expect(state().sessions[key].places[tools]).toBe(original);
+    // Named, it stays held, and nothing of its conversation is released.
+    const named = await machine.seshi(["capture", "resend", "--session", id, "--release"]);
+    expect(named.code).toBe(6);
+    expect(named.out).toContain(
+      `${key}: not resent, stays held: ${tools} is gone or no longer in the repo seshi first saw it in, and ${denial}`,
+    );
+    expect(named.out).not.toMatch(/released|Not held/);
+    expect(state().sessions[key]).toMatchObject({ denied: true, places: { [tools]: original } });
+    await daemon();
+    expect(await stored(id)).toBeNull();
+  });
+
+  it("keeps a subagent held through a parent its repo kept out, saying so", async () => {
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+    mkdirSync(join(project, ".seshi"));
+    writeFileSync(join(project, ".seshi", "config.toml"), "capture = false\n");
+    writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
+    await hook();
+    await daemon();
+    expect(state().sessions[`claude-code:${SESSION}`].denied).toBe(true);
+    rmSync(join(project, ".git"), { recursive: true, force: true });
+    heldSubagent();
+    const release = await machine.seshi(["capture", "resend", "--session", "sub-1", "--release"]);
+    expect(release.code).toBe(6);
+    expect(release.out).toContain(
+      `claude-code:${SESSION}: not resent, stays held, a repo or folder rule (capture = false) kept it out where it ran`,
+    );
+    expect(release.out).toContain(
+      "claude-code:sub-1: not resent, still held through a session of its conversation that a repo or folder rule kept out",
+    );
+    expect(release.out).not.toMatch(/Its uploads resume|Not held/);
+  });
 
   it("keeps a held, excluded subagent held when its parent is released", async () => {
     writeFileSync(file, HEAD.replace('"cwd":"/repo/app"', `"cwd":${JSON.stringify(project)}`));
@@ -3203,22 +3284,27 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
     expect(existsSync(copy("ses_excluded"))).toBe(false);
   });
 
-  it("releases a held chat only in the database that a backfill skipped, for the next backfill to send", async () => {
-    // Its repo turns capture off: the backfill skips it and records where it was.
+  /** `--release` of ses_held, a chat only in the database a backfill skipped in project, capture
+   * off there for this user or by the repo's own rule, then held by another repo there. */
+  const heldInDatabase = async (skippedBy: "user" | "repo") => {
     mkdirSync(join(project, ".git"), { recursive: true });
     writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
-    mkdirSync(join(project, ".seshi"));
-    writeFileSync(join(project, ".seshi", "config.toml"), "capture = false\n");
+    const config = `server = "${server.url}"\nuser = "${OWNER}"\n`;
+    if (skippedBy === "user") machine.cliConfig(`${config}[capture]\nenabled = false\n`);
+    else {
+      mkdirSync(join(project, ".seshi"));
+      writeFileSync(join(project, ".seshi", "config.toml"), "capture = false\n");
+    }
     writeOpencodeDb(database(), [session("ses_held", Date.now() - DAY)]);
     expect(await upload()).toEqual([expect.objectContaining({ result: "skipped" })]);
-    // Another repo at its path, which captures: held, never sent, no copy here.
+    machine.cliConfig(config);
     renameSync(join(project, ".git"), join(machine.dir, "first-git"));
     rmSync(join(project, ".seshi"), { recursive: true, force: true });
     mkdirSync(join(project, ".git"));
     writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
     expect(await upload()).toEqual([expect.objectContaining({ result: "skipped" })]);
     expect(existsSync(copy("ses_held"))).toBe(false);
-    const run = await machine.seshi([
+    return machine.seshi([
       "capture",
       "resend",
       "--session",
@@ -3227,12 +3313,27 @@ describe("seshi upload --since and the sweep, from OpenCode's database", () => {
       "opencode",
       "--release",
     ]);
+  };
+
+  it("releases a held chat only in the database that a backfill skipped, for the next backfill to send", async () => {
+    const run = await heldInDatabase("user");
     expect(run.code, run.err).toBe(0);
     expect(run.out).toContain("another repo at the same path now");
     expect(run.out).toContain("seshi upload --all --agent opencode sends it");
     expect(run.out).not.toContain("not resent");
     expect(await upload()).toEqual([expect.objectContaining({ result: "uploaded" })]);
     expect((await storedOpencode("ses_held"))?.status).toBe("stored");
+  });
+
+  it("keeps a held chat only in the database its repo kept out held on --release", async () => {
+    const run = await heldInDatabase("repo");
+    expect(run.code).toBe(6);
+    expect(run.out).toContain(
+      `opencode:ses_held: not resent, stays held: ${project} is gone or no longer in the repo seshi first saw it in, and a repo or folder rule (capture = false) kept it out where it ran`,
+    );
+    expect(run.out).not.toMatch(/released|sends it|Not held/);
+    expect(await upload()).toEqual([expect.objectContaining({ result: "skipped" })]);
+    expect(await storedOpencode("ses_held")).toBeNull();
   });
 
   it("releases a chat only in the database when asked for by name, owner-only until the next backfill sends it", async () => {

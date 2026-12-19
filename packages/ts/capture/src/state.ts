@@ -461,6 +461,7 @@ export function stateFacts(
 ): Pick<
   DecideInput,
   | "priorExclusion"
+  | "priorDenial"
   | "toggle"
   | "toggledAt"
   | "paused"
@@ -477,6 +478,7 @@ export function stateFacts(
   const frozen = session?.frozen ?? inheritedFreeze(state, agent, session, parentId);
   return {
     ...(session?.excluded ? { priorExclusion: session.excluded.message } : {}),
+    ...(session?.denied ? { priorDenial: true } : {}),
     ...(holder?.toggle ? { toggle: holder.toggle } : {}),
     ...(holder?.toggled_at ? { toggledAt: holder.toggled_at } : {}),
     paused,

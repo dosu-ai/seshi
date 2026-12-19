@@ -608,9 +608,9 @@ export interface Released {
 
 /** Release `session`'s hold (`seshi capture resend --release`): each moved folder of its
  * conversation (parents and subagents) is recorded on all of them as it reads now, or forgotten
- * when in no repo. An excluded one stays held (`kept`), and so its subagents: released, it would
- * be judged where it is now, which no entry may name. `others`: the rest of the conversation
- * this released. */
+ * when in no repo. An excluded or denied one stays held (`kept`), and so its subagents: released,
+ * it would be judged where it is now, which neither the entry nor the rule that kept it out may
+ * name. `others`: the rest of the conversation this released. */
 export function releaseHolds(
   state: CaptureState,
   session: SessionState,
@@ -636,10 +636,11 @@ export function releaseHolds(
     Object.entries(keptPlaces(state, member.agent, member)).some(([folder, keys]) =>
       keys.some((k) => k !== nowOf(folder)),
     );
+  const keptOut = (member: SessionState) => member.excluded !== undefined || member.denied;
   const wereHeld = [...family].filter((member) => member !== session && held(member));
   const kept: SessionState[] = [];
   for (const member of family) {
-    if (member.excluded === undefined) continue;
+    if (!keptOut(member)) continue;
     const stale = Object.entries(keptPlaces(state, member.agent, member)).flatMap(
       ([folder, keys]) => {
         const key = keys.find((k) => k !== nowOf(folder));
@@ -655,7 +656,7 @@ export function releaseHolds(
   const was = new Map<string, Set<string>>();
   for (const member of family) {
     const places = member.places;
-    if (!places || member.excluded !== undefined) continue;
+    if (!places || keptOut(member)) continue;
     for (const [folder, key] of Object.entries(places)) {
       const now = nowOf(folder);
       if (key === now) continue;

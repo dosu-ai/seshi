@@ -335,6 +335,13 @@ describe("decision", () => {
     expect(check.hint).toBe(
       `seshi capture resend --session ${SID} --agent claude-code --release sends the rest`,
     );
+    // Its repo or folder rules kept it out where it ran: --release would not send it.
+    const denied = decisionCheck(
+      evidence((ev) => {
+        ev.decision = { capture: false, level: "unknown", reason: "…", held: "/wt", denied: true };
+      }),
+    );
+    expect(denied.hint).toBeUndefined();
   });
 
   it("fails when the state file cannot be read", () => {

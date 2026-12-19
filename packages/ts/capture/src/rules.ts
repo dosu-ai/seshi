@@ -141,8 +141,8 @@ export interface Decision {
   /** Set when the session is held (`DecideInput.moved`): the folder that is gone or no longer in
    * the repo recorded for it. */
   held?: string;
-  /** Set when a repo's or folder's own `capture = false` keeps the session out
-   * (`SessionState.denied`). */
+  /** Set when a repo's or folder's own `capture = false` keeps the session out, or kept it out
+   * where it ran when it is held (`SessionState.denied`). */
   denied?: true;
 }
 
@@ -163,6 +163,9 @@ export interface DecideInput {
   /** Why the exclude list or the server kept the session out (`SessionState.excluded`): it
    * stays out until `seshi capture resend --session`. */
   priorExclusion?: string;
+  /** A repo's or folder's own rule kept the session out where it ran (`SessionState.denied`):
+   * held, it is not released. */
+  priorDenial?: boolean;
   toggle?: Toggle;
   /** When that toggle was set: a session turned on after a pause began is not stopped by it. */
   toggledAt?: string;
@@ -464,12 +467,20 @@ const previouslyExcluded: LevelRule = (input) =>
 const folderMoved: LevelRule = (input) =>
   input.moved === undefined
     ? undefined
-    : {
-        capture: false,
-        level: "unknown",
-        reason: `${input.moved} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest, judged by the rules where it is now`,
-        held: input.moved,
-      };
+    : input.priorDenial
+      ? {
+          capture: false,
+          level: "unknown",
+          reason: `${input.moved} is gone or no longer in the repo seshi first saw it in, and a repo or folder rule (capture = false) kept this session out where it ran, so it stays held: restore that folder to judge it there again`,
+          held: input.moved,
+          denied: true,
+        }
+      : {
+          capture: false,
+          level: "unknown",
+          reason: `${input.moved} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest, judged by the rules where it is now`,
+          held: input.moved,
+        };
 
 const sessionOff: LevelRule = (input) =>
   input.toggle === "off"

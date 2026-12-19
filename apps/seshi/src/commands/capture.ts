@@ -1120,6 +1120,10 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const running = uploaderRunning(paths, now);
   const stopped = stoppedCount(state);
   const held = state.uploader?.held ?? [];
+  // Held where a repo or folder rule kept them out: --release doesn't send them.
+  const denied = held.filter((key) => state.sessions[key]?.denied);
+  const releasable = held.filter((key) => !denied.includes(key));
+  const each = denied.length === 1 ? "it" : "each";
   const recent = Object.entries(state.sessions)
     .sort(([, a], [, b]) => (b.last_seen ?? "").localeCompare(a.last_seen ?? ""))
     .slice(0, 5);
@@ -1191,9 +1195,14 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
             `  ${style.warn("stopped")}: ${stopped} session${stopped === 1 ? "" : "s"} stopped by a pause send nothing more; seshi capture on --session <id> uploads one in full`,
           ]
         : []),
-      ...(held.length > 0 && !session
+      ...(releasable.length > 0 && !session
         ? [
-            `  ${style.warn("held")}: ${held.map(printable).join(", ")}: a folder of ${held.length === 1 ? "it" : "each"} is gone or no longer in the repo seshi first saw it in; seshi capture resend --session <id> --release sends the rest`,
+            `  ${style.warn("held")}: ${releasable.map(printable).join(", ")}: a folder of ${releasable.length === 1 ? "it" : "each"} is gone or no longer in the repo seshi first saw it in; seshi capture resend --session <id> --release sends the rest`,
+          ]
+        : []),
+      ...(denied.length > 0 && !session
+        ? [
+            `  ${style.warn("held")}: ${denied.map(printable).join(", ")}: a folder of ${each} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept ${each} out; restoring that folder judges ${each} there again`,
           ]
         : []),
       `  uploads go to: ${target ? printable(target) : "nowhere yet (seshi login --server <url>, or seshi init --serverless)"}`,
@@ -1499,6 +1508,9 @@ function movedFolder(state: CaptureState, session: SessionState): string | undef
   return placesFor(keptPlaces(state, session.agent, session), session.cwd, others).moved;
 }
 
+/** Why a session `SessionState.denied` marks stays held. */
+const DENIED = "a repo or folder rule (capture = false) kept it out where it ran";
+
 function exclusion(excluded: NonNullable<SessionState["excluded"]>): string {
   return excluded.entry !== undefined ? `excluded (${excluded.entry})` : "excluded by the server";
 }
@@ -1586,6 +1598,18 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
           continue;
         }
       }
+      // Nor is one its repo or folder rules kept out: they can't be checked where it ran.
+      if (args.release && session.denied) {
+        const moved = movedFolder(st, session);
+        if (moved !== undefined) {
+          skipped.push({
+            key,
+            reason: `stays held: ${moved} is gone or no longer in the repo seshi first saw it in, and ${DENIED}`,
+          });
+          stillHeld = true;
+          continue;
+        }
+      }
       // Accept where its folders are now: the current rules judge it there.
       if (args.release) {
         const goesBy = keptPlaces(st, session.agent, session);
@@ -1593,14 +1617,15 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         released = release.released;
         alsoReleased = release.others.map((other) => sessionKey(other.agent, other.session_id));
         for (const other of release.kept) {
-          if (other.excluded === undefined) continue;
-          const reason = `stays held, ${exclusion(other.excluded)}`;
+          const reason = `stays held, ${other.excluded ? exclusion(other.excluded) : DENIED}`;
           skipped.push({ key: sessionKey(other.agent, other.session_id), reason });
         }
         if (release.kept.length > 0 && movedFolder(st, session) !== undefined) {
           skipped.push({
             key,
-            reason: "still held through an excluded session of its conversation",
+            reason: release.kept.some((other) => other.excluded)
+              ? "still held through an excluded session of its conversation"
+              : "still held through a session of its conversation that a repo or folder rule kept out",
           });
           releasedButSkipped = true;
           stillHeld = true;

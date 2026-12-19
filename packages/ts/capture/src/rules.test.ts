@@ -540,6 +540,20 @@ describe("the org's exclude list (capture.exclude)", () => {
     expect(
       decide({ rules: DEFAULT_RULES, place: { cwd: wt }, priorExclusion: earlier }).reason,
     ).toBe(`excluded earlier: ${earlier}; seshi capture resend --session checks it again`);
+    // One its repo or folder rules kept out names that; not --release, which keeps it held.
+    expect(
+      decide({ rules: DEFAULT_RULES, place: { cwd: wt }, moved: wt, priorDenial: true }),
+    ).toEqual({
+      capture: false,
+      level: "unknown",
+      reason: `${wt} is gone or no longer in the repo seshi first saw it in, and a repo or folder rule (capture = false) kept this session out where it ran, so it stays held: restore that folder to judge it there again`,
+      held: wt,
+      denied: true,
+    });
+    // Not held, the rules where it is now decide.
+    expect(decide({ rules: DEFAULT_RULES, place: { cwd: wt }, priorDenial: true })).toMatchObject({
+      capture: true,
+    });
   });
 
   const exclude: CaptureRules = {

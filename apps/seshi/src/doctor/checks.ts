@@ -87,7 +87,7 @@ export function decisionCheck(ev: SessionEvidence): CheckResult {
   const redacted = d.redact_tool_calls ? `; tool calls redacted: ${d.redact_tool_calls}` : "";
   return result(id, title, "ok", `${word}: ${d.reason} (${d.level})${redacted}`, {
     detail,
-    ...(d.held !== undefined
+    ...(d.held !== undefined && !d.denied
       ? {
           hint: `seshi capture resend --session ${ev.session_id} --agent ${ev.agent} --release sends the rest`,
         }
