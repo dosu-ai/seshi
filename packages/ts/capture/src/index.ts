@@ -8,11 +8,13 @@ export {
 } from "./files";
 export { type FoldersRead, readFolders } from "./folders";
 export {
+  HELD,
   type History,
   historyFacts,
   keepHistory,
   type ScanCache,
   sessionHistory,
+  sharedLogHistory,
   withFound,
 } from "./history";
 export {
@@ -89,6 +91,7 @@ export {
   otherFolders,
   type Problem,
   pauseWindows,
+  piAlias,
   readState,
   type SessionState,
   STATE_SCHEMA,
@@ -114,6 +117,8 @@ export {
 export {
   type FoundTranscript,
   HEAD_BYTES,
+  identifyFile,
+  identifyFiled,
   identifySafely,
   readHead,
   type SweepOptions,

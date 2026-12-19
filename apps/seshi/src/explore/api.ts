@@ -108,7 +108,7 @@ export class ExploreApi {
       const key = sessionKey(s.agent, s.session_id);
       let decision: SessionSummary["decision"];
       try {
-        const d = state ? this.deps.judge(state, s.agent, s) : undefined;
+        const d = state ? this.deps.judge(state, s.agent, s.session_id, s) : undefined;
         decision = d
           ? { capture: d.capture, glyph: glyphOf(d.capture), level: d.level, reason: d.reason }
           : { capture: false, glyph: NOT_CAPTURING, reason: "the state file cannot be read" };

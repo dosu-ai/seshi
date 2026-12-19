@@ -34,6 +34,7 @@ import {
   type ScanCache,
   scannedBytes,
   sessionHistory,
+  sharedLogHistory,
   unchangedLog,
 } from "./history";
 import { resolveLabels } from "./labels";
@@ -72,7 +73,7 @@ import {
   uploadId,
   waitsForParent,
 } from "./state";
-import { type FoundTranscript, identifySafely, readHead, sweepAgent } from "./sweep";
+import { type FoundTranscript, identifyFiled, readHead, sweepAgent } from "./sweep";
 import type { HeldUploaderLock } from "./uploader-lock";
 
 export interface PreRedactInput {
@@ -393,10 +394,11 @@ function replacedSince(session: SessionState, from: string, offset: number): boo
 
 function whyNotSessionTranscript(
   agent: CaptureAgent,
+  host: CaptureHost,
   path: string,
   session: SessionState,
 ): string | undefined {
-  const info = identifySafely(agent, path, readHead(path));
+  const info = identifyFiled(agent, path, readHead(path), host);
   if (info?.session_id === session.session_id) return undefined;
   return info
     ? `${path} is session ${info.session_id}'s transcript`
@@ -410,6 +412,9 @@ function mayReplaceOwnSession(session: SessionState): boolean {
 type SessionStep = (session: SessionState) => void;
 
 type Rebuild = NonNullable<SessionState["rebuild"]>;
+
+/** Parents' logs a send-time check found, by session id (`Uploader.off`). */
+type ParentLogs = ReadonlyMap<string, string>;
 
 interface SyncOutcome {
   uploaded: number;
@@ -741,7 +746,8 @@ export class Uploader {
     for (const key of keys) {
       if (summary.signIn) break;
       let session = state.sessions[key];
-      if (!session || this.off(state, session)) continue;
+      // Its decision below reads the logs.
+      if (!session || this.offInState(state, session)) continue;
       const agent = this.agents.get(session.agent);
       if (!agent || !this.due(session)) continue;
       const path = await this.transcriptOf(key, session, agent);
@@ -776,7 +782,10 @@ export class Uploader {
       // Judged by its whole history: the folders its transcript says it moved to, and its
       // parents', read now, from the state as it is (an earlier session may have changed it).
       const history = sessionHistory(agent, this.host, readState(this.paths), session, path, scans);
-      if (history.unreadable) continue;
+      if (history.unreadable) {
+        this.logOnce(`${key}: held until a log it is judged by can be read`);
+        continue;
+      }
       session = await this.keepHistory(key, history, session);
       const place = placeOf(session.cwd);
       const decision = this.judged(snapshot, history, agent);
@@ -1182,7 +1191,8 @@ export class Uploader {
     await updateState(this.paths, (st) => {
       for (const session of Object.values(st.sessions)) {
         const agent = this.agents.get(session.agent);
-        if (!agent || !session.stored || session.rebuild || this.off(st, session)) continue;
+        // No logs are read in the lock: a rebuild of one off only by them is never sent (`off`).
+        if (!agent || !session.stored || session.rebuild || this.offInState(st, session)) continue;
         const entry = listed.get(`${agent.format}\n${uploadId(session)}`);
         if (!entry || session.rebuilt_for === entry.current) continue;
         const wait = Math.floor(this.random() * this.resendSpreadMs);
@@ -1256,12 +1266,43 @@ export class Uploader {
     );
   }
 
-  private off(state: CaptureState, session: SessionState): boolean {
+  /** Turned off as the state file has it (`off` reads the logs too). */
+  private offInState(state: CaptureState, session: SessionState): boolean {
     return (
       session.retract === "pending" ||
       session.excluded !== undefined ||
       sessionToggle(state, session.agent, session) === "off"
     );
+  }
+
+  /** Turned off, or held, as its decision is (`sharedLogHistory`): so a toggle under the other
+   * name that lands after a pass judged a pi or Oh My Pi subagent still stops what it sends.
+   * `locate` looks for logs that moved, never inside the state's lock; there, the parents' logs
+   * a check before it `found` are found again, so a parent it knew is never unknown. */
+  private off(
+    state: CaptureState,
+    session: SessionState,
+    { locate = false, found }: { locate?: boolean; found?: ParentLogs } = {},
+  ): { off: boolean; found?: ParentLogs } {
+    if (this.offInState(state, session)) return { off: true };
+    // One with no parent: its decision saved any its log names.
+    if (!session.parent_session_id) return { off: false };
+    const agent = this.agents.get(session.agent);
+    const history =
+      agent &&
+      sharedLogHistory(agent, this.host, state, session, { path: session.path, locate, found });
+    if (!history) return { off: false };
+    const logs = new Map<string, string>();
+    for (const s of Object.values(history.state.sessions)) {
+      if (s.agent === session.agent && s.path && s !== history.session)
+        logs.set(s.session_id, s.path);
+    }
+    return {
+      off:
+        history.unreadable ||
+        sessionToggle(history.state, session.agent, history.session) === "off",
+      found: logs,
+    };
   }
 
   private rebuildDue(rebuild: NonNullable<SessionState["rebuild"]>): boolean {
@@ -1297,7 +1338,7 @@ export class Uploader {
     state: CaptureState,
   ): Promise<SessionState> {
     if (session.started_at || session.sent || pauseWindows(state).length === 0) return session;
-    const info = identifySafely(agent, path, readHead(path));
+    const info = identifyFiled(agent, path, readHead(path), this.host);
     let started = info?.started_at;
     if (!started || !Number.isFinite(Date.parse(started))) {
       try {
@@ -1371,11 +1412,22 @@ export class Uploader {
         count(session);
         continue;
       }
-      if (this.off(state, session) || !session.path) continue;
+      if (this.offInState(state, session) || !session.path) continue;
       const composed = this.agents.get(session.agent)?.compose?.path(session.session_id, this.host);
       const size = this.sizeOf(composed ?? session.path);
       if (size === undefined || !this.pending(session, size, composed ?? session.path)) continue;
-      const decision = this.decision(snapshot, session, placeOf(session.cwd), state);
+      // A pi or Oh My Pi parent may be known only from its log, and is judged so.
+      const agent = this.agents.get(session.agent);
+      const history =
+        agent && session.parent_session_id
+          ? sharedLogHistory(agent, this.host, state, session, { path: session.path })
+          : undefined;
+      // Held, as its upload is, until those logs can be read.
+      if (history?.unreadable) continue;
+      const decision =
+        history && agent
+          ? this.judged(snapshot, history, agent)
+          : this.decision(snapshot, session, placeOf(session.cwd), state);
       if (!decision.capture && decision.frozen === undefined) continue;
       const judged =
         decision.frozen !== undefined && !session.frozen
@@ -1598,11 +1650,15 @@ export class Uploader {
     };
   }
 
-  private async keepSecretUnlessTurnedOff(key: string, secret: string): Promise<boolean> {
+  private async keepSecretUnlessTurnedOff(
+    key: string,
+    secret: string,
+    found: ParentLogs | undefined,
+  ): Promise<boolean> {
     let kept = true;
     await updateState(this.paths, (state) => {
       const s = state.sessions[key];
-      if (!s || this.off(state, s)) {
+      if (!s || this.off(state, s, { found }).off) {
         kept = false;
         return false;
       }
@@ -1644,7 +1700,9 @@ export class Uploader {
     for (;;) {
       const current = readState(this.paths);
       const session = current.sessions[key];
-      if (!session || this.off(current, session)) return { uploaded };
+      if (!session) return { uploaded };
+      const checked = this.off(current, session, { locate: true });
+      if (checked.off) return { uploaded };
       if (!rebuilding && session.rebuild && this.rebuildDue(session.rebuild)) {
         if (this.rebuildsLeft > 0) {
           this.rebuildsLeft--;
@@ -1654,7 +1712,7 @@ export class Uploader {
       const prepared = await this.prepare(
         key,
         agent,
-        { path, from, redactToolCalls, parentLogs, scanned },
+        { path, from, redactToolCalls, parentLogs, scanned, found: checked.found },
         size,
         session,
         retry,
@@ -1689,12 +1747,14 @@ export class Uploader {
       redactToolCalls,
       parentLogs,
       scanned,
+      found,
     }: {
       path: string;
       from: string;
       redactToolCalls: boolean;
       parentLogs: readonly LogRead[];
       scanned: NonNullable<SessionState["folders_read"]> | undefined;
+      found: ParentLogs | undefined;
     },
     size: number,
     session: SessionState,
@@ -1716,7 +1776,7 @@ export class Uploader {
       mustSendWhole(session, path, from, limit, agent);
     const replacing = retry.replace || replaceAgain;
     if (!whole && fileOffset >= limit) return { stop: {} };
-    const notTranscript = whyNotSessionTranscript(agent, path, session);
+    const notTranscript = whyNotSessionTranscript(agent, this.host, path, session);
     if (notTranscript !== undefined) {
       await this.refuse(key, "not_a_transcript", notTranscript, size);
       return { stop: { failed: true } };
@@ -1771,7 +1831,7 @@ export class Uploader {
     let secret = session.secret;
     if (!secret || !session.sent) {
       secret ??= newSecret();
-      if (!(await this.keepSecretUnlessTurnedOff(key, secret))) return { stop: {} };
+      if (!(await this.keepSecretUnlessTurnedOff(key, secret, found))) return { stop: {} };
     }
     return {
       attempt: {

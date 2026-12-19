@@ -12,6 +12,7 @@ import {
 } from "@seshi/kit";
 import { writeRecent, writeTraced } from "./current";
 import { writePrivateFile } from "./files";
+import { HELD, sharedLogHistory } from "./history";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
 import { headCommitAt, placeOf } from "./place";
@@ -106,21 +107,37 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
   const judge = (capture: HookCapture) => {
     const known = state.sessions[sessionKey(run.agent.name, capture.session_id)];
     const cwd = capture.cwd ?? known?.cwd;
+    const entry = known ?? {
+      agent: run.agent.name,
+      session_id: capture.session_id,
+      first_seen: now.toISOString(),
+    };
+    const parent = entry.parent_session_id ?? capture.parent_session_id;
+    // pi's and Oh My Pi's by their logs too, as the status line and uploads judge them.
+    const shared = sharedLogHistory(
+      run.agent,
+      run.host,
+      state,
+      parent === undefined ? entry : { ...entry, parent_session_id: parent },
+      { path: capture.transcript_path },
+    );
+    const view = shared?.state ?? state;
+    const subject = shared?.session ?? known;
     const place = placeOf(cwd);
     const decision = decide(
       {
         rules,
         ...(error !== undefined ? { rulesError: error } : {}),
         place,
-        ...stateFacts(state, run.agent.name, known, now, capture.parent_session_id),
+        ...stateFacts(view, run.agent.name, subject, now, capture.parent_session_id),
         seen: [
-          ...otherFolders(state, run.agent.name, known, cwd, capture.parent_session_id),
+          ...otherFolders(view, run.agent.name, subject, cwd, capture.parent_session_id),
           ...(capture.folders ?? []).filter((f) => f !== cwd),
         ].map(placeOf),
       },
       run.host.platform,
     );
-    return { known, decision, place };
+    return { known, decision, place, held: shared?.unreadable };
   };
   // Labels are resolved here, in the agent's environment (the uploader runs in its own), when
   // the session is first seen, and kept in its state: every later upload sends the same ones.
@@ -136,9 +153,11 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
     return resolved.labels;
   };
   if (result.announce) {
+    // Only said: a Stop still spools it, and the uploader holds it.
+    const { decision, held } = judge(result.announce);
     outcome.announced = {
       session_id: result.announce.session_id,
-      decision: judge(result.announce).decision,
+      decision: held && decision.capture ? HELD : decision,
     };
   }
   for (const capture of result.captures) {

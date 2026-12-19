@@ -213,7 +213,7 @@ seshi managed reconcile [--dry-run] [--json]
 ```
 
 > [!NOTE]
-> The scheduled login entry runs with the OS default environment and configures default agent folders (`~/.claude`, `~/.codex`, etc.). Developers who customize `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, or `PI_CODING_AGENT_DIR` should run `seshi capture install` from their own shell, adding `--service` if the uploader runs as a service so its sweep checks those folders too (macOS and Linux only; a Windows task carries no environment).
+> The scheduled login entry runs with the OS default environment and configures default agent folders (`~/.claude`, `~/.codex`, etc.). Developers who customize `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `XDG_DATA_HOME`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, or Oh My Pi's `PI_CONFIG_DIR`, `OMP_PROFILE` or `PI_PROFILE` should run `seshi capture install` from their own shell, adding `--service` if the uploader runs as a service so its sweep checks those folders too (macOS and Linux only; a Windows task carries no environment).
 
 ## Updating and removing
 

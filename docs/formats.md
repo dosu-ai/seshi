@@ -17,6 +17,7 @@ When uploading a transcript to `POST /v1/sessions` ([server.md](server.md#post-v
 | `cursor-cloud-api` | Cursor Cloud agent runs streamed from the Cloud Agents API, one JSONL line per run (written by the [Cursor Cloud poller](cursor-cloud.md)) | Yes, at run boundaries |
 | `opencode` | OpenCode session export (`format: "json"`) | No (whole documents only) |
 | `pi` | pi session log (including forks OMP and OpenClaw) | Yes |
+| `omp` | Oh My Pi session log (`~/.omp/agent/sessions/…`): pi's format with a leading title line; parsed identically to `pi`, never auto-detected | Yes |
 | `gemini-cli` | Gemini CLI session log (JSONL since v0.39, or legacy JSON document) | No (whole logs only) |
 | `datadog-trajectory` | [Datadog Trajectory](#datadog-trajectorys-format) session file | Yes |
 | `atif` | [ATIF](#atif-documents) document (`format: "json"`) | No (whole documents only) |
@@ -86,7 +87,7 @@ seshi normalize --json <file>
 
 This prints the detected format (under `agent`) along with normalized records, or exits with an error if no format matches. `seshi upload` and S3 sources with `format = "auto"` use the same detector.
 
-Detection inspects the beginning of the file (ignoring a truncated trailing line, or reading opening JSON keys for ATIF, OpenCode, and Gemini CLI) and rejects ambiguous inputs matching multiple formats. Every format above is distinguished automatically except pi forks (OMP and OpenClaw), which share pi's format and report as `pi`.
+Detection inspects the beginning of the file (ignoring a truncated trailing line, or reading opening JSON keys for ATIF, OpenCode, and Gemini CLI) and rejects ambiguous inputs matching multiple formats. Every format above is distinguished automatically except pi forks (OMP and OpenClaw), which share pi's format and report as `pi`. The `omp` format comes from Oh My Pi capture and `seshi upload` of its files.
 
 ## Content an agent or a plugin adds
 
@@ -97,7 +98,7 @@ Integrators that want to exclude injected content from storage can set `session_
 | `format` | Labeled `synthetic` | Metadata location for omit flag | Ignored on |
 |---|---|---|---|
 | `opencode` | A user message text part with `synthetic: true` (such as an `@`-mention file read or plugin context) | The part's `metadata` | Assistant message parts (text, reasoning, tool calls, and results) |
-| `pi` | A `custom_message` entry added by an extension (`pi.sendMessage` or `before_agent_start`), stored as a user message | The entry's `details` | `message` entries (user prompts, assistant messages, and tool results including their `details`) |
+| `pi`, `omp` | A `custom_message` entry added by an extension (`pi.sendMessage` or `before_agent_start`), stored as a user message | The entry's `details` | `message` entries (user prompts, assistant messages, and tool results including their `details`) |
 
 Labels are matched to records by item ID (an OpenCode part's `id` or a pi entry's `id`), so items lacking an ID cannot be labeled:
 - Flagged OpenCode parts without an `id` are dropped without creating a record.

@@ -191,6 +191,24 @@ describe("service entries", () => {
     expect(launchdPlist(["/opt/seshi"], "/l")).not.toContain("EnvironmentVariables");
   });
 
+  it("carries Oh My Pi's renamed folder, PI_CONFIG_DIR, to the service's sweep", async () => {
+    const env = { PI_CONFIG_DIR: ".work-omp" };
+    const unit = readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    expect(unit).toContain('Environment="PI_CONFIG_DIR=.work-omp"\n');
+    const windows = await installService({ ...context("win32"), env });
+    expect(windows.notes).toEqual([expect.stringMatching(/^PI_CONFIG_DIR is set here/)]);
+  });
+
+  it("carries Oh My Pi's profile, an empty OMP_PROFILE included, which overrides PI_PROFILE", async () => {
+    const unitFor = async (env: Record<string, string>) =>
+      readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    expect(await unitFor({ OMP_PROFILE: "work" })).toContain('Environment="OMP_PROFILE=work"\n');
+    const legacy = await unitFor({ OMP_PROFILE: "", PI_PROFILE: "old" });
+    expect(legacy).toContain('Environment="OMP_PROFILE="\n');
+    expect(legacy).toContain('Environment="PI_PROFILE=old"\n');
+    expect(await unitFor({ PI_PROFILE: "" })).not.toContain("PI_PROFILE");
+  });
+
   it("carries the variables pi, Devin and OpenCode find their sessions by", async () => {
     const env = {
       XDG_DATA_HOME: "/home/a/data",
@@ -490,6 +508,7 @@ describe("seshi capture install --dry-run", () => {
     writeFileSync(at("config", "opencode", "cli.json"), JSON.stringify({ plugins: [] }));
     mkdirSync(at("config", "devin"), { recursive: true });
     mkdirSync(at(".pi", "agent"), { recursive: true });
+    mkdirSync(at(".omp", "agent"), { recursive: true });
   }
 
   beforeEach(() => {
@@ -531,6 +550,7 @@ describe("seshi capture install --dry-run", () => {
       "cursor",
       "devin",
       "droid",
+      "omp",
       "opencode",
       "pi",
     ]);
@@ -593,7 +613,7 @@ describe("seshi capture install --dry-run", () => {
     const cursor = plan.agents.find((a) => a.agent === "cursor");
     expect(cursor?.error).toContain("not valid JSON");
     expect(cursor?.files).toEqual([]);
-    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(8);
+    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(9);
 
     const before = tree();
     const run = await seshi(["capture", "install", "--dry-run", "--json"]);
@@ -735,6 +755,7 @@ describe("seshi capture install --dry-run", () => {
       "cursor",
       "devin",
       "droid",
+      "omp",
       "opencode",
     ]);
     await expect(planCaptureInstall(context(), { agents: ["vim"] })).rejects.toThrow(
