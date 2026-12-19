@@ -9,6 +9,7 @@ Seshi ships as a single compiled binary that includes the CLI, capture hooks, an
 | npm | `npm i -g @dosu/seshi` or `npx @dosu/seshi …` | `npm i -g @dosu/seshi@latest` |
 | GitHub Releases | Download the platform archive and `SHA256SUMS` | Replace the binary manually |
 | Docker (server) | `docker run ghcr.io/dosu-ai/seshi` or the [Docker Compose kit](../deploy/compose/README.md) ([Server](server.md)) | Pull the new image tag |
+| Docker Sandboxes (`sbx` agents) | [Docker Sandboxes kit](../deploy/sandbox/README.md#the-published-kit) (`ghcr.io/dosu-ai/seshi-sandbox-kit:X.Y.Z`, after allowing the repo in `kit.allowedSources`) | Create a new sandbox from the new tag |
 
 > [!NOTE]
 > Homebrew formulas and signed or notarized binaries are not yet available.

@@ -41,3 +41,13 @@ updates:
       - dependency-name: ghcr.io/dosu-ai/seshi
     commit-message:
       prefix: build
+  # Dependabot ignores `# syntax=`; bump both frontend digests by hand (RELEASING.md).
+  - package-ecosystem: docker
+    directory: /deploy/sandbox/seshi-sandbox-kit
+    schedule:
+      interval: weekly
+    groups:
+      sandbox-kit:
+        patterns: ["*"]
+    commit-message:
+      prefix: build
