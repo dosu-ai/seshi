@@ -2476,9 +2476,13 @@ describe("seshi upload (F8.1)", () => {
     },
   );
 
-  it.each([false, true])(
-    "retracts an omp child whose matching parent was filed only by pi (stub %s)",
-    async (stub) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+  ])(
+    "retracts an omp child whose matching parent was filed only by pi (stub %s, named by id %s)",
+    async (stub, byId) => {
       const env = { PI_CODING_AGENT_SESSION_DIR: join(machine.dir, "shared") };
       mkdirSync(env.PI_CODING_AGENT_SESSION_DIR);
       const root = "01a27b72-0000-7000-8000-0000000000f5";
@@ -2486,7 +2490,9 @@ describe("seshi upload (F8.1)", () => {
       const path = (id: string) =>
         join(env.PI_CODING_AGENT_SESSION_DIR, `2026-12-15T20-44-10-000Z_${id}.jsonl`);
       writeFileSync(path(root), ompLog(root, {}, false));
-      writeFileSync(path(child), ompLog(child, { parentSession: path(root) }));
+      // Oh My Pi names a parent by its file or by its id.
+      const parentSession = byId ? root : path(root);
+      writeFileSync(path(child), ompLog(child, { parentSession }));
       const run = await machine.seshi(["upload", path(root), path(child), "--json"], { env });
       expect(run.code, run.err).toBe(0);
       expect(state().sessions[`pi:${root}`]?.sent).toBeTruthy();
@@ -2508,7 +2514,7 @@ describe("seshi upload (F8.1)", () => {
       expect(state().sessions[`omp:${child}`]?.retract).toBe("pending");
       // A fork of the root started since, not seen yet: off wherever it is asked about.
       const fork = "01a27b72-0000-7000-8000-0000000000f7";
-      writeFileSync(path(fork), ompLog(fork, { parentSession: path(root) }));
+      writeFileSync(path(fork), ompLog(fork, { parentSession }));
       for (const id of [child, fork]) {
         const status = await machine.seshi(
           ["capture", "status", "--session", id, "--agent", "omp", "--json"],

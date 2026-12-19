@@ -3021,14 +3021,15 @@ describe("retraction (F9.7)", () => {
     const kid = `${JSON.stringify({ id: "kid", cwd: dir, parent: "root" })}\n`;
     writeFileSync(transcript("kid"), kid + line("two", "kid"));
     const pi: CaptureAgent = { ...agent, name: "pi", sweep: [], locate: (id) => transcript(id) };
-    // `capture off --session root --agent pi` lands after the pass judged the subagent: nothing
-    // in the state names its parent as omp's, so only the logs tell it is off.
+    // `capture off --session root --agent pi` lands after every check but the last, the one in
+    // the state's lock: nothing in the state names its parent as omp's, and its log names it by
+    // id only, so only pi's record of the parent's log tells it is off.
     let toggled = false;
     const omp: CaptureAgent = {
       ...pi,
       name: "omp",
       identify: (path, head) => {
-        if (!toggled) {
+        if (!toggled && new Error().stack?.includes("whyNotSessionTranscript")) {
           toggled = true;
           const state = readState(paths);
           (state.sessions["pi:root"] as SessionState).toggle = "off";

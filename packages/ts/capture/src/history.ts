@@ -95,11 +95,16 @@ export function sessionHistory(
     visited.add(parent);
     const key = sessionKey(agent.name, parent);
     const known = state.sessions[key];
+    // A parent named by id alone may be recorded only under pi's other name, at its log.
+    const other = aliasKey(agent.name, parent);
+    const alias = other ? state.sessions[other]?.path : undefined;
     // Its log where it is now: a recorded path the file has since moved from is no record of it.
+    // Looked for last, so a check that may not look (`locate`) finds what one that does finds.
     const log =
       (known?.path && existsSync(known.path) ? known.path : undefined) ??
-      (locate ? agent.locate?.(parent, host) : undefined) ??
       (named && existsSync(named) ? named : undefined) ??
+      (alias && existsSync(alias) ? alias : undefined) ??
+      (locate ? agent.locate?.(parent, host) : undefined) ??
       known?.path;
     // No record and no log: it is judged by what is known of it.
     if (!known && !log) break;
