@@ -123,11 +123,12 @@ type Parents = Map<string, { parent: string; group: string; resumed: boolean }[]
 function indexParents(root: string, singleGroup?: string) {
   const parents: Parents = new Map();
   const stamps = new Map<string, string | undefined>();
-  const track = (path: string) => {
-    stamps.set(path, stamp(path));
-    return path;
+  const there = (path: string) => {
+    const now = stamp(path);
+    stamps.set(path, now);
+    return now !== undefined;
   };
-  if (!singleGroup) track(root);
+  if (!singleGroup) there(root);
   for (const group of singleGroup ? [singleGroup] : sessionsIn(root)) {
     // Keep a manual export's index limited to recognizable session groups.
     if (
@@ -136,10 +137,12 @@ function indexParents(root: string, singleGroup?: string) {
       groupFolder(join(root, group)) === undefined
     )
       continue;
-    const folder = track(join(root, group));
+    const folder = join(root, group);
+    if (!there(folder)) continue;
     for (const parent of sessionsIn(folder)) {
       if (!ID.test(parent)) continue;
-      const children = track(join(folder, parent, "subagents"));
+      const children = join(folder, parent, "subagents");
+      if (!there(children)) continue;
       const add = (id: string, resumed: boolean) => {
         if (id === parent) return;
         const matches = parents.get(id) ?? [];
@@ -148,7 +151,7 @@ function indexParents(root: string, singleGroup?: string) {
       };
       for (const child of sessionsIn(children)) {
         add(child, false);
-        track(join(children, child, "meta.json"));
+        if (!there(join(children, child, "meta.json"))) continue;
         const resumed = resumedIn(join(children, child));
         if (resumed && resumed !== child) add(resumed, true);
       }
@@ -178,26 +181,12 @@ function changed(index: ParentIndex) {
   return false;
 }
 
-/** Whether `session`'s summary says it is not a subagent; one without a summary yet may be. */
-function ordinary(session: string): boolean {
-  try {
-    const summary: unknown = JSON.parse(readFileSync(join(session, "summary.json"), "utf8"));
-    return isObject(summary) && summary.session_kind !== "subagent";
-  } catch {
-    return false;
-  }
-}
-
-/** The session whose folder holds `subagents/<id>/`, looked for beside `id`, then, unless `id`'s
- * summary says it is not a subagent, in every group and in resumed subagents' records. */
+/** The session whose folder records `id` as its subagent, preferring `id`'s group, else one whose
+ * record says it resumed as `id`. Asked of every session: no summary grok writes is known to prove
+ * one is not a subagent. */
 export function parentOf(log: string, id: string, indexes?: ParentIndexes): string | undefined {
   if (!ID.test(id) || id === "." || id === "..") return undefined;
   const folder = dirname(dirname(log));
-  const beside = sessionsIn(folder).find(
-    (parent) =>
-      parent !== id && ID.test(parent) && existsSync(join(folder, parent, "subagents", id)),
-  );
-  if (beside || ordinary(join(folder, id))) return beside;
   const root = dirname(folder);
   const grouped = basename(root) === "sessions" || groupFolder(folder) !== undefined;
   const key = grouped ? `root:${root}` : `group:${folder}`;

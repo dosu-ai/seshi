@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CaptureHost, commandLine, hookHandler, type InstallContext } from "@seshi/kit";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   configPath,
   GROK_CAPTURE,
@@ -23,6 +23,20 @@ import {
   locateGrokLog,
   withStatusLine,
 } from "./capture";
+
+/** The folders read while set. */
+let listed: string[] | undefined;
+
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readdirSync: ((...args: Parameters<typeof fs.readdirSync>) => {
+      listed?.push(String(args[0]));
+      return fs.readdirSync(...args);
+    }) as typeof fs.readdirSync,
+  };
+});
 
 const SESSION = "01a00000-0000-7000-8000-000000000001";
 const SUBAGENT = "01a00000-0000-7000-8000-000000000002";
@@ -226,14 +240,39 @@ describe("a session's parent", () => {
   });
   const parent = () => identifyGrokLog(join(dir(), "updates.jsonl"), first(id))?.parent_session_id;
 
-  it("is looked for only beside a session whose summary says it is not a subagent", () => {
-    // Reading every group for every session makes a backfill quadratic.
+  it("is looked for in every group, whatever the session's summary says", () => {
     expect(parent()).toBe(SESSION);
-    const main = JSON.stringify({ session_kind: "main" });
-    writeFileSync(join(dir(), "summary.json"), main);
-    expect(parent()).toBeUndefined();
-    writeFileSync(join(home, ".grok", "sessions", GROUP, SUBAGENT, "summary.json"), main);
-    expect(identifyGrokLog(log(SUBAGENT), first(SUBAGENT))?.parent_session_id).toBe(SESSION);
+    for (const summary of ["{}", '{"session_kind":null}', '{"session_kind":"task"}', "[]", "{"]) {
+      writeFileSync(join(dir(), "summary.json"), summary);
+      expect(parent()).toBe(SESSION);
+    }
+    // A resumed subagent beside its parent.
+    const resumed = "01a00000-0000-7000-8000-000000000006";
+    mkdirSync(join(home, ".grok", "sessions", GROUP, resumed), { recursive: true });
+    writeFileSync(log(resumed), first(resumed));
+    writeFileSync(join(home, ".grok", "sessions", GROUP, resumed, "summary.json"), "{}");
+    writeFileSync(
+      join(home, ".grok", "sessions", GROUP, SESSION, "subagents", SUBAGENT, "meta.json"),
+      JSON.stringify({ child_session_id: resumed }),
+    );
+    expect(identifyGrokLog(log(resumed), first(resumed))?.parent_session_id).toBe(SESSION);
+  });
+
+  it("is looked for in each folder once in a batch", () => {
+    // Listing a group again for each of its sessions makes a sweep quadratic.
+    const ids = [1, 2, 3, 4].map((n) => `01b00000-0000-7000-8000-00000000000${n}`);
+    for (const id of ids) {
+      mkdirSync(join(home, ".grok", "sessions", GROUP, id), { recursive: true });
+      writeFileSync(log(id), first(id));
+    }
+    const identify = GROK_CAPTURE.identifyBatch?.();
+    listed = [];
+    for (const id of [SESSION, SUBAGENT, ...ids]) identify?.(log(id), first(id));
+    expect(listed.filter((path) => path === join(home, ".grok", "sessions", GROUP))).toEqual([
+      join(home, ".grok", "sessions", GROUP),
+    ]);
+    expect(new Set(listed).size).toBe(listed.length);
+    listed = undefined;
   });
 
   it.skipIf(process.platform === "win32")("is found past a symlink loop", () => {
