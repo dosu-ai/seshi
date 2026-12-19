@@ -6,13 +6,16 @@ export const TOOL_CALL_MARKER = "[redacted:tool-call]";
 
 export const GROK_NOTE_OPEN = "<system-reminder>";
 
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Nothing but blanked notes: what a laptop leaves of notes, once a prompt's blocks are joined. */
+const BLANKED = new RegExp(`^(?:\\s|${escaped(GROK_NOTE_OPEN)}|${escaped(TOOL_CALL_MARKER)})*$`);
+
 /** Tool output may quote even a whole line containing a closing tag. Only
  * the text before the first note in the block is unambiguously the user's. */
 export function redactGrokNotes(text: string): string {
   const at = text.indexOf(GROK_NOTE_OPEN);
   if (at < 0) return text;
-  // What a laptop leaves of a later block that opens with a note, once a prompt's are joined.
-  if (text.slice(at + GROK_NOTE_OPEN.length).trim() === TOOL_CALL_MARKER) return text;
+  if (BLANKED.test(text.slice(at))) return text;
   const prefix = text.slice(0, at);
   return prefix.trim()
     ? `${prefix}${GROK_NOTE_OPEN}${TOOL_CALL_MARKER}`
@@ -51,7 +54,7 @@ export function hasToolDetail(value: unknown): boolean {
 /** `text` with the body of each `<tag>…</tag>` named in `tags` replaced by the marker; a tag
  * left open (output cut short) loses everything after it. An empty body stays. */
 export function redactTagBodies(text: string, tags: readonly string[]): string {
-  const names = tags.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const names = tags.map(escaped).join("|");
   const pattern = new RegExp(`<(${names})>([\\s\\S]*?)(</\\1>|$)`, "g");
   return text.replace(pattern, (whole, tag: string, body: string, close: string) =>
     body === "" ? whole : `<${tag}>${TOOL_CALL_MARKER}${close}`,

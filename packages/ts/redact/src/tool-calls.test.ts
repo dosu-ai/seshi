@@ -36,13 +36,17 @@ describe("the tool-call pass over records (redact_tool_calls)", () => {
     expect(redactToolCallRecords([user]).records).toEqual([user]);
   });
 
-  it("leaves a Grok note a laptop blanked, in a prompt's first block or a later one", () => {
+  it("leaves Grok notes a laptop blanked, in a prompt's first block or later ones", () => {
     // The laptop's blocks `Look.` and `<system-reminder>\n[marker]`, joined.
-    const sent = { role: "user", content: `Look.\n<system-reminder>\n${TOOL_CALL_MARKER}` };
-    expect(redactToolCallRecords([sent as NormalizedRecord], { grok: true })).toEqual({
-      records: [sent],
-      count: 0,
-    });
+    const blank = `<system-reminder>\n${TOOL_CALL_MARKER}`;
+    const sent = { role: "user", content: `Look.\n${blank}` };
+    const twice = { ...sent, content: `Look.\n${blank}\n${blank}` };
+    for (const record of [sent, twice]) {
+      expect(redactToolCallRecords([record as NormalizedRecord], { grok: true })).toEqual({
+        records: [record],
+        count: 0,
+      });
+    }
     const quoted = { role: "user", content: `${sent.content}\nSECRET` } as NormalizedRecord;
     expect(redactToolCallRecords([quoted], { grok: true }).records[0]).toEqual({
       role: "user",
@@ -51,14 +55,16 @@ describe("the tool-call pass over records (redact_tool_calls)", () => {
     // A prompt grok opened with a note is labelled its own.
     const note = (content: string) =>
       ({ role: "user", content, synthetic: true }) as unknown as NormalizedRecord;
-    const blanked = note(`<system-reminder>\n${TOOL_CALL_MARKER}`);
-    expect(redactToolCallRecords([blanked], { grok: true })).toEqual({
-      records: [blanked],
-      count: 0,
-    });
+    for (const blanked of [note(blank), note(`${blank}\n${blank}`)]) {
+      expect(redactToolCallRecords([blanked], { grok: true })).toEqual({
+        records: [blanked],
+        count: 0,
+      });
+    }
     for (const content of [
       "<system-reminder>\nSECRET",
-      `SECRET\n<system-reminder>\n${TOOL_CALL_MARKER}`,
+      `SECRET\n${blank}`,
+      `${blank}\n${blank}\nSECRET`,
     ]) {
       expect(redactToolCallRecords([note(content)], { grok: true }).records).toEqual([
         note(TOOL_CALL_MARKER),
