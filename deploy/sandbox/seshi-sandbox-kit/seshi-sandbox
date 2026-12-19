@@ -32,6 +32,23 @@ config_dir_of() {
   printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/seshi"
 }
 
+claude_dir_of() {
+  printf '%s' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+}
+
+codex_dir_of() {
+  printf '%s' "${CODEX_HOME:-$HOME/.codex}"
+}
+
+PROFILE_LOCK=""
+STAGE_DIR=""
+cleanup_runtime() {
+  [ -z "${STAGE_DIR:-}" ] || rm -rf "$STAGE_DIR"
+  [ -z "${PROFILE_LOCK:-}" ] || rm -rf "$PROFILE_LOCK"
+}
+trap cleanup_runtime EXIT
+trap 'cleanup_runtime; exit 130' INT TERM HUP
+
 # Check once in the parent shell whether `timeout` is available so the note logs at most once.
 HAS_TIMEOUT=""
 check_timeout() {
@@ -260,6 +277,8 @@ write_profile() {
   prof_owner=${2:-}
   prof_moved=""
   prof_known=""
+  prof_claude=$(claude_dir_of)
+  prof_codex=$(codex_dir_of)
   state_dir=$(state_dir_of)
   config_dir=$(config_dir_of)
   profile_file="$state_dir/sandbox-profile"
@@ -274,6 +293,14 @@ write_profile() {
       [ -n "$prof_owner" ] || prof_owner=$(profile_get owner "$profile_file")
       prof_moved=$(profile_get moved "$profile_file")
       prof_known=$(profile_get moved_known "$profile_file")
+      existing_claude=$(profile_get claude_dir "$profile_file")
+      existing_codex=$(profile_get codex_dir "$profile_file")
+      if [ -z "${CLAUDE_CONFIG_DIR:-}" ] && [ -n "$existing_claude" ]; then
+        prof_claude=$existing_claude
+      fi
+      if [ -z "${CODEX_HOME:-}" ] && [ -n "$existing_codex" ]; then
+        prof_codex=$existing_codex
+      fi
     fi
   fi
   [ -z "${PROFILE_MOVED+set}" ] || prof_moved=$PROFILE_MOVED
@@ -282,10 +309,48 @@ write_profile() {
   tmp="$profile_file.tmp.$$"
   (
     umask 077
-    printf 'home=%s\nstate_dir=%s\nconfig_dir=%s\nserver=%s\nowner=%s\nmoved=%s\nmoved_known=%s\n' \
-      "$HOME" "$state_dir" "$config_dir" "$prof_server" "$prof_owner" "$prof_moved" \
-      "$prof_known" >"$tmp"
+    printf 'home=%s\nstate_dir=%s\nconfig_dir=%s\nclaude_dir=%s\ncodex_dir=%s\nserver=%s\nowner=%s\nmoved=%s\nmoved_known=%s\n' \
+      "$HOME" "$state_dir" "$config_dir" "$prof_claude" "$prof_codex" "$prof_server" "$prof_owner" \
+      "$prof_moved" "$prof_known" >"$tmp"
   ) && mv "$tmp" "$profile_file"
+}
+
+# Serialize credential and recorded-owner updates per profile directory via an atomic mkdir lock.
+acquire_profile_lock() {
+  lock_state=$(state_dir_of)
+  mkdir -p "$lock_state" || return 1
+  lock="$lock_state/sandbox-profile.lock"
+  waited=0
+  max_wait=${PROFILE_LOCK_WAIT:-15}
+  while ! (umask 077 && mkdir "$lock" 2>/dev/null); do
+    holder=$(cat "$lock/pid" 2>/dev/null || true)
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      stale="$lock.stale.$$"
+      if [ "$(cat "$lock/pid" 2>/dev/null || true)" = "$holder" ] &&
+        mv "$lock" "$stale" 2>/dev/null; then
+        moved_holder=$(cat "$stale/pid" 2>/dev/null || true)
+        if [ "$moved_holder" = "$holder" ]; then
+          rm -rf "$stale"
+          continue
+        fi
+        mv "$stale" "$lock" 2>/dev/null || rm -rf "$stale"
+      fi
+    fi
+    waited=$((waited + 1))
+    if [ "$waited" -gt "$max_wait" ]; then
+      say "could not acquire profile lock at $lock (held by pid ${holder:-unknown})"
+      return 1
+    fi
+    sleep 1
+  done
+  printf '%s\n' "$$" >"$lock/pid"
+  PROFILE_LOCK=$lock
+}
+
+release_profile_lock() {
+  [ -n "${PROFILE_LOCK:-}" ] || return 0
+  rm -rf "$PROFILE_LOCK"
+  PROFILE_LOCK=""
 }
 
 # Record server $1 in `moved` so `flush` reports it until `--moved-ok`.
@@ -716,6 +781,19 @@ put_config_line() {
         sub(/^[ \t]*/, "", r)
         return r
       }
+      function has_escaped_key(   s, i, n, c, esc) {
+        s = $0
+        sub(/^[[:space:]]*/, "", s)
+        if (substr(s, 1, 1) != "\"") return 0
+        n = length(s); esc = 0
+        for (i = 2; i <= n; i++) {
+          c = substr(s, i, 1)
+          if (esc) { esc = 0; continue }
+          if (c == "\\") return 1
+          if (c == "\"") return 0
+        }
+        return 1
+      }
       function is_key(   s) {
         s = $0
         sub(/^[[:space:]]*/, "", s)
@@ -737,6 +815,7 @@ put_config_line() {
         done = 1
         intable = 1
       }
+      !intable && has_escaped_key() { bad = 1; exit 1 }
       !intable && is_key() {
         r = rhs_of($0)
         if (substr(r, 1, 1) == "[" || substr(r, 1, 1) == "{") { bad = 1; exit 1 }
@@ -948,12 +1027,18 @@ credential_problem() {
 run_whoami() {
   err_file=$3
   case "$2" in
-    @default) run_with_timeout "$1" "$SESHI" whoami --json 2>"$err_file" ;;
-    @config) (
-      unset SESHI_SERVER SESHI_MANAGED_CONFIG
+    @default) (
+      unset SESHI_TOKEN SESHI_USER
       run_with_timeout "$1" "$SESHI" whoami --json 2>"$err_file"
     ) ;;
-    *) run_with_timeout "$1" "$SESHI" whoami --server "$2" --json 2>"$err_file" ;;
+    @config) (
+      unset SESHI_SERVER SESHI_MANAGED_CONFIG SESHI_TOKEN SESHI_USER
+      run_with_timeout "$1" "$SESHI" whoami --json 2>"$err_file"
+    ) ;;
+    *) (
+      unset SESHI_TOKEN SESHI_USER
+      run_with_timeout "$1" "$SESHI" whoami --server "$2" --json 2>"$err_file"
+    ) ;;
   esac
 }
 
@@ -1294,6 +1379,7 @@ login_with() {
       say "could not create temporary staging directory for sign-in"
       return 1
     }
+    STAGE_DIR=$stage
     out=$(printf '%s' "$token" | (
       unset SESHI_TOKEN SESHI_USER
       XDG_CONFIG_HOME=$stage
@@ -1307,17 +1393,25 @@ login_with() {
       0)
         if ! stage_read_identity "$stage" "$try_timeout" "$server"; then
           rm -rf "$stage"
+          STAGE_DIR=""
           [ -n "$out" ] && printf '%s\n' "$out"
           explain_identity "$server" "did not store the refused credential (existing sign-in and config unchanged)"
           return 1
         fi
+        rm -rf "$stage"
+        STAGE_DIR=""
         if owner_conflict "$WHO_OWNER" "$allow_replace"; then
-          rm -rf "$stage"
           [ -n "$out" ] && printf '%s\n' "$out"
           say "refused to switch sandbox owner from $RECORDED_OWNER to $WHO_OWNER on $WHO_SERVER; did not store the refused credential (existing sign-in and config unchanged). Flush pending sessions as $RECORDED_OWNER first, or run: seshi-sandbox login --server=$server --replace-owner"
           return 1
         fi
-        rm -rf "$stage"
+        acquire_profile_lock || return 1
+        if owner_conflict "$WHO_OWNER" "$allow_replace"; then
+          release_profile_lock
+          [ -n "$out" ] && printf '%s\n' "$out"
+          say "refused to switch sandbox owner from $RECORDED_OWNER to $WHO_OWNER on $WHO_SERVER; did not store the refused credential (existing sign-in and config unchanged). Flush pending sessions as $RECORDED_OWNER first, or run: seshi-sandbox login --server=$server --replace-owner"
+          return 1
+        fi
         real_out=$(printf '%s' "$token" | (
           unset SESHI_TOKEN SESHI_USER
           SESHI_SERVER=$server
@@ -1327,6 +1421,7 @@ login_with() {
         ))
         real_code=$?
         if [ "$real_code" -ne 0 ]; then
+          release_profile_lock
           [ -n "$real_out" ] && printf '%s\n' "$real_out"
           say "sign-in to $server failed while saving credential (exit $real_code)"
           return 1
@@ -1340,18 +1435,21 @@ login_with() {
         fi
         write_profile "$WHO_SERVER" "$WHO_OWNER" ||
           say "warning: could not record signed-in sandbox profile"
+        release_profile_lock
         CHECKED_SERVER=$WHO_SERVER
         say "signed in to $WHO_SERVER as $WHO_OWNER"
         return 0
         ;;
       2 | 3 | 5)
         rm -rf "$stage"
+        STAGE_DIR=""
         [ -n "$out" ] && printf '%s\n' "$out"
         explain_refusal "$server" "$token_source"
         return 1
         ;;
     esac
     rm -rf "$stage"
+    STAGE_DIR=""
     tries=$((tries + 1))
     if [ "$max_tries" -le 1 ]; then
       say "sign-in to $server failed (exit $code): ${out:-timed out}"
@@ -1379,15 +1477,18 @@ login() {
   check_timeout
   CHECKED_SERVER=""
   if read_identity "${LOGIN_TIMEOUT:-15}" "$server"; then
+    acquire_profile_lock || return 1
     if owner_conflict "$WHO_OWNER" 0; then
       note_moved "$server"
       DEFAULT_MOVED=1
       sign_out "$server" || true
+      release_profile_lock
       say "refused to keep the sign-in to $WHO_SERVER as $WHO_OWNER: sandbox profile is for owner $RECORDED_OWNER; $(signed_out_words). Sign in as $RECORDED_OWNER, or switch owners explicitly with: seshi-sandbox login --server=$server --replace-owner"
       [ -n "${SESHI_TOKEN:-}" ] || return 1
     else
       write_profile "$WHO_SERVER" "$WHO_OWNER" ||
         say "warning: could not record signed-in sandbox profile"
+      release_profile_lock
       CHECKED_SERVER=$WHO_SERVER
       say "signed in to $WHO_SERVER as $WHO_OWNER"
       return 0
@@ -1439,9 +1540,11 @@ login_cmd() {
   pin_default "$CHECKED_SERVER" "${LOGIN_TIMEOUT:-15}" || true
   # A running uploader keeps the server and credential it started with, whichever they were.
   restart_uploader always || true
-  # To the server just checked, whatever SESHI_SERVER says.
-  SESHI_SERVER=$CHECKED_SERVER "$SESHI" daemon --once >/dev/null 2>&1 ||
-    say "the uploader exited $?; 'seshi capture status' says why"
+  # To the server just checked, using the stored credential regardless of ambient env.
+  (
+    unset SESHI_TOKEN SESHI_USER
+    SESHI_SERVER=$CHECKED_SERVER "$SESHI" daemon --once >/dev/null 2>&1
+  ) || say "the uploader exited $?; 'seshi capture status' says why"
 }
 
 start() {
@@ -1490,10 +1593,11 @@ start() {
   pin_default "$CHECKED_SERVER" "${LOGIN_TIMEOUT:-15}" || true
   # A running uploader keeps the server and credential it started with, whichever they were.
   restart_uploader always || true
-  # What the uploader had not sent when the sandbox last stopped, to the server just checked,
-  # whatever SESHI_SERVER says.
-  SESHI_SERVER=$CHECKED_SERVER "$SESHI" daemon --once ||
-    say "the uploader exited $?; 'seshi-sandbox status' and 'seshi capture status' say why"
+  # What the uploader had not sent when the sandbox last stopped, using the stored credential.
+  (
+    unset SESHI_TOKEN SESHI_USER
+    SESHI_SERVER=$CHECKED_SERVER "$SESHI" daemon --once
+  ) || say "the uploader exited $?; 'seshi-sandbox status' and 'seshi capture status' say why"
 }
 
 # Whether capture is on: `seshi capture status --json` puts its decision for this folder
@@ -1672,11 +1776,29 @@ flush() {
   prof_home=$(profile_get home "$profile_file")
   prof_state=$(profile_get state_dir "$profile_file")
   prof_config=$(profile_get config_dir "$profile_file")
+  prof_claude=$(profile_get claude_dir "$profile_file")
+  prof_codex=$(profile_get codex_dir "$profile_file")
   prof_server=$(profile_get server "$profile_file")
   prof_owner=$(profile_get owner "$profile_file")
   if [ "$prof_home" != "$HOME" ] || [ "$prof_state" != "$state_dir" ] || [ "$prof_config" != "$config_dir" ]; then
     say "refusing to flush: capture state at $state_dir belongs to a different profile (expected HOME=$prof_home, config=$prof_config, state=$prof_state)"
     return 1
+  fi
+  if [ -n "$prof_claude" ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ] && [ "$CLAUDE_CONFIG_DIR" != "$prof_claude" ]; then
+    say "refusing to flush: CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR does not match recorded profile root $prof_claude"
+    return 1
+  fi
+  if [ -n "$prof_codex" ] && [ -n "${CODEX_HOME:-}" ] && [ "$CODEX_HOME" != "$prof_codex" ]; then
+    say "refusing to flush: CODEX_HOME=$CODEX_HOME does not match recorded profile root $prof_codex"
+    return 1
+  fi
+  if [ -n "$prof_claude" ] && [ "$prof_claude" != "$HOME/.claude" ]; then
+    CLAUDE_CONFIG_DIR=$prof_claude
+    export CLAUDE_CONFIG_DIR
+  fi
+  if [ -n "$prof_codex" ] && [ "$prof_codex" != "$HOME/.codex" ]; then
+    CODEX_HOME=$prof_codex
+    export CODEX_HOME
   fi
   # Confirm the sign-in this kit made and checked: its server must answer, with a device token
   # for the owner the capture state was recorded for. Every upload below goes to that server.
@@ -1726,8 +1848,11 @@ flush() {
   if ! check_hooks >/dev/null 2>&1; then
     say "warning: one or more agent capture hooks are missing (run 'seshi-sandbox status' for details)"
   fi
-  # Sweep all transcripts; do not discard non-zero exit codes or refused outcomes.
-  upload_out=$(SESHI_SERVER=$prof_server "$SESHI" upload --since "$FLUSH_SINCE" --json 2>&1)
+  # Sweep all transcripts using the verified stored credential; do not discard failures.
+  upload_out=$(
+    unset SESHI_TOKEN SESHI_USER
+    SESHI_SERVER=$prof_server "$SESHI" upload --since "$FLUSH_SINCE" --json 2>&1
+  )
   upload_code=$?
   upload_issues=$(upload_unsettled_sessions "$upload_out")
   upload_refused=$(printf '%s\n' "$upload_issues" | awk -F '\t' '$1 == "refused"')
@@ -1740,7 +1865,10 @@ flush() {
   # Stop any running uploader holding the lock so this pass owns the drain.
   tries=0
   while :; do
-    out=$(SESHI_SERVER=$prof_server "$SESHI" daemon --once --json 2>&1)
+    out=$(
+      unset SESHI_TOKEN SESHI_USER
+      SESHI_SERVER=$prof_server "$SESHI" daemon --once --json 2>&1
+    )
     code=$?
     case "$out" in
       *'"started":'*false*)
@@ -1764,7 +1892,10 @@ flush() {
     say "not everything was sent; do not remove this sandbox yet"
     return 1
   fi
-  final_out=$(SESHI_SERVER=$prof_server "$SESHI" upload --since "$FLUSH_SINCE" --json 2>&1)
+  final_out=$(
+    unset SESHI_TOKEN SESHI_USER
+    SESHI_SERVER=$prof_server "$SESHI" upload --since "$FLUSH_SINCE" --json 2>&1
+  )
   final_code=$?
   if [ "$final_code" -ne 0 ]; then
     printf '%s\n' "$final_out"
@@ -1804,7 +1935,11 @@ flush() {
     PROFILE_KNOWN=$(profile_get moved_known "$profile_file")
     PROFILE_KNOWN="${PROFILE_KNOWN:+$PROFILE_KNOWN }$prof_moved"
     PROFILE_MOVED=""
-    write_profile "" "" || say "warning: could not clear the record of servers sessions may have gone to"
+    if ! write_profile "" ""; then
+      say "every session the agents here wrote is on $prof_server (or left out by capture rules); nothing is queued"
+      say "could not save the --moved-ok acknowledgment to $profile_file (the next flush will report the same servers again)"
+      return 1
+    fi
   fi
   say "every session the agents here wrote is on $prof_server (or left out by capture rules); nothing is queued"
 }

@@ -11,7 +11,8 @@
 # Env: KIT_IMAGE_REPOSITORY and KIT_IMAGE_TAG pick the server image (default: deploy/compose/compose.yaml).
 # SESHI_IMAGE replaces /usr/local/bin/seshi in the kit (CI uses it to test this checkout).
 # KIT_IMAGE tests a published kit instead of building one. EXPECT_VERSION checks `seshi --version`.
-# Needs docker with buildx, docker compose, jq, and openssl.
+# Needs docker with buildx, docker compose, jq, openssl, and a YAML parser
+# (bun, python3 with PyYAML, ruby with yaml/json, or yq supporting -o=json).
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -123,9 +124,7 @@ verify_kit_manifests() {
     *) fail "$label has no linux/arm64 manifest (got: $ARCHES)" ;;
   esac
 
-  EXPECTED_DESC=$(checked_out_descriptor_json)
-  # Resolve the build-time ${{ kit.args.version }} expression in `provides` as the frontend does.
-  EXPECTED_DESC=$(printf '%s' "$EXPECTED_DESC" | jq --arg v "$EXPECTED_VERSION" '
+  EXPECTED_DESC=$(printf '%s' "$DESCRIPTOR_JSON" | jq --arg v "$EXPECTED_VERSION" '
     .args.version.default = $v
     | .provides = (.provides | map(gsub("\\$\\{\\{ kit\\.args\\.version \\}\\}"; $v)))
   ')
@@ -154,6 +153,11 @@ verify_kit_manifests() {
   done
   [ "$checked" -ge 2 ] || fail "$label verified only $checked Linux platform manifest(s), expected at least 2"
 }
+
+DESCRIPTOR_JSON=$(checked_out_descriptor_json) ||
+  fail "could not parse $DESCRIPTOR_FILE (need bun, python3+PyYAML, ruby, or yq with -o=json)"
+printf '%s' "$DESCRIPTOR_JSON" | jq -e 'type == "object"' >/dev/null ||
+  fail "parsed $DESCRIPTOR_FILE is not a JSON object"
 
 echo "== build the kit"
 KIT=${KIT_IMAGE:-}

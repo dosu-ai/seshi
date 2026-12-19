@@ -363,9 +363,12 @@ case "$1" in
   logout) [ -z "\${LOGOUT_FAIL:-}" ] || exit 1; rm -f "$cred"; logins ;;
   capture) printf '{"here": {"capture": true, "reason": "on"}, "agents": []}\\n' ;;
   upload) echo "upload $server" >>"${dir}/targets"
+    printf 'upload server=%s token=%s user=%s claude=%s codex=%s\n' "$server" "\${SESHI_TOKEN:-}" "\${SESHI_USER:-}" "\${CLAUDE_CONFIG_DIR:-}" "\${CODEX_HOME:-}" >>"${dir}/drain-env"
     n=$(($(cat "${dir}/uploads" 2>/dev/null || echo 0) + 1)); echo "$n" >"${dir}/uploads"
     if [ "$n" = 1 ]; then printf '%s\\n' "\${UPLOAD_1:-}"; else printf '%s\\n' "\${UPLOAD_2:-}"; exit "\${UPLOAD_2_RC:-0}"; fi ;;
-  daemon) echo "daemon $server" >>"${dir}/targets"; printf '{"started": true, "queued": 0, "failed": 0}\\n' ;;
+  daemon) echo "daemon $server" >>"${dir}/targets"
+    printf 'daemon server=%s token=%s user=%s claude=%s codex=%s\n' "$server" "\${SESHI_TOKEN:-}" "\${SESHI_USER:-}" "\${CLAUDE_CONFIG_DIR:-}" "\${CODEX_HOME:-}" >>"${dir}/drain-env"
+    printf '{"started": true, "queued": 0, "failed": 0}\\n' ;;
 esac
 exit 0`,
       // flush and the uploader check read owners with GNU stat; the files here are this user's,
@@ -1054,6 +1057,21 @@ exit 0`,
       expect(read(configFile())).toBe(broken);
     });
 
+    it("refuses escaped TOML key spellings instead of appending a duplicate key", () => {
+      mkdirSync(join(dir, "home", ".config", "seshi"), { recursive: true });
+      const escapedKeychain = '"keych\\u0061in" = true\n';
+      writeFileSync(configFile(), escapedKeychain);
+      const out = runHelper(["setup"], {});
+      expect(out.status).toBe(0);
+      expect(read(configFile())).toBe(escapedKeychain);
+
+      const escapedServer = `"serv\\u0065r" = "${OTHER}"\nkeychain = false\n`;
+      writeFileSync(configFile(), escapedServer);
+      writeFileSync(credFile(SERVER), DEVICE);
+      runHelper(["start", `--server=${SERVER}`, "--host=seshi:7200"], {});
+      expect(read(configFile())).toBe(escapedServer);
+    });
+
     it.skipIf(typeof process.getuid === "function" && process.getuid() === 0)(
       "does not overwrite an unreadable config.toml",
       () => {
@@ -1276,6 +1294,110 @@ exit 0`,
       expect(status.stdout).toContain("more than the 65536 it reads");
     });
   });
+
+  it("clears ambient SESHI_TOKEN and SESHI_USER during flush whoami and drain on loopback servers", () => {
+    const loopback = "http://127.0.0.1:7200";
+    const ownerA = whoamiOn(loopback, {
+      owner: "dev@example.com",
+      kind: "device",
+      role: "member",
+      scopes: ["sessions:write"],
+    });
+    const ownerB = whoamiOn(loopback, {
+      owner: "other@example.com",
+      kind: "device",
+      role: "member",
+      scopes: ["sessions:write"],
+    });
+    writeFileSync(credFile(loopback), ownerA);
+    profile(loopback);
+    const out = runHelper(["flush"], {
+      SESHI_TOKEN: "ambient-owner-b-token",
+      SESHI_USER: "other@example.com",
+      LOOPBACK_WHOAMI: ownerB,
+    });
+    expect(out.status, out.stdout + out.stderr).toBe(0);
+    const drainEnv = read(join(dir, "drain-env")).trim().split("\n");
+    expect(drainEnv).toHaveLength(3);
+    for (const line of drainEnv) {
+      expect(line).toContain(`server=${loopback} token= user=`);
+      expect(line).not.toContain("ambient-owner-b-token");
+      expect(line).not.toContain("other@example.com");
+    }
+  });
+
+  it("records custom agent roots from setup and uses them during flush, refusing mismatched roots", () => {
+    const customClaude = join(dir, "custom-claude");
+    const customCodex = join(dir, "custom-codex");
+    mkdirSync(customClaude, { recursive: true });
+    mkdirSync(customCodex, { recursive: true });
+
+    const setupOut = runHelper(["setup"], {
+      CLAUDE_CONFIG_DIR: customClaude,
+      CODEX_HOME: customCodex,
+    });
+    expect(setupOut.status, setupOut.stdout + setupOut.stderr).toBe(0);
+
+    const loginOut = runHelper(["login", `--server=${SERVER}`], { WHOAMI: DEVICE }, "tok");
+    expect(loginOut.status, loginOut.stdout + loginOut.stderr).toBe(0);
+
+    const prof = read(join(dir, "home", ".local", "state", "seshi", "sandbox-profile"));
+    expect(prof).toContain(`claude_dir=${customClaude}`);
+    expect(prof).toContain(`codex_dir=${customCodex}`);
+
+    const flushOut = runHelper(["flush"], {});
+    expect(flushOut.status, flushOut.stdout + flushOut.stderr).toBe(0);
+    const drainLines = read(join(dir, "drain-env"))
+      .trim()
+      .split("\n")
+      .filter((l) => l.startsWith("upload "));
+    expect(drainLines.length).toBeGreaterThanOrEqual(2);
+    for (const line of drainLines) {
+      expect(line).toContain(`claude=${customClaude} codex=${customCodex}`);
+    }
+
+    const wrongRoot = runHelper(["flush"], { CLAUDE_CONFIG_DIR: join(dir, "other-claude") });
+    expect(wrongRoot.status).toBe(1);
+    expect(wrongRoot.stdout).toContain("does not match recorded profile root");
+  });
+
+  it("serializes owner checks with the per-profile lock during login", () => {
+    const state = join(dir, "home", ".local", "state", "seshi");
+    const lock = join(state, "sandbox-profile.lock");
+    mkdirSync(lock, { recursive: true });
+    writeFileSync(join(lock, "pid"), `${process.pid}\n`);
+
+    const blocked = login(DEVICE, { PROFILE_LOCK_WAIT: "1" });
+    expect(blocked.status).toBe(1);
+    expect(blocked.stdout).toContain("could not acquire profile lock");
+    expect(existsSync(credFile(SERVER))).toBe(false);
+
+    writeFileSync(join(lock, "pid"), "999999\n");
+    const recovered = login(DEVICE, { PROFILE_LOCK_WAIT: "1" });
+    expect(recovered.status, recovered.stdout + recovered.stderr).toBe(0);
+    expect(existsSync(lock)).toBe(false);
+    expect(existsSync(credFile(SERVER))).toBe(true);
+  });
+
+  it.skipIf(typeof process.getuid === "function" && process.getuid() === 0)(
+    "returns nonzero when flush --moved-ok drains but cannot save the acknowledgment",
+    () => {
+      writeFileSync(credFile(SERVER), DEVICE);
+      profile(SERVER);
+      const state = join(dir, "home", ".local", "state", "seshi");
+      const profilePath = join(state, "sandbox-profile");
+      writeFileSync(profilePath, `${read(profilePath)}moved=${OTHER}\n`);
+      chmodSync(state, 0o555);
+      try {
+        const out = runHelper(["flush", "--moved-ok"], {});
+        expect(out.status).toBe(1);
+        expect(out.stdout).toContain(`every session the agents here wrote is on ${SERVER}`);
+        expect(out.stdout).toContain("could not save the --moved-ok acknowledgment");
+      } finally {
+        chmodSync(state, 0o755);
+      }
+    },
+  );
 });
 
 describe.skipIf(process.platform === "win32")("demo.sh reset", () => {
@@ -1812,6 +1934,33 @@ exit 0`,
     expect(lstatSync(credentials()).isSymbolicLink()).toBe(true);
     expect(read(realCreds)).not.toContain("localhost:17431");
     expect(read(realCreds)).toContain("keep.example.com:443");
+  });
+
+  it("refuses to edit a different credentials.yaml when XDG_CONFIG_HOME changed between run and reset", () => {
+    const xdgA = join(dir, "xdg-a");
+    const xdgB = join(dir, "xdg-b");
+    mkdirSync(join(xdgA, "sbx"), { recursive: true });
+    mkdirSync(join(xdgB, "sbx"), { recursive: true });
+    const credsA = join(xdgA, "sbx", "credentials.yaml");
+    const credsB = join(xdgB, "sbx", "credentials.yaml");
+    const yaml = "bindings:\n  seshi:\n    apiKey:\n      domains:\n        - localhost:17431\n";
+    writeFileSync(credsA, yaml);
+    writeFileSync(credsB, yaml);
+    record(`${BASE}binding=localhost:17431\nbinding_file=${credsA}\n`);
+
+    const wrong = reset({ XDG_CONFIG_HOME: xdgB });
+    expect(wrong.status).toBe(1);
+    expect(wrong.stderr).toContain("was recorded in");
+    expect(wrong.stderr).toContain(`XDG_CONFIG_HOME=${xdgA}`);
+    expect(read(credsB)).toBe(yaml);
+    expect(read(credsA)).toBe(yaml);
+    expect(runEnv()).toContain("binding=localhost:17431");
+    expect(runEnv()).toContain(`binding_file=${credsA}`);
+
+    const right = reset({ XDG_CONFIG_HOME: xdgA });
+    expect(right.status, right.stdout + right.stderr).toBe(0);
+    expect(read(credsA)).not.toContain("localhost:17431");
+    expect(read(credsB)).toBe(yaml);
   });
 
   it.skipIf(typeof process.getuid === "function" && process.getuid() === 0)(

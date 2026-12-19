@@ -110,15 +110,17 @@ taken over.
 **A failed flush keeps the sessions only until the next `demo.sh` or `demo.sh reset`.** When
 scene 9's flush fails, the demo stops and keeps the sandbox, whose disk holds the sessions it
 has not uploaded. Running `demo.sh` again, or `demo.sh reset`, removes that sandbox without
-flushing it again, and those sessions with it. Before either, restart the stopped demo server
-using the run's recorded values from `~/.seshi-demo/run.env` (`run_id`, `project`, `port`,
-`sandbox`):
+flushing it again, and those sessions with it. Before either, set `STATE` to the state directory
+used to start the failed run (`~/.seshi-demo` by default, or your `DEMO_STATE`), then restart the
+stopped demo server using the recorded values from `"$STATE/run.env"` (`run_id`, `project`,
+`port`, `sandbox`):
 
 ```sh
+STATE=${DEMO_STATE:-~/.seshi-demo}
 KIT_HOST_PORT=<port> docker compose -p <project> \
-  -f ~/.seshi-demo/run-<run_id>/docker/compose.yaml \
-  -f ~/.seshi-demo/run-<run_id>/docker/compose.demo.yaml \
-  --project-directory ~/.seshi-demo/run-<run_id>/docker up -d --wait
+  -f "$STATE/run-<run_id>/docker/compose.yaml" \
+  -f "$STATE/run-<run_id>/docker/compose.demo.yaml" \
+  --project-directory "$STATE/run-<run_id>/docker" up -d --wait
 ```
 
 Then run `sbx exec <sandbox> -- seshi-sandbox flush` until it exits 0, and only then clean up.
@@ -136,8 +138,8 @@ set openai --oauth`. `demo.sh` drives the Claude sandbox only.
 ## If something goes wrong
 
 - Scene 2 never signs in: `sbx exec <sandbox> -- seshi-sandbox status` and `sbx exec
-  <sandbox> -- seshi capture status` (`grep sandbox= ~/.seshi-demo/run.env` names `<sandbox>`) show
-  hook status, whether capture is on, the server, and the sign-in state.
+  <sandbox> -- seshi capture status` (`grep sandbox= "${DEMO_STATE:-~/.seshi-demo}/run.env"`
+  names `<sandbox>`) show hook status, whether capture is on, the server, and the sign-in state.
 - Scene 3 prints "Claude failed" or fails: sign Claude in again (`sbx exec -it <sandbox> claude`,
   then `/login`), then run `demo.sh` again.
 - Scene 4 times out: `sbx exec <sandbox> -- seshi capture status`. "Too short yet" means the

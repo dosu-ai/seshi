@@ -84,6 +84,26 @@ take_lock() {
   trap 'exit 130' INT TERM HUP
 }
 
+# Canonicalize a credentials.yaml path via its deepest existing ancestor directory.
+cred_identity() {
+  p=$1
+  tail=""
+  while [ ! -d "$p" ]; do
+    parent=$(dirname "$p")
+    [ "$parent" != "$p" ] || break
+    base=$(basename "$p")
+    tail="${base}${tail:+/$tail}"
+    p=$parent
+  done
+  if [ -d "$p" ]; then
+    p=$(cd "$p" && pwd -P)
+  fi
+  case "$p" in
+    /) printf '/%s' "$tail" ;;
+    *) printf '%s%s' "$p" "${tail:+/$tail}" ;;
+  esac
+}
+
 # This run's names. run() makes them; load_run() reads them back from run.env.
 RUN_ID=""
 RUN_DIR=""
@@ -92,6 +112,7 @@ PORT=$DEMO_PORT
 BOX=""
 BOX_ID=""
 BINDING=""
+BINDING_FILE=""
 TEMPLATES=""
 
 set_names() {
@@ -121,7 +142,7 @@ run_unset() {
 }
 # The things a run makes, as their keys in run.env. Each goes from the record on its own once it
 # is gone, so a record may hold any of them, or none.
-ITEMS="project sandbox sandbox_id binding templates"
+ITEMS="project sandbox sandbox_id binding binding_file templates"
 items_left() {
   for key in $ITEMS; do
     [ -z "$(run_get "$key")" ] || printf '%s ' "$key"
@@ -140,6 +161,7 @@ load_run() {
   BOX=$(run_get sandbox)
   BOX_ID=$(run_get sandbox_id)
   BINDING=$(run_get binding)
+  BINDING_FILE=$(run_get binding_file)
   TEMPLATES=$(run_get templates)
   printf '%s' "$RUN_ID" | grep -Eqx '[0-9a-f]{8}' || bad_record "run_id=$RUN_ID"
   printf '%s' "$PORT" | grep -Eqx '[0-9]{1,5}' || bad_record "port=$PORT"
@@ -153,6 +175,13 @@ load_run() {
   # demo.sh writes the sandbox's name before its id, and takes both off together.
   [ -z "$BOX_ID" ] || [ -n "$BOX" ] || bad_record "sandbox_id=$BOX_ID without sandbox="
   [ -z "$BINDING" ] || [ "$BINDING" = "localhost:$PORT" ] || bad_record "binding=$BINDING"
+  [ -z "$BINDING_FILE" ] || [ -n "$BINDING" ] || bad_record "binding_file=$BINDING_FILE without binding="
+  if [ -n "$BINDING_FILE" ]; then
+    case "$BINDING_FILE" in
+      /*/sbx/credentials.yaml) ;;
+      *) bad_record "binding_file=$BINDING_FILE" ;;
+    esac
+  fi
   for t in $TEMPLATES; do
     printf '%s' "$t" |
       grep -Eqx 'docker\.io/library/(sandbox-kit-assembled|sbx-kit-src):[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' ||
@@ -365,6 +394,12 @@ seshi_binding() {
 # Remove the run's binding domain, and only it.
 remove_binding() {
   [ -n "$BINDING" ] || return 0
+  if [ -n "$BINDING_FILE" ] &&
+    [ "$(cred_identity "$BINDING_FILE")" != "$(cred_identity "$SBX_CREDENTIALS")" ]; then
+    want_xdg=${BINDING_FILE%/sbx/credentials.yaml}
+    note "the seshi binding for $BINDING was recorded in $BINDING_FILE, not $SBX_CREDENTIALS; left the binding on the record (run reset with XDG_CONFIG_HOME=$want_xdg)"
+    return 1
+  fi
   listed=0
   binding_listed "$BINDING" || listed=$?
   if [ "$listed" = 1 ]; then
@@ -398,8 +433,9 @@ remove_binding() {
     fi
     ok "removed the seshi binding for $BINDING this run added (the rest of $SBX_CREDENTIALS is as it was)"
   fi
-  run_unset binding
+  run_unset binding binding_file
   BINDING=""
+  BINDING_FILE=""
 }
 # Remove the run's sandbox, and only if sbx still has it under the id it gave it at creation.
 remove_box() {
@@ -698,7 +734,9 @@ run() {
   binding_listed "$SANDBOX_HOST" || listed=$?
   if [ "$listed" = 1 ]; then
     BINDING=$SANDBOX_HOST
+    BINDING_FILE=$(cred_identity "$SBX_CREDENTIALS")
     run_set binding "$BINDING"
+    run_set binding_file "$BINDING_FILE"
   elif [ "$listed" != 0 ]; then
     fail "cannot read $SBX_CREDENTIALS to check whether $SANDBOX_HOST is already bound; fix its permissions before running demo.sh"
   fi
