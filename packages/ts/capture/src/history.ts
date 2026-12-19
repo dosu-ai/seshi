@@ -5,6 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
+import { dirname, isAbsolute, relative } from "node:path";
 import type { CaptureAgent, CaptureHost, TranscriptInfo } from "@seshi/kit";
 import { readFolders } from "./folders";
 import { placeOf } from "./place";
@@ -89,15 +90,18 @@ export function sessionHistory(
 
   const visited = new Set([self.session_id]);
   let parent = self.parent_session_id;
-  // The file the log below names for `parent`, when it names one.
+  // The log below `parent`'s, and the file it names for `parent`, when it names one.
+  let below = path;
   let named = parentFile(logged, parent);
   while (parent !== undefined && !visited.has(parent)) {
     visited.add(parent);
     const key = sessionKey(agent.name, parent);
     const known = state.sessions[key];
-    // A parent named by id alone may be recorded only under pi's other name, at its log.
+    // A parent named by id alone may be recorded only under pi's other name: at its log, when
+    // that is in a folder the log below is in too (one both share), not another with its id.
     const other = aliasKey(agent.name, parent);
-    const alias = other ? state.sessions[other]?.path : undefined;
+    const recorded = other ? state.sessions[other]?.path : undefined;
+    const alias = recorded && below && within(dirname(recorded), below) ? recorded : undefined;
     // Its log where it is now: a recorded path the file has since moved from is no record of it.
     // Looked for last, so a check that may not look (`locate`) finds what one that does finds.
     const log =
@@ -131,6 +135,7 @@ export function sessionHistory(
     if (known && entry !== known) parents.set(key, entry);
     put(key, entry);
     parent = entry.parent_session_id;
+    below = log;
     named = info?.session_id === entry.session_id ? parentFile(info, parent) : undefined;
   }
   return { session: self, state: view, parents, unreadable: false, parentLogs };
@@ -225,6 +230,12 @@ function logInfo(
 ): TranscriptInfo | undefined {
   const info = identifyFiled(agent, path, readHead(path), host);
   return info?.session_id === session.session_id ? info : undefined;
+}
+
+/** Whether `path` is in `dir` or a folder below it. */
+function within(dir: string, path: string): boolean {
+  const inside = relative(dir, path);
+  return !isAbsolute(inside) && !/^\.\.(?:[\\/]|$)/.test(inside);
 }
 
 /** The file `info` names for its parent, when that parent is `parent`. */

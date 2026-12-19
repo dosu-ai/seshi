@@ -126,6 +126,34 @@ describe("sessionHistory", () => {
     expect(keys("pi")).toEqual(["omp:mom", "pi:kid", "pi:mom"]);
   });
 
+  it("takes a parent named by id from pi's other name's log only in a folder both share", () => {
+    const at = (...parts: string[]) => join(dir, ...parts);
+    mkdirSync(at("omp", "root"), { recursive: true });
+    mkdirSync(at("pi"));
+    write(at("pi", "root.jsonl"), [{ id: "root", cwd: "/a" }]);
+    // Another log with its id, in Oh My Pi's own folder.
+    write(at("omp", "root.jsonl"), [{ id: "root", cwd: "/b" }]);
+    const omp = {
+      ...agent,
+      name: "omp",
+      locate: (id: string) => at("omp", `${id}.jsonl`),
+    } as CaptureAgent;
+    const state = emptyState();
+    state.sessions["pi:root"] = {
+      ...entry("root", { cwd: "/a", path: at("pi", "root.jsonl"), toggle: "off" }),
+      agent: "pi",
+    };
+    const parentOf = (kid: string, locate: boolean) => {
+      write(kid, [{ id: "kid", cwd: "/b", parent: "root" }]);
+      const history = sharedLogHistory(omp, host, state, entry("kid"), { path: kid, locate });
+      return history?.state.sessions["omp:root"]?.path;
+    };
+    expect(parentOf(at("omp", "root", "kid.jsonl"), true)).toBe(at("omp", "root.jsonl"));
+    expect(parentOf(at("omp", "root", "kid.jsonl"), false)).toBeUndefined();
+    // Beside it, in a folder both share.
+    expect(parentOf(at("pi", "kid.jsonl"), false)).toBe(at("pi", "root.jsonl"));
+  });
+
   it("looks for no log that is not where the state has it, unless asked to", () => {
     const locate = vi.fn(agent.locate);
     const pi = { ...agent, name: "pi", locate } as CaptureAgent;
