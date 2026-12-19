@@ -1671,6 +1671,7 @@ describe("devin-cloud source", () => {
     Object.assign(raw.sessions as Json, {
       "devin-y": "not an entry",
       "devin-z": { at: iso(T0), observed: [1, "acme/old"] },
+      "devin-v": { at: iso(T0), repos: "acme/one" },
       "devin-w": { excluded: true },
     });
     ctx.cursor = raw;
@@ -1685,6 +1686,7 @@ describe("devin-cloud source", () => {
         "devin-x": { at, excluded: "acme/secret" },
         "devin-a": { at, observed: ["acme/main", "acme/private"] },
         "devin-z": { at: iso(T0), observed: ["acme/old"] },
+        "devin-v": { at: iso(T0), observed: ["acme/one"] },
         "devin-w": { at: iso(0), excluded: "true" },
       },
       pending: [],

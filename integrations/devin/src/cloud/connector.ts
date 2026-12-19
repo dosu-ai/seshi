@@ -201,7 +201,7 @@ export function resetDevinCloud(cursor: Cursor | null): Cursor {
       continue;
     }
     const observed = [value.repos, value.observed]
-      .flatMap((list) => (Array.isArray(list) ? list : []))
+      .flatMap((list) => (Array.isArray(list) ? list : [list]))
       .filter((r): r is string => typeof r === "string");
     if (observed.length) sessions[id] = { at, observed: [...new Set(observed)] };
   }
