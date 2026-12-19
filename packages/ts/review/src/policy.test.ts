@@ -120,9 +120,10 @@ describe("loadPolicy", () => {
 
   it("pins the default policy's hash", async () => {
     // The seam itself leaves a policy's hash alone; only the default prompt's text moves it. It
-    // moved once here, from 807e750d…, when the default drop cases changed. Change it on purpose.
+    // moved from 807e750d… and then from 9398edab… when the default drop cases changed (the second
+    // time to name layoffs and terminations). Change it on purpose.
     const policy = await loadPolicy(one({}), { providers: fakes });
-    expect(policy.hash).toBe("9398edab445a366a29386e7558382db915795eec0715ad2eed74031cb073b489");
+    expect(policy.hash).toBe("81943c90fa71a7105d871d44d6260057cc67fbb0cfba09285f5e4aab84ce2249");
   });
 
   it("builds the decision prompt from drop_when and the redactor's categories", async () => {
