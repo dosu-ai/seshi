@@ -8,9 +8,10 @@
  * (`{"type": "agent-turn-complete", "thread-id", "turn-id", "cwd", …}`), not on stdin. Since
  * there is only one, the installer keeps whatever program was there by running it after seshi:
  * `notify = ["seshi", "hook", "codex", "notify", "--", <the old program>…]`. The rollouts are
- * also swept (F9.2), which catches turns that end without a notification. */
+ * also swept (F9.2), which catches turns that end without a notification. The plugin in
+ * `plugin/` captures on lifecycle hooks instead, since a plugin can't set `notify`. */
 
-import { existsSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
   applyFileChanges,
@@ -20,6 +21,7 @@ import {
   commandLine,
   expandTilde,
   type FileChange,
+  type HookCapture,
   type HookHandler,
   type InstallContext,
   type Installer,
@@ -54,6 +56,39 @@ export function codexDir(host: CaptureHost): string {
   return configured ? expandTilde(configured, host.home) : join(host.home, ".codex");
 }
 
+function threadCapture(payload: unknown, event: string): HookCapture {
+  const object = payloadObject(payload, AGENT);
+  const session = stringField(object, "session_id");
+  if (!session) throw new Error(`${AGENT}: ${event} has no session_id`);
+  const path = stringField(object, "transcript_path");
+  const cwd = stringField(object, "cwd");
+  return {
+    session_id: session,
+    ...(path ? { transcript_path: path } : {}),
+    ...(cwd ? { cwd } : {}),
+  };
+}
+
+/** The thread a rollout's file name ends in (`rollout-<time>-<thread id>.jsonl`). */
+function rolloutThread(path: string | undefined): string | undefined {
+  const name = path ? basename(path) : "";
+  return /^rollout-.+-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i.exec(name)?.[1];
+}
+
+/** Enough of a rollout for its `session_meta` line, often 20-30 KB. */
+function readStart(path: string, bytes = 256 * 1024): string {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(bytes);
+    return buffer.subarray(0, readSync(fd, buffer, 0, bytes, 0)).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 export const CODEX_HOOKS: readonly HookHandler[] = [
   {
     event: "notify",
@@ -66,6 +101,46 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
       const cwd = stringField(object, "cwd");
       return { captures: [{ session_id: thread, ...(cwd ? { cwd } : {}) }] };
     },
+  },
+  // The plugin's capture hooks, since a plugin can't set notify. Codex runs SubagentStop, not
+  // Stop, for a subagent; SessionEnd catches an interrupted last turn before the next sweep.
+  { event: "Stop", parse: (payload) => ({ captures: [threadCapture(payload, "Stop")] }) },
+  {
+    event: "SubagentStop",
+    parse(payload, host) {
+      const object = payloadObject(payload, AGENT);
+      const thread = stringField(object, "agent_id");
+      if (!thread) throw new Error(`${AGENT}: SubagentStop has no agent_id`);
+      // With no rollout named, the thread's own if it has one; with none, there is nothing to
+      // read (one written later is the sweep's).
+      const path = stringField(object, "agent_transcript_path") ?? locateRollout(thread, host);
+      if (!path) return { captures: [] };
+      const cwd = stringField(object, "cwd");
+      // `session_id` is the main session even for a subagent another one started; that one's
+      // rollout is `transcript_path`, the main session's for a subagent it started. The
+      // subagent's own rollout says best, then that; with neither, the main session is a
+      // stand-in.
+      const own = identifyRollout(path, readStart(path));
+      const root = stringField(object, "session_id");
+      const above = rolloutThread(stringField(object, "transcript_path"));
+      const parent =
+        own?.session_id === thread && own.parent_session_id
+          ? { parent_session_id: own.parent_session_id }
+          : above && above !== thread
+            ? { parent_session_id: above }
+            : root && root !== thread
+              ? { parent_session_id: root, parent_stand_in: true as const }
+              : {};
+      return {
+        captures: [
+          { session_id: thread, transcript_path: path, ...(cwd ? { cwd } : {}), ...parent },
+        ],
+      };
+    },
+  },
+  {
+    event: "SessionEnd",
+    parse: (payload) => ({ captures: [{ ...threadCapture(payload, "SessionEnd"), final: true }] }),
   },
   {
     // Codex's lifecycle hook (hooks.json): nothing to upload yet, but the notice of whether

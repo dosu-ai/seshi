@@ -24,7 +24,7 @@ import { bridgeRuntime, CAPTURE_COMMAND } from "@seshi/kit";
 
 export const PLUGIN_MARKER = "seshi:opencode-plugin";
 export const COMMAND_MARKER = "seshi:opencode-command";
-export const PLUGIN_VERSION = 6;
+export const PLUGIN_VERSION = 7;
 export const TUI_PLUGIN_MARKER = "seshi:opencode-tui-plugin";
 export const TUI_PLUGIN_VERSION = 4;
 
@@ -58,13 +58,16 @@ const server = async ({ client }) => {
       });
     } catch {}
   };
-  // Sessions seshi said it does not capture (turned off, paused, excluded): their turns are not
-  // read or handed over. /session-capture on, or a new OpenCode, asks again.
+  // Sessions seshi said it does not capture (turned off, paused, excluded), or did not say it
+  // does: their turns are not read or handed over until seshi's status line says they are.
+  // /session-capture on, or a new OpenCode, asks again.
   const notCaptured = new Set();
+  const starts = new Map();
   // Whether a session seshi said it does not capture still is not, from seshi's status line,
   // without reading the session: capture can be turned on where this plugin does not hear it
   // (the TUI plugin's /session-capture on, \`seshi capture on --session\`).
   const stillOff = async (id, cwd) => {
+    if (starts.has(id)) await starts.get(id);
     if (!notCaptured.has(id)) return false;
     const run = await seshi(
       ["statusline", "--agent", AGENT],
@@ -91,18 +94,29 @@ const server = async ({ client }) => {
       const properties = event.properties ?? {};
       if (event.type === "session.created") {
         const info = properties.info;
-        // A subagent's session is captured with its parent's: no toast for it. Not awaited: the
-        // session's first turn need not wait for seshi.
+        // A subagent's session is captured with its parent's: no toast for it. Not awaited here:
+        // an idle event waits for seshi's answer instead.
         if (!info?.id || info.parentID) return;
-        void seshi(
+        // An idle event (including a child's) can arrive before seshi answers: off until it does.
+        notCaptured.add(info.id);
+        const start = seshi(
           ["hook", AGENT, "SessionStart"],
           JSON.stringify({ session_id: info.id, cwd: info.directory }),
-        ).then(async (run) => {
-          for (const message of messages(run.stdout)) {
+        ).then((run) => {
+          if (starts.get(info.id) !== start) return;
+          const said = messages(run.stdout);
+          // Silence: another copy of this plugin was answered (seshi answers one), or seshi is
+          // missing. Not taken to mean captured.
+          if (said.length === 0) notCaptured.add(info.id);
+          for (const message of said) {
             heard(info.id, message);
-            await toast(message);
+            // The TUI may never answer. Idle waits only for the decision.
+            void toast(message);
           }
+        }).finally(() => {
+          if (starts.get(info.id) === start) starts.delete(info.id);
         });
+        starts.set(info.id, start);
         return;
       }
       if (event.type === "session.idle" && properties.sessionID) {
@@ -145,8 +159,10 @@ const server = async ({ client }) => {
       const said =
         messages(run.stdout)[0] ??
         "Session Capture could not be changed: seshi did not answer (is it installed and on this machine's PATH?)";
+      // A command's decision supersedes a still-running startup check.
+      if (said.includes("⏸") || said.includes("◉")) starts.delete(input.sessionID);
       heard(input.sessionID, said);
-      await toast(said);
+      void toast(said);
       output.parts.splice(0, output.parts.length, {
         type: "text",
         text: \`\${said}\\n\\n(seshi's /${CAPTURE_COMMAND} command already did this. Reply with one short sentence that says so, and do nothing else.)\`,
