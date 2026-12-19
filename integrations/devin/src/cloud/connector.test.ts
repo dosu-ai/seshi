@@ -676,6 +676,47 @@ describe("devin-cloud source", () => {
     expect(ctx.redactions.at(-1)).toBe("acme/api");
   });
 
+  test("a child is shown with the repository its parents name now", async () => {
+    const devin = new FakeDevin();
+    const g = devin.add("devin-g", { at: T0, repos: ["acme/g"] });
+    devin.add("devin-p", { at: T0 + 1000, updates: childUpdates("g") });
+    devin.add("devin-c1", { at: T0 + 2000, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    g.repos = ["acme/g2"];
+    devin.touch("devin-g", ctx.now);
+    devin.add("devin-c2", { at: ctx.now + 1000, updates: childUpdates("p") });
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => [e.session_key, e.repo])).toEqual([
+      ["devin-g", "github.com/acme/g"],
+      ["devin-p", "github.com/acme/g"],
+      ["devin-c1", "github.com/acme/g"],
+      ["devin-g", "github.com/acme/g2"],
+      ["devin-c2", "github.com/acme/g2"],
+    ]);
+  });
+
+  test("a parent whose repository an older version did not keep passes on none", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-g", { at: T0, repos: ["acme/g"] });
+    devin.add("devin-p", { at: T0 + 1000, repos: ["acme/p"], updates: childUpdates("g") });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    // What an older version writes back.
+    for (const entry of Object.values((ctx.cursor as Json).sessions as Record<string, Json>)) {
+      delete entry.repo;
+    }
+    devin.touch("devin-g", ctx.now);
+    devin.add("devin-c", { at: ctx.now + 1000, updates: childUpdates("p") });
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => [e.session_key, e.repo])).toEqual([
+      ["devin-g", "github.com/acme/g"],
+      ["devin-p", "github.com/acme/p"],
+      ["devin-g", "github.com/acme/g"],
+      ["devin-c", undefined],
+    ]);
+  });
+
   test("an unlisted parent is read for its repositories only when it is the member's", async () => {
     const devin = new FakeDevin();
     // Untouched for days: outside the first poll's lookback, so not listed.

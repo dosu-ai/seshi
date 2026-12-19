@@ -93,9 +93,9 @@ session `[capture] redact_tool_calls` names is stored with its tool calls redact
 
 - What you and Devin wrote, Devin's thinking, and each command, edit and Devin tool call with
   its result. A command's exit code is kept only as success or failure.
-- Its repository: the first one Devin names now, or for a child that names none, its parent's.
-  Devin names most as a bare `owner/name`, which is recorded as GitHub's
-  (`github.com/owner/name`).
+- Its repository: the first one Devin names, or for a child that names none, its parent's, as
+  the session is first stored with one; it keeps that one. Devin names most as a bare
+  `owner/name`, which is recorded as GitHub's (`github.com/owner/name`).
 - Under `devin` as the agent, owned by `svc:<source id>`, with the member's name, Devin user id
   and, when their messages carry it, email as claims.
 - Devin's notices (a welcome, ACU resets, its session analysis), each a system step, as local

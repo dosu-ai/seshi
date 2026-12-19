@@ -101,8 +101,9 @@ interface SessionEntry {
   excluded?: string;
   /** The repositories it names (its parent's too), which a child session it starts inherits. */
   repos?: string[];
-  /** The repository it is shown with: the first it names now, else its parent's. */
-  repo?: string;
+  /** The first repository it names, shown for it and for a child that names none; null when it
+   * names none. Unknown when an older version wrote the entry. */
+  repo?: string | null;
   /** Observations before a replay and its parents are settled. They count
    * for policy but cannot satisfy a child’s need to read its parent. */
   observed?: string[];
@@ -136,17 +137,10 @@ export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
   for (const [id, value] of Object.entries(raw.sessions)) {
     if (!isObject(value) || typeof value.at !== "string") throw problem(`session ${id}`);
     const entry: SessionEntry = { at: value.at };
-    for (const key of [
-      "seen",
-      "revision",
-      "excluded",
-      "parent",
-      "unread",
-      "waits",
-      "repo",
-    ] as const) {
+    for (const key of ["seen", "revision", "excluded", "parent", "unread", "waits"] as const) {
       if (typeof value[key] === "string") entry[key] = value[key] as string;
     }
+    if (typeof value.repo === "string" || value.repo === null) entry.repo = value.repo;
     if (typeof value.complete === "boolean") entry.complete = value.complete;
     if (typeof value.tries === "number") entry.tries = value.tries;
     if (typeof value.failures === "number") entry.failures = value.failures;
@@ -653,7 +647,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             }
             const named = namedRepos(replayed.updates, replayed.session);
             repos = [...new Set([...named, ...observed])];
-            repo = repoOf(named);
+            repo = repoOf(named) ?? null;
             // Its own repositories settle it before its parent is read.
             const by = ctx.excludedBy?.(matchable(repos));
             if (by !== undefined) return leaveOut(by);
@@ -665,20 +659,20 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             const entry: SessionEntry = { ...known, repos, at: ctx.now().toISOString() };
             delete entry.observed;
             delete entry.failures;
-            if (repo) entry.repo = repo;
-            else delete entry.repo;
+            entry.repo = repo;
             if (above !== undefined) entry.parent = above;
             else delete entry.parent;
             cursor.sessions[parent] = entry;
           }
-          let verdict: Verdict = { repos, repo };
+          let verdict: Verdict = { repos, repo: repo ?? undefined };
           if (above !== undefined) {
             const inherited = await parentVerdict(above, child, moved, new Set([...trail, parent]));
             verdict =
               "repos" in inherited
                 ? {
                     repos: [...new Set([...repos, ...inherited.repos])],
-                    repo: repo ?? inherited.repo,
+                    // Its own, else its parent's; none when an older version wrote it.
+                    repo: repo === null ? inherited.repo : repo,
                   }
                 : inherited;
           }
@@ -686,10 +680,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           // child can name. Keep the resolved policy even after its own
           // parent link is pruned or no longer readable.
           const resolved = cursor.sessions[parent];
-          if (resolved && "repos" in verdict) {
-            resolved.repos = verdict.repos;
-            if (verdict.repo) resolved.repo = verdict.repo;
-          }
+          if (resolved && "repos" in verdict) resolved.repos = verdict.repos;
           if (read && ("excluded" in verdict || "repos" in verdict)) {
             const by =
               "excluded" in verdict ? verdict.excluded : ctx.excludedBy?.(matchable(verdict.repos));
@@ -868,9 +859,8 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               continue;
             }
             entry.repos = repos;
-            const repo = repoOf(own) ?? inherited.repo;
-            if (repo) entry.repo = repo;
-            else delete entry.repo;
+            entry.repo = repoOf(own) ?? null;
+            const repo = entry.repo ?? inherited.repo;
             const keys = config.full_output ? linkedKeys(replay.updates) : [];
             const contents = new Map<string, string>();
             const oversized = new Set<string>();
