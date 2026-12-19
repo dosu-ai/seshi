@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  DEFAULT_MAX_INPUT_CHARS,
   DEFAULT_MAX_INPUT_TOKENS,
   decidesOnly,
   maxInputCharsOf,
@@ -8,6 +7,7 @@ import {
   type ReviewCategory,
   type ReviewPolicy,
   type ReviewProvider,
+  redactorInputCharsOf,
   resolveSteps,
 } from "@seshi/config";
 import { canonicalJson } from "@seshi/model";
@@ -67,7 +67,7 @@ export interface Policy {
   maxInputChars: number;
   /** Record text per redactor call: a flagged part longer than this is split before the redactor
    * sees it, so a decision model's long parts do not reach a redactor sized for shorter ones. */
-  redactorInputChars?: number;
+  redactorInputChars: number;
   decision: DecisionStep;
   redactor: PolicyStep & { categories: readonly ReviewCategory[] };
 }
@@ -137,12 +137,7 @@ export type DecisionModelFactory = (
 export function decisionModelFactory(fetcher?: typeof fetch): DecisionModelFactory {
   return (step, instructions, _policy, categories = DEFAULT_CATEGORIES, dropWhen = []) => {
     const kind = step.provider;
-    if (
-      kind !== "typesafe" &&
-      kind !== "openai-decisions" &&
-      kind !== "gemini-decisions" &&
-      kind !== "openrouter-decisions"
-    ) {
+    if (!decidesOnly(kind)) {
       throw new ReviewSetupError(`provider ${kind} is not a decision model`);
     }
     if (!step.base_url) throw new ReviewSetupError(`${kind} needs a base_url`);
@@ -309,7 +304,7 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
     onFailure: policy.on_failure,
     retries: policy.retries,
     maxInputChars: maxInputCharsOf(policy),
-    redactorInputChars: policy.max_input_chars ?? DEFAULT_MAX_INPUT_CHARS,
+    redactorInputChars: redactorInputCharsOf(policy),
     decision: {
       provider: decider,
       timeoutMs: steps.decision.timeout_ms,

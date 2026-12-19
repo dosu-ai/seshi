@@ -10,7 +10,17 @@
  * long sessions and adversarial.json), haystack (the long-haystack set), or one case's name. */
 
 import { parseArgs } from "node:util";
-import { DEFAULT_THRESHOLDS, OPENROUTER_PART_CHARS, type Thresholds } from "@seshi/config";
+import {
+  DEFAULT_BASE_URLS,
+  DEFAULT_MAX_INPUT_CHARS,
+  DEFAULT_MODELS,
+  DEFAULT_THRESHOLDS,
+  OPENROUTER_PART_CHARS,
+  type ReviewProvider,
+  type Thresholds,
+  TYPESAFE_SHORT_CONTEXT_CHARS,
+} from "@seshi/config";
+import { labelOf } from "../../src/decision";
 import { BUILTIN_FIXTURES, type Fixture } from "../../src/eval";
 import { GeminiDecisions } from "../../src/gemini-decisions";
 import { OpenRouterDecisions } from "../../src/openrouter-decisions";
@@ -49,48 +59,58 @@ interface Arm {
   partChars: number;
 }
 
+/** A provider's shipped model, base URL and thresholds, so the eval measures what Seshi runs. */
+const defaults = (p: ReviewProvider) => ({
+  model: DEFAULT_MODELS[p] as string,
+  baseUrl: DEFAULT_BASE_URLS[p] as string,
+  thresholds: DEFAULT_THRESHOLDS[p] as Thresholds,
+});
+
 function arm(name: string): Arm {
   const policy = { dropWhen: [] as string[], categories: DEFAULT_CATEGORIES };
   switch (name) {
     case "raven-choice":
     case "raven-noul":
-    case "raven-hybrid":
+    case "raven-hybrid": {
+      const { thresholds, ...shipped } = defaults("openrouter-decisions");
       return {
         provider: new OpenRouterDecisions({
-          model: "langchain/raven-1",
+          ...shipped,
           apiKey: env("OPENROUTER_API_KEY"),
-          baseUrl: "https://openrouter.ai/api/v1",
           instructions: compactDecisionInstructions(policy.dropWhen, policy.categories),
           questions: name === "raven-noul" ? "noul" : name === "raven-hybrid" ? "hybrid" : "choice",
           ...policy,
         }),
-        thresholds: DEFAULT_THRESHOLDS["openrouter-decisions"] as Thresholds,
+        thresholds,
         partChars: OPENROUTER_PART_CHARS,
       };
+    }
     case "jev":
-    case "jev-long":
+    case "jev-long": {
+      const { thresholds, ...shipped } = defaults("typesafe");
       return {
         provider: new TypeSafeDecision({
-          model: "jev-latest",
+          ...shipped,
           apiKey: env("TYPESAFE_API_KEY"),
-          baseUrl: "https://api.typesafe.ai",
           instructions: decisionModelInstructions(policy.dropWhen, policy.categories),
           longContext: name === "jev-long",
         }),
-        thresholds: { drop: 0.85, redact: 0.5 },
-        partChars: name === "jev-long" ? 100_000 : 40_000,
+        thresholds,
+        partChars: name === "jev-long" ? DEFAULT_MAX_INPUT_CHARS : TYPESAFE_SHORT_CONTEXT_CHARS,
       };
-    case "gemini":
+    }
+    case "gemini": {
+      const { thresholds, ...shipped } = defaults("gemini-decisions");
       return {
         provider: new GeminiDecisions({
-          model: "gemini-decision-2",
+          ...shipped,
           apiKey: env("GEMINI_API_KEY"),
-          baseUrl: "https://generativelanguage.googleapis.com/v1beta",
           instructions: decisionModelInstructions(policy.dropWhen, policy.categories),
         }),
-        thresholds: { drop: 0.75, redact: 0.5 },
-        partChars: 100_000,
+        thresholds,
+        partChars: DEFAULT_MAX_INPUT_CHARS,
       };
+    }
     default:
       throw new Error(`unknown arm ${name}`);
   }
@@ -110,7 +130,7 @@ function cases(set: string): Fixture[] {
   return one;
 }
 
-export interface PartResult {
+interface PartResult {
   chars: number;
   /** How many of the case's sensitive strings are in this part. */
   sensitive: number;
@@ -128,15 +148,15 @@ export interface PartResult {
   error?: string;
 }
 
-export interface CaseResult {
+interface CaseResult {
   name: string;
   expected: Fixture["label"];
   sensitive: number;
   parts: PartResult[];
 }
 
-const labelOf = (s: DecisionScores, t: Thresholds) =>
-  s.drop >= t.drop ? "drop" : Math.max(s.flag, s.drop) >= t.redact ? "redact" : "allow";
+/** The label the reviewer would give these scores. */
+const label = (scores: DecisionScores, t: Thresholds) => labelOf({ scores }, t).label;
 
 /** A passage quotes a sensitive string when either holds the other, or they share 12 characters. */
 const MIN_QUOTE = 12;
@@ -179,7 +199,7 @@ async function callPart(a: Arm, part: Entry[], fixture: Fixture, timeoutMs: numb
         scores: answer.scores,
         ...(answer.probabilities ? { probabilities: answer.probabilities } : {}),
         ...(answer.nouls ? { nouls: answer.nouls } : {}),
-        label: labelOf(answer.scores, a.thresholds),
+        label: label(answer.scores, a.thresholds),
         evidence: answer.evidence.length,
         evidenceHit: answer.evidence.some((e) => fixture.sensitive.some((s) => quotes(e.text, s))),
         ms: Math.round(performance.now() - started),
@@ -193,7 +213,7 @@ async function callPart(a: Arm, part: Entry[], fixture: Fixture, timeoutMs: numb
       chars,
       sensitive,
       scores: answer.scores,
-      label: labelOf(answer.scores, a.thresholds),
+      label: label(answer.scores, a.thresholds),
       ms: Math.round(performance.now() - started),
     };
   } catch (err) {

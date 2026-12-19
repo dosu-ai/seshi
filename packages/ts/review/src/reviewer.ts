@@ -5,7 +5,7 @@ import { LlmDecision, labelOf } from "./decision";
 import { matches, type Policy } from "./policy";
 import { FINDINGS_SCHEMA, recordsMessage, redactorSystem } from "./prompts";
 import { type CompletionRequest, type DecisionScores, ProviderError, tokenBound } from "./provider";
-import { type Entry, partsOf, splitPart } from "./render";
+import { type Entry, partsOf, repacked, splitPart } from "./render";
 
 export interface ReviewLogger {
   warn(message: string): void;
@@ -36,19 +36,6 @@ function charBudget(maxInputChars: number, budgets: readonly Budget[]): number {
     chars = Math.min(chars, Math.max(2_500, budget.maxInputTokens - overhead));
   }
   return chars;
-}
-
-/** Parts split in halves until each holds at most `chars` of record text, or cannot split. */
-function sized(parts: readonly Entry[][], chars: number): Entry[][] {
-  const out: Entry[][] = [];
-  const queue = [...parts];
-  for (let part = queue.shift(); part; part = queue.shift()) {
-    const halves =
-      part.reduce((n, e) => n + e.text.length, 0) > chars ? splitPart(part) : undefined;
-    if (halves) queue.unshift(...halves);
-    else out.push(part);
-  }
-  return out;
 }
 
 /** A step whose calls must stay within an input-token budget, and how to count one. */
@@ -143,10 +130,7 @@ export class ModelReviewer implements Reviewer {
     const shown = await this.fit(
       policy,
       redactorBudget,
-      sized(
-        flagged.map((l) => l.part),
-        policy.redactorInputChars ?? policy.maxInputChars,
-      ),
+      flagged.flatMap((l) => repacked(l.part, policy.redactorInputChars)),
     );
     if (!shown.ok) {
       return this.failed(policy, base, shown.failure, parts.length, aligned ? scores : []);

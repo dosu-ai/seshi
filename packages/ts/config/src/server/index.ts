@@ -250,6 +250,7 @@ export {
   type ReviewProvider,
   type ReviewSection,
   type ReviewStepConfig,
+  redactorInputCharsOf,
   resolveSteps,
   reviewPromptFiles,
   reviewSection,

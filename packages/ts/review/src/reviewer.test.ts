@@ -39,6 +39,7 @@ function policy(
     onFailure: "drop",
     retries: 3,
     maxInputChars: 100_000,
+    redactorInputChars: 100_000,
     decision: { provider: new LlmDecision(decision, "judge", 100), timeoutMs: 1_000 },
     redactor: {
       provider: redactor,

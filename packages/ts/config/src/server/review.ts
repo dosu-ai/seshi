@@ -295,6 +295,12 @@ export function maxInputCharsOf(policy: ReviewPolicy): number {
   return DEFAULT_MAX_INPUT_CHARS;
 }
 
+/** Record text per redactor call: the policy's, else the default, so a decision model's longer
+ * default parts are split again before the redactor sees them. */
+export function redactorInputCharsOf(policy: ReviewPolicy): number {
+  return policy.max_input_chars ?? DEFAULT_MAX_INPUT_CHARS;
+}
+
 /** The prompt files review policies read: what `server.watch_config` watches besides the
  * config file and the rule packs. */
 export function reviewPromptFiles(review: { policies: readonly ReviewPolicy[] }): string[] {

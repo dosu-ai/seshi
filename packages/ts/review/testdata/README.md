@@ -51,5 +51,5 @@ Made-up sessions used to evaluate `openrouter-decisions` (raven-1) against other
   characters of Seshi's own source at a fixed commit, with a needle at the start, middle or end)
   deterministically, so the large files are not checked in.
 - `run.ts`: sends a set to a live provider and writes per-part scores, labels, latency and token
-  counts (counts of sensitive strings, never the strings). Arms: `--arm raven-choice|raven-noul|raven-hybrid|jev|jev-long`.
+  counts (counts of sensitive strings, never the strings). Arms: `--arm raven-choice|raven-noul|raven-hybrid|jev|jev-long|gemini`.
   It reads its key from the environment; it calls the real API.

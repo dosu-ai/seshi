@@ -15,7 +15,6 @@
 
 import type { ReviewCategory } from "@seshi/config";
 import {
-  DECISION_LABELS,
   type DecisionLabel,
   HR_DROP_QUESTION,
   LABEL_DESCRIPTIONS,
@@ -34,6 +33,8 @@ import {
   originOf,
   ProviderError,
   postDecision,
+  probabilitiesOf,
+  recordOf,
   refusal,
   scoredAnswer,
 } from "./provider";
@@ -210,6 +211,8 @@ export function messagesOf(entries: readonly Entry[]): Message[] {
   return out;
 }
 
+const NONE = { redact: 0, drop: 0 };
+
 export class OpenRouterDecisions implements DecisionProvider {
   readonly kind = "openrouter-decisions";
   readonly model: string;
@@ -250,10 +253,8 @@ export class OpenRouterDecisions implements DecisionProvider {
       ),
     );
     const answers = recordOf(body?.answers);
-    const model = typeof body?.model === "string" && body.model !== "" ? body.model : undefined;
     const usage = recordOf(body?.usage);
     const base = {
-      ...(model ? { model } : {}),
       ...(usage
         ? {
             usage: {
@@ -290,17 +291,17 @@ export class OpenRouterDecisions implements DecisionProvider {
       }
       nouls[key] = p;
     }
-    const chosen = probabilities
-      ? (scoredAnswer(probabilities, undefined).scores as DecisionScores)
-      : undefined;
+    // The choice's scores and model, when asked; a drop_ answer raises drop, any answer flag.
+    const { scores: chosen, ...model } = scoredAnswer(probabilities ?? NONE, body?.model);
     const drop = Math.max(
       chosen?.drop ?? 0,
-      ...Object.keys(nouls)
-        .filter((k) => k.startsWith("drop_"))
-        .map((k) => nouls[k] ?? 0),
+      ...Object.entries(nouls)
+        .filter(([k]) => k.startsWith("drop_"))
+        .map(([, p]) => p),
     );
-    const flag = Math.max(drop, chosen?.flag ?? 0, ...Object.values(nouls));
+    const flag = Math.max(chosen?.flag ?? 0, ...Object.values(nouls));
     return {
+      ...model,
       scores: { flag, drop },
       ...(probabilities ? { probabilities } : {}),
       ...(Object.keys(nouls).length > 0 ? { nouls } : {}),
@@ -308,12 +309,6 @@ export class OpenRouterDecisions implements DecisionProvider {
       ...base,
     };
   }
-}
-
-function recordOf(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 function evidenceOf(question: string, raw: unknown): Evidence[] {
@@ -324,16 +319,4 @@ function evidenceOf(question: string, raw: unknown): Evidence[] {
       ? [{ question, text: r.text, score: typeof r.score === "number" ? r.score : 0 }]
       : [];
   });
-}
-
-/** `{allow, redact, drop}` with each label and nothing else, each a probability in [0, 1];
- * anything else is null. */
-function probabilitiesOf(raw: unknown): Record<DecisionLabel, number> | null {
-  const entries = Object.entries(recordOf(raw) ?? {});
-  if (entries.length !== DECISION_LABELS.length) return null;
-  for (const [key, probability] of entries) {
-    if (!(DECISION_LABELS as readonly string[]).includes(key)) return null;
-    if (typeof probability !== "number" || !(probability >= 0 && probability <= 1)) return null;
-  }
-  return Object.fromEntries(entries) as Record<DecisionLabel, number>;
 }
