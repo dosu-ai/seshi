@@ -1,5 +1,10 @@
 import type { Fetch } from "@seshi/model";
-import { type AwsCredentialSource, isAwsEndpoint, roleCredentials } from "./aws-credentials";
+import {
+  type AwsCredentialSource,
+  envAwsCredentials,
+  isAwsEndpoint,
+  roleCredentials,
+} from "./aws-credentials";
 import { FetchS3Client, S3HttpError } from "./s3-fetch";
 import {
   AccessDenied,
@@ -85,17 +90,7 @@ export class S3Store implements Store {
     this.url = `${scheme}://${this.bucket}${this.prefix ? `/${this.prefix}` : ""}`;
 
     const env = options.env ?? process.env;
-    const fromEnv =
-      scheme === "r2" && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY
-        ? { accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY }
-        : {};
-    const credentials: Partial<S3Credentials> = options.credentials ?? fromEnv;
-    const accessKeyId = credentials.accessKeyId ?? env.S3_ACCESS_KEY_ID ?? env.AWS_ACCESS_KEY_ID;
-    const secretAccessKey =
-      credentials.secretAccessKey ?? env.S3_SECRET_ACCESS_KEY ?? env.AWS_SECRET_ACCESS_KEY;
-    const sessionToken =
-      credentials.sessionToken ??
-      (options.credentials ? undefined : (env.S3_SESSION_TOKEN ?? env.AWS_SESSION_TOKEN));
+    const staticCreds = options.credentials ?? envAwsCredentials(env, { scheme });
     const endpoint =
       options.endpoint ??
       (scheme === "r2" && options.accountId
@@ -104,8 +99,8 @@ export class S3Store implements Store {
     const aws = scheme === "s3" && isAwsEndpoint(endpoint);
     this.provider = aws ? "aws-s3" : "s3-compatible";
     let signWith: AwsCredentialSource | S3Credentials;
-    if (accessKeyId && secretAccessKey) {
-      signWith = { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) };
+    if (staticCreds) {
+      signWith = staticCreds;
     } else {
       // A role's keys are for AWS: an S3-compatible service is never sent them.
       const role = aws ? roleCredentials(env, { fetch: options.fetch }) : undefined;
@@ -115,7 +110,7 @@ export class S3Store implements Store {
             scheme === "r2"
               ? "R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY in the environment"
               : aws
-                ? "AWS_* / S3_* in the environment, or an ECS task role or EC2 instance role"
+                ? "AWS_* / S3_* in the environment, or an ECS task role, EKS Pod Identity, or EC2 instance role"
                 : `AWS_* / S3_* in the environment; a role's keys are not sent to ${endpoint}`
           })`,
         );

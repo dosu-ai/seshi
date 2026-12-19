@@ -241,7 +241,7 @@ describe("redaction packs", () => {
     const server = await listening({ SESHI_REDACTION__PACKS: `${a},${b}` });
     try {
       expect(server.out).toMatch(
-        /redaction: packs legacy \(from .*a\.json, .*b\.json\) on top of the built-in rules seshi\/rules\/4; rule set [0-9a-f]{12}/,
+        /redaction: packs legacy \(from .*a\.json, .*b\.json\) on top of the built-in rules seshi\/rules\/5; rule set [0-9a-f]{12}/,
       );
     } finally {
       await server.stop();
@@ -565,6 +565,7 @@ describe("serveSettings", () => {
         max_otlp_inflated_bytes: 256 * 1024 * 1024,
         max_concurrent_ingest: 8,
         max_ingest_bytes: 512 * 1024 * 1024,
+        max_tool_chars: 1_048_576,
       },
     });
   });

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   AwsCredentialsError,
   containerCredentials,
+  describeAwsCredentialSource,
+  envAwsCredentials,
   instanceCredentials,
   isAwsEndpoint,
   roleCredentials,
@@ -331,6 +333,224 @@ describe("an EC2 instance's credentials (IMDSv2)", () => {
 
   it("are not looked for when instance metadata is turned off", () => {
     expect(instanceCredentials({ AWS_EC2_METADATA_DISABLED: "true" })).toBeUndefined();
+  });
+
+  it("retries once on a transient 503 from IMDSv2", async () => {
+    let tokenCalls = 0;
+    const { seen, fetch } = recorder(({ method, url }) => {
+      if (method === "PUT" && url.endsWith("/latest/api/token")) {
+        tokenCalls++;
+        return tokenCalls === 1
+          ? new Response("busy", { status: 503 })
+          : new Response("session-ok\n");
+      }
+      if (url.endsWith("/security-credentials/")) return new Response("seshi-role\n");
+      return keys("ASIARETRY", at(60 * MINUTE));
+    });
+    const source = instanceCredentials({}, { fetch, now: () => NOW, retryDelayMs: 0 });
+    expect((await source?.())?.accessKeyId).toBe("ASIARETRY");
+    expect(seen.filter((s) => s.method === "PUT")).toHaveLength(2);
+  });
+
+  it("keeps serving unexpired cached credentials when a renewal fails transiently, backs off before retrying, and fails once expired", async () => {
+    const time = clock();
+    let fail = false;
+    let issued = 0;
+    const { seen, fetch } = recorder(({ method, url }) => {
+      if (fail) return new Response("imds blip", { status: 503 });
+      if (method === "PUT") return new Response(`session-${++issued}`);
+      if (url.endsWith("/security-credentials/")) return new Response("seshi-role\n");
+      return keys(`ASIA${issued}`, new Date(time.now().getTime() + 60 * MINUTE).toISOString());
+    });
+    const source = instanceCredentials({}, { fetch, now: time.now, retryDelayMs: 0 });
+    expect((await source?.())?.accessKeyId).toBe("ASIA1");
+
+    // Inside the 5-minute renewal window, still unexpired: transient failure returns cached ASIA1
+    // and backs off for 30s instead of hammering IMDS on every subsequent call.
+    time.advance(56 * MINUTE);
+    fail = true;
+    const beforeBurst = seen.length;
+    expect((await source?.())?.accessKeyId).toBe("ASIA1");
+    const afterFirstFail = seen.length;
+    expect(afterFirstFail).toBeGreaterThan(beforeBurst);
+    expect((await source?.())?.accessKeyId).toBe("ASIA1");
+    expect((await source?.())?.accessKeyId).toBe("ASIA1");
+    expect(seen.length).toBe(afterFirstFail);
+
+    // After the 30s cooldown, once IMDS recovers, the next call picks up fresh ASIA2.
+    time.advance(31 * 1000);
+    fail = false;
+    expect((await source?.())?.accessKeyId).toBe("ASIA2");
+
+    // An already-expired refresh response must not replace still-valid cached credentials,
+    // and must be rejected when no valid cached credentials exist.
+    const expClock = clock();
+    let expCalls = 0;
+    const expiredSource = instanceCredentials(
+      {},
+      {
+        fetch: async (url, init) => {
+          if (init?.method === "PUT") return new Response("s");
+          if (url.endsWith("/security-credentials/")) return new Response("seshi-role\n");
+          expCalls++;
+          if (expCalls === 1) {
+            return keys(
+              "ASIA-GOOD",
+              new Date(expClock.now().getTime() + 60 * MINUTE).toISOString(),
+            );
+          }
+          return keys("ASIA-EXPIRED", new Date(expClock.now().getTime() - 60_000).toISOString());
+        },
+        now: expClock.now,
+        retryDelayMs: 0,
+      },
+    );
+    expect((await expiredSource?.())?.accessKeyId).toBe("ASIA-GOOD");
+    expClock.advance(56 * MINUTE);
+    // Inside the 5-minute window: expired refresh is ignored, ASIA-GOOD stays cached with cooldown.
+    expect((await expiredSource?.())?.accessKeyId).toBe("ASIA-GOOD");
+    expect(expCalls).toBe(2);
+    expect((await expiredSource?.())?.accessKeyId).toBe("ASIA-GOOD");
+    expect(expCalls).toBe(2);
+
+    // Past expiry: a failed renewal must throw instead of returning expired keys.
+    time.advance(61 * MINUTE);
+    fail = true;
+    await expect(source?.()).rejects.toThrow(/503: imds blip/);
+  });
+});
+
+describe("envAwsCredentials", () => {
+  it("resolves R2_*, S3_*, then AWS_* without mixing session tokens across prefixes", () => {
+    expect(
+      envAwsCredentials(
+        {
+          R2_ACCESS_KEY_ID: "rk",
+          R2_SECRET_ACCESS_KEY: "rs",
+          AWS_SESSION_TOKEN: "aws-tok",
+          S3_SESSION_TOKEN: "s3-tok",
+        },
+        { scheme: "r2" },
+      ),
+    ).toEqual({ accessKeyId: "rk", secretAccessKey: "rs" });
+
+    expect(
+      envAwsCredentials({
+        S3_ACCESS_KEY_ID: "sk",
+        S3_SECRET_ACCESS_KEY: "ss",
+        AWS_SESSION_TOKEN: "aws-tok",
+      }),
+    ).toEqual({ accessKeyId: "sk", secretAccessKey: "ss" });
+
+    expect(
+      envAwsCredentials({
+        S3_ACCESS_KEY_ID: "sk",
+        S3_SECRET_ACCESS_KEY: "ss",
+        S3_SESSION_TOKEN: "s3-tok",
+        AWS_SESSION_TOKEN: "aws-tok",
+      }),
+    ).toEqual({ accessKeyId: "sk", secretAccessKey: "ss", sessionToken: "s3-tok" });
+
+    expect(
+      envAwsCredentials({
+        AWS_ACCESS_KEY_ID: "ak",
+        AWS_SECRET_ACCESS_KEY: "as",
+        AWS_SESSION_TOKEN: "aws-tok",
+        S3_SESSION_TOKEN: "s3-tok",
+      }),
+    ).toEqual({ accessKeyId: "ak", secretAccessKey: "as", sessionToken: "aws-tok" });
+
+    expect(envAwsCredentials({})).toBeUndefined();
+  });
+
+  it("refuses half-set key pairs instead of silently falling through to a role", () => {
+    expect(() => envAwsCredentials({ R2_ACCESS_KEY_ID: "rk" }, { scheme: "r2" })).toThrow(
+      /R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY/,
+    );
+    expect(() => envAwsCredentials({ S3_ACCESS_KEY_ID: "sk" })).toThrow(
+      /S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY/,
+    );
+    expect(() => envAwsCredentials({ AWS_ACCESS_KEY_ID: "ak" })).toThrow(
+      /AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY/,
+    );
+    expect(() => envAwsCredentials({ AWS_SECRET_ACCESS_KEY: "as" })).toThrow(
+      /AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY/,
+    );
+  });
+});
+
+describe("describeAwsCredentialSource", () => {
+  it("identifies config, env, container, IMDSv2, and misconfigured sources", () => {
+    expect(
+      describeAwsCredentialSource({ scheme: "s3", hasConfigCredentials: true, env: {} }),
+    ).toEqual({
+      source: "config ([store.credentials])",
+      status: "ok",
+    });
+    expect(
+      describeAwsCredentialSource({
+        scheme: "s3",
+        env: { AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/x" },
+      }),
+    ).toEqual({
+      source: "ECS task role (AWS_CONTAINER_CREDENTIALS_RELATIVE_URI)",
+      status: "ok",
+    });
+    expect(
+      describeAwsCredentialSource({
+        scheme: "s3",
+        env: { AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.23/v1/credentials" },
+      }),
+    ).toEqual({
+      source: "container credentials / EKS Pod Identity (AWS_CONTAINER_CREDENTIALS_FULL_URI)",
+      status: "ok",
+    });
+    expect(describeAwsCredentialSource({ scheme: "s3", env: {} })).toEqual({
+      source: "EC2 instance role (IMDSv2)",
+      status: "ok",
+    });
+    expect(
+      describeAwsCredentialSource({
+        scheme: "s3",
+        env: { AWS_WEB_IDENTITY_TOKEN_FILE: "/var/run/token" },
+      }).status,
+    ).toBe("fail");
+    expect(
+      describeAwsCredentialSource({
+        scheme: "s3",
+        env: { AWS_ACCESS_KEY_ID: "only-id" },
+      }).status,
+    ).toBe("fail");
+    expect(
+      describeAwsCredentialSource({
+        scheme: "s3",
+        endpoint: "http://127.0.0.1:9000",
+        env: {},
+      }).status,
+    ).toBe("fail");
+    expect(
+      describeAwsCredentialSource({
+        scheme: "s3",
+        env: { AWS_EC2_METADATA_DISABLED: "true" },
+      }).status,
+    ).toBe("fail");
+    expect(
+      describeAwsCredentialSource({
+        scheme: "s3",
+        env: { AWS_DEFAULT_PROFILE: "corp" },
+      }),
+    ).toMatchObject({
+      source: "AWS_DEFAULT_PROFILE (corp)",
+      status: "fail",
+      detail: expect.stringContaining("AWS_DEFAULT_PROFILE"),
+    });
+    expect(
+      describeAwsCredentialSource({
+        scheme: "s3",
+        env: { AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://evil.example/creds" },
+      }).status,
+    ).toBe("fail");
+    expect(envAwsCredentials({ AWS_ACCESS_KEY_ID: "   " })).toBeUndefined();
   });
 });
 

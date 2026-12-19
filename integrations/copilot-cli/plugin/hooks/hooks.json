@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "hooks": {
+    "Stop": [
+      {
+        "type": "command",
+        "bash": "seshi hook copilot-cli Stop",
+        "powershell": "& seshi hook copilot-cli Stop",
+        "timeoutSec": 30
+      }
+    ],
+    "SubagentStop": [
+      {
+        "type": "command",
+        "bash": "seshi hook copilot-cli SubagentStop",
+        "powershell": "& seshi hook copilot-cli SubagentStop",
+        "timeoutSec": 30
+      }
+    ],
+    "PreCompact": [
+      {
+        "type": "command",
+        "bash": "seshi hook copilot-cli PreCompact",
+        "powershell": "& seshi hook copilot-cli PreCompact",
+        "timeoutSec": 30
+      }
+    ],
+    "SessionEnd": [
+      {
+        "type": "command",
+        "bash": "seshi hook copilot-cli SessionEnd",
+        "powershell": "& seshi hook copilot-cli SessionEnd",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}

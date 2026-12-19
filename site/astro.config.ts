@@ -10,17 +10,21 @@ import pages from "./src/generated/pages.json" with { type: "json" };
 import sidebar from "./src/generated/sidebar.json" with { type: "json" };
 
 const siteUrl = `${SITE.origin}${SITE.base}/`;
-// llms-small.txt holds the home page, the overview and the pages for using seshi; the groups for
-// running and building on a server are each a set of their own, and all are in llms-full.txt.
-const userGroup = "Using it";
-if (!sidebar.some((group) => group.label === userGroup)) {
-  throw new Error(`docs/README.md has no "${userGroup}" section for llms-small.txt`);
+// llms-small.txt holds the home page, the overview, and the core user guides; deployment,
+// security, integration, and developer reference groups are each exposed as separate sets,
+// and every page is included in llms-full.txt.
+const userGroupLabels = ["Get started", "Search and AI"] as const;
+const userGroups = new Set<string>(userGroupLabels);
+for (const label of userGroupLabels) {
+  if (!sidebar.some((group) => group.label === label)) {
+    throw new Error(`docs/README.md is missing "${label}" required for llms-small.txt`);
+  }
 }
-const referenceGroups = sidebar.filter((group) => group.label !== userGroup);
+const referenceGroups = sidebar.filter((group) => !userGroups.has(group.label));
 const description =
-  "Capture, redact, store and search coding-agent sessions, in your own storage.";
+  "Capture, redact, store, and search coding-agent sessions in your own object storage.";
 const dosu = { "@type": "Organization", name: "Dosu", url: "https://dosu.dev" };
-// What search engines and answer engines read about the site and the tool it documents.
+// Structured metadata for search engines and answer engines.
 const structuredData = {
   "@context": "https://schema.org",
   "@graph": [
@@ -28,7 +32,7 @@ const structuredData = {
       "@type": "WebSite",
       "@id": `${siteUrl}#website`,
       url: siteUrl,
-      name: "seshi docs",
+      name: "Seshi Docs",
       description,
       inLanguage: "en",
       publisher: dosu,
@@ -39,7 +43,7 @@ const structuredData = {
       "@id": `${siteUrl}#software`,
       name: "seshi",
       description:
-        "An open source toolkit that captures a team's coding-agent sessions, redacts them, and keeps them in the team's own storage, where people and agents can search them.",
+        "Open-source CLI, capture hooks, and server that capture coding-agent sessions, redact secrets, and store searchable traces in your own object storage.",
       applicationCategory: "DeveloperApplication",
       operatingSystem: "macOS, Linux, Windows",
       url: siteUrl,
@@ -73,7 +77,10 @@ export default defineConfig({
         { tag: "meta", attrs: { property: "og:image:height", content: "630" } },
         {
           tag: "meta",
-          attrs: { property: "og:image:alt", content: "seshi: Every session has a thread." },
+          attrs: {
+            property: "og:image:alt",
+            content: "Seshi documentation: capture, redact, store, and search coding-agent sessions.",
+          },
         },
         { tag: "meta", attrs: { name: "twitter:image", content: `${siteUrl}og.png` } },
         {
@@ -85,24 +92,32 @@ export default defineConfig({
       // Links each page to its Markdown copy (src/route-data.ts).
       routeMiddleware: "./src/route-data.ts",
       components: {
+        Header: "./src/components/Header.astro",
         Hero: "./src/components/Hero.astro",
+        PageTitle: "./src/components/PageTitle.astro",
         SiteTitle: "./src/components/SiteTitle.astro",
-        SocialIcons: "./src/components/SocialIcons.astro",
+        TableOfContents: "./src/components/TableOfContents.astro",
       },
-      // Code sits on a night-ink panel in both themes, like a terminal.
+      // Dark terminal code blocks in both themes for consistent contrast.
       expressiveCode: {
         themes: ["github-dark-default"],
         styleOverrides: {
-          borderColor: "var(--seshi-rule)",
-          borderRadius: "8px",
-          codeBackground: "#10151f",
+          borderColor: "var(--seshi-code-border)",
+          borderRadius: "10px",
+          codeBackground: "#0f1420",
           codeFontFamily: "var(--__sl-font-mono)",
+          codeFontSize: "0.845rem",
+          codeLineHeight: "1.6",
+          codePaddingBlock: "0.95rem",
+          codePaddingInline: "1.1rem",
           frames: {
-            editorActiveTabBackground: "#10151f",
-            editorTabBarBackground: "#1d2433",
-            frameBoxShadowCssValue: "none",
-            terminalBackground: "#10151f",
-            terminalTitlebarBackground: "#1d2433",
+            editorActiveTabBackground: "#0f1420",
+            editorTabBarBackground: "#171e2d",
+            editorTabBarBorderBottomColor: "#242e42",
+            frameBoxShadowCssValue: "0 1px 2px rgba(0, 0, 0, 0.08)",
+            terminalBackground: "#0f1420",
+            terminalTitlebarBackground: "#171e2d",
+            terminalTitlebarBorderBottomColor: "#242e42",
           },
         },
       },
@@ -129,7 +144,7 @@ export default defineConfig({
         starlightLlmsTxt({
           projectName: "seshi",
           details: [
-            `seshi is one binary: the server, the CLI, and the hooks that capture coding-agent sessions. The pages come from docs/ in ${SITE.repo}.`,
+            `Seshi is a single binary containing the CLI, capture hooks, and HTTP server. Documentation source files live in docs/ in ${SITE.repo}.`,
             forAgents(siteUrl),
             pageList(pages, siteUrl),
           ].join("\n\n"),
@@ -140,7 +155,9 @@ export default defineConfig({
             description: `the pages under "${group.label}": ${group.items.join(", ")}`,
           })),
         }),
-        starlightLinksValidator(),
+        starlightLinksValidator({
+          exclude: [`${SITE.base}/api`, `${SITE.base}/api/**`],
+        }),
       ],
     }),
   ],

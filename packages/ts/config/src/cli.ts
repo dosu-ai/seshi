@@ -153,9 +153,9 @@ export const cliConfigSchema = z
       .describe("Terminal colours (B1.4): auto detects the background."),
     keychain: z
       .boolean()
-      .default(true)
+      .default(false)
       .describe(
-        "Keep credentials in the OS keychain (F8.2). false keeps them in credentials.json (mode 0600) next to this file, for machines whose keychain prompts, hangs or is absent.",
+        "Keep credentials in credentials.json (mode 0600) next to this file by default. Set true to use the OS keychain with the file as fallback.",
       ),
     capture: z
       .strictObject({

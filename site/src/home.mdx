@@ -1,30 +1,33 @@
 ---
 title: Documentation
-description: seshi is an open source toolkit that captures your team's coding-agent sessions, redacts them, and keeps them in your own storage, where people and agents can search them.
+description: Capture, redact, store, and search coding-agent sessions in your own object storage.
 template: splash
-# Hero links carry the base path (site.config.ts), which the links validator checks.
+# Hero links carry the base path (site.config.ts), which starlight-links-validator checks.
 editUrl: false
 hero:
-  title: Every session has a thread.
-  tagline: seshi captures your team's coding-agent sessions, takes the secrets out, and keeps them in your own bucket, where people and agents can search them.
+  title: Seshi documentation
+  tagline: Capture, redact, store, and search coding-agent sessions in your own object storage.
   actions:
-    - text: Install seshi
+    - text: Get started
       link: /seshi/install/
       variant: primary
-    - text: Set it up with your coding agent
+    - text: API reference
+      link: /seshi/api/
+      variant: minimal
+    - text: Agent-guided setup
       link: /seshi/agent-setup/
       variant: minimal
 ---
 
+import AgentResources from "../../components/AgentResources.astro";
+import DocsDirectory from "../../components/DocsDirectory.astro";
 import SessionPath from "../../components/SessionPath.astro";
 import WhereToStart from "../../components/WhereToStart.astro";
 
 <WhereToStart />
 
-## For coding agents
-
-- **Set seshi up with your agent.** In Claude Code, `/plugin install seshi --marketplace dosu-ai/seshi`, then `/seshi:setup`. Any other agent can follow [the setup instructions](/seshi/agent-setup/) itself.
-- **Let agents read your team's sessions.** [`seshi mcp`](/seshi/agents/) gives them four read-only tools: `list_sessions`, `search`, `read_session` and `sql`.
-- **Hand an agent the docs.** [/seshi/llms.txt](/seshi/llms.txt) lists them, and every documentation page listed in [/seshi/index.md](/seshi/index.md) is also plain Markdown at its path plus `.md`, such as [/seshi/install.md](/seshi/install.md).
+<DocsDirectory />
 
 <SessionPath />
+
+<AgentResources />

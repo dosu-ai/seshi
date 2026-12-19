@@ -18,10 +18,10 @@ export function forAgents(siteUrl: string): string {
   return [
     "For coding agents:",
     "",
-    `- Every documentation page listed in ${siteUrl}index.md is also plain Markdown at its path plus \`.md\`, such as ${siteUrl}install.md.`,
-    `- To set seshi up with the person you work with, follow ${siteUrl}agent-setup.md. In Claude Code the plugin runs it: \`/plugin install seshi --marketplace dosu-ai/seshi\`, then \`/seshi:setup\`.`,
-    `- To read your team's sessions, add \`seshi mcp\` as an MCP server (\`claude mcp add --scope user seshi -- seshi mcp\`). It has four read-only tools, \`list_sessions\`, \`search\`, \`read_session\` and \`sql\`; ${siteUrl}agents.md has the rest.`,
-    `- ${siteUrl}llms-small.txt is the pages for using seshi in one file, and ${siteUrl}llms-full.txt is every page.`,
+    `- Every documentation page listed in ${siteUrl}index.md is available as plain Markdown at its path plus \`.md\` (for example, ${siteUrl}install.md).`,
+    `- Follow ${siteUrl}agent-setup.md to guide a developer through setup. In Claude Code, run \`/plugin install seshi --marketplace dosu-ai/seshi\` followed by \`/seshi:setup\`.`,
+    `- Add \`seshi mcp\` as an MCP server (\`claude mcp add --scope user seshi -- seshi mcp\`) to access four read-only tools: \`list_sessions\`, \`search\`, \`read_session\`, and \`sql\`. See ${siteUrl}agents.md for details.`,
+    `- ${siteUrl}llms-small.txt bundles the core user guides into one file; ${siteUrl}llms-full.txt bundles every page.`,
   ].join("\n");
 }
 

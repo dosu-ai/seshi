@@ -163,6 +163,8 @@ async function start(ctx: CommandContext, argv: string[]): Promise<number | unde
     const report = await instance.reload(trigger);
     if (report.outcome === "unchanged") {
       log.info(`config reload (${trigger}): nothing changed (generation ${report.generation})`);
+    } else if (report.outcome === "applied") {
+      for (const warning of checkServerConfig(instance.config).warnings) log.warn(warning);
     }
     watcher?.rearm();
   }
