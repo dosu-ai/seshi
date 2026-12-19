@@ -129,7 +129,7 @@ export function openRouterQuestions(options: {
 }
 
 type Message =
-  | { role: "user" | "system"; content: string }
+  | { role: "user"; content: string }
   | {
       role: "assistant";
       content: string | null;
@@ -141,16 +141,21 @@ type Message =
     }
   | { role: "tool"; tool_call_id: string; content: string };
 
-/** A part's entries as a Chat Completions conversation: one message per record, its tool calls
- * with made-up ids, and each tool result tied to the oldest open call of the same tool. Nothing
- * but roles, text, tool names and arguments goes in. Seshi's entries keep a tool result's tool
- * name but not the id of the call it answers, so two calls of one tool whose results come back
- * out of order are paired crosswise; the model still sees each result's text and tool name. */
+/** A part's entries as a Chat Completions conversation that keeps its rules: one message per
+ * record; an assistant's tool calls with made-up ids (a call's argument windows joined); every
+ * call answered by a tool message before the next other message, an empty one when its result is
+ * not in the part; and a tool result with no open call of its tool sent as user text. Seshi's
+ * entries keep a tool result's tool name but not the id of the call it answers, so two calls of
+ * one tool whose results come back out of order are paired crosswise. Session text never goes in
+ * as a system message. Nothing but roles, text, tool names and arguments goes in. */
 export function messagesOf(entries: readonly Entry[]): Message[] {
   const out: Message[] = [];
-  const open: { id: string; tool: string | undefined }[] = [];
+  let open: { id: string; tool: string | undefined }[] = [];
   let next = 0;
-  const id = () => `c${next++}`;
+  const answerOpen = () => {
+    for (const call of open) out.push({ role: "tool", tool_call_id: call.id, content: "" });
+    open = [];
+  };
   let at = 0;
   while (at < entries.length) {
     const record = entries[at]?.record;
@@ -162,32 +167,46 @@ export function messagesOf(entries: readonly Entry[]): Message[] {
       .filter((e) => e.field === "content")
       .map((e) => e.text)
       .join("\n");
-    if (role === "assistant") {
-      const calls = group
-        .filter((e) => e.field !== "content")
-        .map((e) => {
-          const call = { id: id(), tool: e.tool };
-          open.push(call);
-          return {
-            id: call.id,
-            type: "function" as const,
-            function: { name: e.tool ?? "tool", arguments: e.text },
-          };
-        });
-      out.push({
-        role: "assistant",
-        content: text === "" ? null : text,
-        ...(calls.length > 0 ? { tool_calls: calls } : {}),
-      });
-    } else if (role === "tool") {
+    if (role === "tool") {
       const tool = group[0]?.tool;
       const i = open.findIndex((c) => c.tool === tool);
       const call = i === -1 ? undefined : open.splice(i, 1)[0];
-      out.push({ role: "tool", tool_call_id: call?.id ?? id(), content: text });
-    } else {
-      out.push({ role: role === "system" ? "system" : "user", content: text });
+      if (call) {
+        out.push({ role: "tool", tool_call_id: call.id, content: text });
+        continue;
+      }
+      answerOpen();
+      out.push({ role: "user", content: `[${tool ?? "tool"} result]\n${text}` });
+      continue;
     }
+    answerOpen();
+    if (role !== "assistant") {
+      out.push({ role: "user", content: text });
+      continue;
+    }
+    const args = new Map<string, { tool: string | undefined; text: string[] }>();
+    for (const e of group) {
+      if (e.field === "content") continue;
+      const call = args.get(e.field) ?? { tool: e.tool, text: [] };
+      call.text.push(e.text);
+      args.set(e.field, call);
+    }
+    const calls = [...args.values()].map((c) => {
+      const call = { id: `c${next++}`, tool: c.tool };
+      open.push(call);
+      return {
+        id: call.id,
+        type: "function" as const,
+        function: { name: c.tool ?? "tool", arguments: c.text.join("\n") },
+      };
+    });
+    out.push({
+      role: "assistant",
+      content: text === "" ? null : text,
+      ...(calls.length > 0 ? { tool_calls: calls } : {}),
+    });
   }
+  answerOpen();
   return out;
 }
 

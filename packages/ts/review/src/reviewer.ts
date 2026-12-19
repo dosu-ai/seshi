@@ -38,6 +38,19 @@ function charBudget(maxInputChars: number, budgets: readonly Budget[]): number {
   return chars;
 }
 
+/** Parts split in halves until each holds at most `chars` of record text, or cannot split. */
+function sized(parts: readonly Entry[][], chars: number): Entry[][] {
+  const out: Entry[][] = [];
+  const queue = [...parts];
+  for (let part = queue.shift(); part; part = queue.shift()) {
+    const halves =
+      part.reduce((n, e) => n + e.text.length, 0) > chars ? splitPart(part) : undefined;
+    if (halves) queue.unshift(...halves);
+    else out.push(part);
+  }
+  return out;
+}
+
 /** A step whose calls must stay within an input-token budget, and how to count one. */
 interface Budget {
   role: "decision" | "redactor";
@@ -130,7 +143,10 @@ export class ModelReviewer implements Reviewer {
     const shown = await this.fit(
       policy,
       redactorBudget,
-      flagged.map((l) => l.part),
+      sized(
+        flagged.map((l) => l.part),
+        policy.redactorInputChars ?? policy.maxInputChars,
+      ),
     );
     if (!shown.ok) {
       return this.failed(policy, base, shown.failure, parts.length, aligned ? scores : []);

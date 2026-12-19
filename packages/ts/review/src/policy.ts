@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  DEFAULT_MAX_INPUT_CHARS,
   DEFAULT_MAX_INPUT_TOKENS,
   decidesOnly,
   maxInputCharsOf,
@@ -64,6 +65,9 @@ export interface Policy {
   onFailure: "drop" | "skip";
   retries: number;
   maxInputChars: number;
+  /** Record text per redactor call: a flagged part longer than this is split before the redactor
+   * sees it, so a decision model's long parts do not reach a redactor sized for shorter ones. */
+  redactorInputChars?: number;
   decision: DecisionStep;
   redactor: PolicyStep & { categories: readonly ReviewCategory[] };
 }
@@ -120,17 +124,18 @@ export function providerFactory(fetcher?: typeof fetch): ProviderFactory {
   };
 }
 
-/** The decision model a policy's decision step calls, given the policy's instructions and the
- * redactor's categories (openrouter-decisions asks about each). */
+/** The decision model a policy's decision step calls, given the policy's instructions, the
+ * redactor's categories and the policy's drop_when (openrouter-decisions asks about each). */
 export type DecisionModelFactory = (
   step: ResolvedStep,
   instructions: string,
   policy: string,
   categories?: readonly ReviewCategory[],
+  dropWhen?: readonly string[],
 ) => DecisionProvider;
 
 export function decisionModelFactory(fetcher?: typeof fetch): DecisionModelFactory {
-  return (step, instructions, _policy, categories = DEFAULT_CATEGORIES) => {
+  return (step, instructions, _policy, categories = DEFAULT_CATEGORIES, dropWhen = []) => {
     const kind = step.provider;
     if (
       kind !== "typesafe" &&
@@ -154,7 +159,7 @@ export function decisionModelFactory(fetcher?: typeof fetch): DecisionModelFacto
       return new TypeSafeDecision({ ...options, longContext: step.long_context ?? false });
     }
     if (kind === "openrouter-decisions") {
-      return new OpenRouterDecisions({ ...options, questions: "hybrid", categories });
+      return new OpenRouterDecisions({ ...options, questions: "hybrid", categories, dropWhen });
     }
     return kind === "openai-decisions"
       ? new OpenAiDecisions(options)
@@ -285,7 +290,7 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
     setup(role, () => providers(steps[role], role, policy.id));
   const decider: DecisionProvider = scored
     ? setup("decision", () =>
-        decisionModels(steps.decision, prompts.decision, policy.id, categories),
+        decisionModels(steps.decision, prompts.decision, policy.id, categories, policy.drop_when),
       )
     : new LlmDecision(build("decision"), prompts.decision, steps.decision.max_tokens);
   const redactor = build("redactor");
@@ -304,6 +309,7 @@ export async function loadPolicy(policy: ReviewPolicy, options: LoadOptions = {}
     onFailure: policy.on_failure,
     retries: policy.retries,
     maxInputChars: maxInputCharsOf(policy),
+    redactorInputChars: policy.max_input_chars ?? DEFAULT_MAX_INPUT_CHARS,
     decision: {
       provider: decider,
       timeoutMs: steps.decision.timeout_ms,

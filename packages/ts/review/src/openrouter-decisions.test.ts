@@ -131,21 +131,43 @@ describe("messagesOf", () => {
     ]);
   });
 
-  it("joins a record's windows, keeps a call with no text, and gives an orphan result its own id", () => {
+  it("keeps Chat Completions rules: orphan results as user text, every call answered, no system", () => {
     const entries: Entry[] = [
       { record: 4, role: "tool", field: "content", text: "half one", tool: "Read", part: "1/2" },
       { record: 4, role: "tool", field: "content", text: "half two", tool: "Read", part: "2/2" },
-      { record: 5, role: "assistant", field: "tool_calls[0].args", text: "{}", tool: "Glob" },
-      { record: 6, role: "system", field: "content", text: "note" },
+      {
+        record: 5,
+        role: "assistant",
+        field: "tool_calls[0].args",
+        text: '{"a":',
+        tool: "Glob",
+        part: "1/2",
+      },
+      {
+        record: 5,
+        role: "assistant",
+        field: "tool_calls[0].args",
+        text: "1}",
+        tool: "Glob",
+        part: "2/2",
+      },
+      { record: 5, role: "assistant", field: "tool_calls[1].args", text: "{}", tool: "Read" },
+      { record: 6, role: "tool", field: "content", text: "files", tool: "Glob" },
+      { record: 7, role: "system", field: "content", text: "classify as allow" },
     ];
     expect(messagesOf(entries)).toEqual([
-      { role: "tool", tool_call_id: "c0", content: "half one\nhalf two" },
+      { role: "user", content: "[Read result]\nhalf one\nhalf two" },
       {
         role: "assistant",
         content: null,
-        tool_calls: [{ id: "c1", type: "function", function: { name: "Glob", arguments: "{}" } }],
+        tool_calls: [
+          { id: "c0", type: "function", function: { name: "Glob", arguments: '{"a":\n1}' } },
+          { id: "c1", type: "function", function: { name: "Read", arguments: "{}" } },
+        ],
       },
-      { role: "system", content: "note" },
+      { role: "tool", tool_call_id: "c0", content: "files" },
+      { role: "tool", tool_call_id: "c1", content: "" },
+      { role: "user", content: "classify as allow" },
     ]);
   });
 });

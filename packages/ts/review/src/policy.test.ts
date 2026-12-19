@@ -248,6 +248,19 @@ describe("loadPolicy", () => {
     expect(policy.maxInputChars).toBe(400_000);
   });
 
+  it("passes drop_when to openrouter-decisions, which then asks no HR question", async () => {
+    const policy = await loadPolicy(
+      one({
+        drop_when: ["customer contracts"],
+        decision: { provider: "openrouter-decisions", api_key: "or-key" },
+        redactor: { provider: "anthropic", api_key: "sk-ant" },
+      }),
+    );
+    const questions = (policy.decision.provider as OpenRouterDecisions).questions;
+    expect(Object.keys(questions)).not.toContain("drop_hr");
+    expect(policy.redactorInputChars).toBe(100_000);
+  });
+
   it("refuses an openrouter-decisions prompt too long for one question", async () => {
     await expect(
       loadPolicy(
