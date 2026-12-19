@@ -1973,6 +1973,31 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       expect(session("kid").upload_blocked).toBe(true);
     });
 
+    it("stops a scoped session a pause finds held, as it stops any other", async () => {
+      const app = join(dir, "app");
+      const other = join(dir, "other");
+      write(transcript("held"), [
+        { id: "held", cwd: app },
+        { id: "held", text: "one" },
+      ]);
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+        st.paused = { at: clock.toISOString() };
+        st.sessions["fake:held"] = {
+          agent: "fake",
+          session_id: "held",
+          path: transcript("held"),
+          cwd: app,
+          folders: [app, other],
+          upload_folders: [app],
+          first_seen: clock.toISOString(),
+        };
+      });
+      await listed({ agents: [moving] }).pass();
+      expect(server.uploads).toEqual([]);
+      expect(session("held").frozen).toMatchObject({ offset: 0 });
+    });
+
     it("releases the folder limit after a successful backfill, before later live turns", async () => {
       const path = transcript("active");
       const cwd = join(dir, "app");

@@ -54,6 +54,7 @@ import { readSpool, removeSpool, type SpoolEntry } from "./spool";
 import {
   type CaptureState,
   freeze,
+  isPaused,
   labelsOpen,
   markExcluded,
   newSecret,
@@ -836,10 +837,14 @@ export class Uploader {
         const size = this.sizeOf(composed ?? path);
         if (size === undefined || !this.pending(session, size, composed ?? path)) continue;
       }
-      // Held by a folder already recorded: no log needs reading to tell. An exclusion or a pause
-      // is then recorded once the limit lifts.
+      // Held by a folder already recorded: no log needs reading to tell. Not while capture is
+      // paused, which stops the session where it is; an exclusion is recorded once the limit lifts.
       const recorded = session.upload_folders;
-      if (recorded && recordedOutside(state, session, recorded, this.host.platform)) {
+      if (
+        recorded &&
+        !isPaused(state, this.now()) &&
+        recordedOutside(state, session, recorded, this.host.platform)
+      ) {
         await this.holdScoped(key, session, recorded, true);
         continue;
       }
