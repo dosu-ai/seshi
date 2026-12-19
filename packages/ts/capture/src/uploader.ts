@@ -1391,13 +1391,14 @@ export class Uploader {
       const composed = this.agents.get(session.agent)?.compose?.path(session.session_id, this.host);
       const size = this.sizeOf(composed ?? session.path);
       if (size === undefined || !this.pending(session, size, composed ?? session.path)) continue;
-      // A pi parent can be known only through its log under the other name.
-      // Consult the upload view before reporting its child as pending.
+      // A pi or Oh My Pi parent may be known only from its log, and is judged so.
       const agent = this.agents.get(session.agent);
       const history =
-        agent && session.parent_session_id && (session.agent === "pi" || session.agent === "omp")
-          ? sessionHistory(agent, this.host, state, session, session.path)
+        agent && session.parent_session_id
+          ? sharedLogHistory(agent, this.host, state, session, session.path)
           : undefined;
+      // Held, as its upload is, until those logs can be read.
+      if (history?.unreadable) continue;
       const decision =
         history && agent
           ? this.judged(snapshot, history, agent)

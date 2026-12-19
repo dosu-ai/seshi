@@ -3059,6 +3059,27 @@ describe("retraction (F9.7)", () => {
     expect(readState(paths).sessions["omp:kid"]?.sent).toBeUndefined();
   });
 
+  it("counts no Oh My Pi subagent as queued while its parent's log cannot be read", async () => {
+    // Its parent's log, nothing written in it yet: the subagent waits, and is not queued.
+    writeFileSync(transcript("root"), "");
+    const kid = `${JSON.stringify({ id: "kid", cwd: dir, parent: "root" })}\n`;
+    writeFileSync(transcript("kid"), kid + line("two", "kid"));
+    const omp: CaptureAgent = { ...agent, name: "omp", sweep: [], locate: (id) => transcript(id) };
+    await updateState(paths, (s) => {
+      s.sessions["omp:kid"] = {
+        agent: "omp",
+        session_id: "kid",
+        first_seen: "x",
+        cwd: dir,
+        path: transcript("kid"),
+        parent_session_id: "root",
+      };
+    });
+    const summary = await uploader({ agents: [omp] }).pass();
+    expect(server.uploads).toHaveLength(0);
+    expect(summary.queued).toBe(0);
+  });
+
   it("asks nothing of the server for a session never sent", async () => {
     writeFileSync(transcript(), line("one") + line("two"));
     await updateState(paths, (s) => {
