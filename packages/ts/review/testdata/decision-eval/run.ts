@@ -250,7 +250,7 @@ function whole(flag: string, value: string, min: number): number {
 
 if (import.meta.main) {
   const a = arm(args.arm ?? "");
-  if (args["part-chars"]) a.partChars = whole("--part-chars", args["part-chars"], 1_000);
+  if (args["part-chars"] !== undefined) a.partChars = whole("--part-chars", args["part-chars"], 1_000);
   const concurrency = whole("--concurrency", args.concurrency ?? "6", 1);
   const timeoutMs = whole("--timeout", args.timeout ?? "120000", 1);
   const fixtures = cases(args.set ?? "short");

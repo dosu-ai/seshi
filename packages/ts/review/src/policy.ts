@@ -154,7 +154,17 @@ export function decisionModelFactory(fetcher?: typeof fetch): DecisionModelFacto
       return new TypeSafeDecision({ ...options, longContext: step.long_context ?? false });
     }
     if (kind === "openrouter-decisions") {
-      return new OpenRouterDecisions({ ...options, questions: "hybrid", categories, dropWhen });
+      // The HR question belongs to seshi's default drop cases: a policy that writes its own
+      // drop_when or decision prompt replaces them, so it is not asked.
+      const hrQuestion =
+        dropWhen.length === 0 && step.prompt === undefined && step.prompt_file === undefined;
+      return new OpenRouterDecisions({
+        ...options,
+        questions: "hybrid",
+        categories,
+        dropWhen,
+        hrQuestion,
+      });
     }
     return kind === "openai-decisions"
       ? new OpenAiDecisions(options)

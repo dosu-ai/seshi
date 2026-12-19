@@ -259,6 +259,15 @@ describe("loadPolicy", () => {
     const questions = (policy.decision.provider as OpenRouterDecisions).questions;
     expect(Object.keys(questions)).not.toContain("drop_hr");
     expect(policy.redactorInputChars).toBe(100_000);
+    const prompted = await loadPolicy(
+      one({
+        decision: { provider: "openrouter-decisions", api_key: "or-key", prompt: "Store it." },
+        redactor: { provider: "anthropic", api_key: "sk-ant" },
+      }),
+    );
+    expect(
+      Object.keys((prompted.decision.provider as OpenRouterDecisions).questions),
+    ).not.toContain("drop_hr");
   });
 
   it("refuses an openrouter-decisions prompt too long for one question", async () => {

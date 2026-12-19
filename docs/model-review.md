@@ -172,7 +172,7 @@ Cost at OpenRouter's list price from January 1, 2027 ($0.00075 a request plus $0
 
 Decision models receive the same minimal text payload sent exclusively to the configured endpoint. Retention and training terms are governed by your agreement with TypeSafe, OpenAI, Google, or OpenRouter. Seshi disables OpenAI prompt caching on these calls so records are not retained as cache state, and never sends images or user IDs.
 
-`openrouter-decisions` sends `provider: { data_collection: "deny" }`, so OpenRouter routes only to providers that do not store or train on inputs. It does not ask for zero data retention (`zdr`): raven-1 has no ZDR endpoint, and OpenRouter answers 404 to a raven-1 request that asks for one. LangChain serves raven-1 from the US.
+`openrouter-decisions` sends `provider: { data_collection: "deny" }`, so OpenRouter skips endpoints that store inputs beyond the request and may train on them. That does not rule out an endpoint that keeps inputs for a while to prevent abuse without training on them, and OpenRouter itself keeps request metadata. It does not ask for zero data retention (`zdr`): raven-1 has no ZDR endpoint, and OpenRouter answers 404 to a raven-1 request that asks for one. LangChain serves raven-1 from the US.
 
 > [!WARNING]
 > On Google's free tier, Gemini API inputs may be used to improve Google's products. Always use a paid-tier Gemini API key for real sessions.
