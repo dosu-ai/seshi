@@ -836,7 +836,8 @@ export class Uploader {
         const size = this.sizeOf(composed ?? path);
         if (size === undefined || !this.pending(session, size, composed ?? path)) continue;
       }
-      // Held by a folder already recorded: no log needs reading to tell.
+      // Held by a folder already recorded: no log needs reading to tell. An exclusion or a pause
+      // is then recorded once the limit lifts.
       const recorded = session.upload_folders;
       if (recorded && recordedOutside(state, session, recorded, this.host.platform)) {
         await this.holdScoped(key, session, recorded, true);

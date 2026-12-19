@@ -2135,7 +2135,7 @@ describe("seshi upload (F8.1)", () => {
     writeFileSync(file, HEAD.replaceAll('"/repo/app"', '"/outside"'));
     const run = await machine.seshi(["upload", sub, "--in", "/repo", "--json"]);
     expect(JSON.parse(run.out).sessions).toMatchObject([
-      { result: "skipped", reason: "not only in the --in folder" },
+      { result: "skipped", reason: "a parent session worked outside the --in folder" },
     ]);
     expect(await stored("agent-abc")).toBeNull();
   });

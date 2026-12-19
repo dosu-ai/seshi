@@ -428,7 +428,9 @@ function outsideReason(
   if (!gap.refused) {
     return `${self ? "its parent session" : "a parent session's parent"} is not known, which --in needs`;
   }
-  if (gap.member.cwd || gap.member.folders?.length) return "not only in the --in folder";
+  if (gap.member.cwd || gap.member.folders?.length) {
+    return self ? "not only in the --in folder" : "a parent session worked outside the --in folder";
+  }
   return `${self ? "" : "a parent session "}names no folder, which --in needs`;
 }
 

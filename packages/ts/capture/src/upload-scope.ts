@@ -32,8 +32,8 @@ export function historyGap(
   }
 }
 
-/** Whether a folder the state records for `session`, or for a parent it records, is outside
- * `folders`. Reading their logs only adds folders and parents, so this settles that
+/** Whether a folder the state records for `session`, or for a parent it records up to a stand-in
+ * root, is outside `folders`. Reading their logs only adds folders to those, so this settles that
  * `admitsHistory` leaves it out without reading them. */
 export function recordedOutside(
   state: CaptureState,
