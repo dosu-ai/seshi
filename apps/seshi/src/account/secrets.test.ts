@@ -167,9 +167,12 @@ describe("remembered keychain reads", () => {
     const slow = secrets.get("device");
     await keychain.set("device", "new");
     writePrivateFile(logins, "{}\n");
+    // The new profile must not share an in-flight read for the old one.
+    keychain.get = get;
+    const fresh = secrets.get("device");
     release();
     expect(await slow).toBe("old");
-    keychain.get = get;
+    expect(await fresh).toBe("new");
     expect(await secrets.get("device")).toBe("new");
 
     // A write by this process while a read waits wins over that read.

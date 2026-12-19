@@ -120,9 +120,9 @@ To let a coding agent list, search, read and query those sessions itself, add se
 
 There are two modes.
 
-**1. Server (recommended).** One server holds the bucket's keys; laptops hold only a revocable
-Seshi credential. It adds identity-provider sign-in, redaction a laptop cannot skip, one shared
-search index, and the OpenTelemetry, Datadog and S3 sources.
+**1. Server (recommended).** One server holds the bucket's access (an IAM role or keys); laptops
+hold only a revocable Seshi credential. It adds identity-provider sign-in, redaction a laptop
+cannot skip, one shared search index, and the OpenTelemetry, Datadog and S3 sources.
 
 ```sh
 # on the server: writes a starter seshi.toml naming the bucket, then prints the first admin
@@ -158,7 +158,8 @@ seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --owner a
 seshi capture install
 ```
 
-Everything else is in [docs/](docs/README.md).
+Everything else is in [docs/](docs/README.md), also published with search and the HTTP API's
+reference at [docs.dosu.dev/seshi](https://docs.dosu.dev/seshi/).
 
 ## How it works
 

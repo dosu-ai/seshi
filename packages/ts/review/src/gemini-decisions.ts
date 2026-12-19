@@ -11,13 +11,7 @@
  * `x-goog-api-key`, never the URL, so it cannot reach a log of request lines. A safety block is a
  * 400, so it is not retried. */
 
-import {
-  DECISION_LABELS,
-  DECISION_MODEL_TAIL,
-  type DecisionLabel,
-  LABEL_DESCRIPTIONS,
-  recordsMessage,
-} from "./prompts";
+import { DECISION_MODEL_TAIL, LABEL_DESCRIPTIONS, recordsMessage } from "./prompts";
 import {
   type DecisionAnswer,
   type DecisionProvider,
@@ -25,6 +19,8 @@ import {
   notOneLabel,
   originOf,
   postDecision,
+  probabilitiesOf,
+  recordOf,
   refusal,
   scoredAnswer,
 } from "./provider";
@@ -86,22 +82,4 @@ export class GeminiDecisions implements DecisionProvider {
     if (!p) throw notOneLabel();
     return scoredAnswer(p, body?.model);
   }
-}
-
-function recordOf(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-/** `{allow, redact, drop}` with each label and nothing else, each a probability in [0, 1];
- * anything else is null. */
-function probabilitiesOf(raw: unknown): Record<DecisionLabel, number> | null {
-  const entries = Object.entries(recordOf(raw) ?? {});
-  if (entries.length !== DECISION_LABELS.length) return null;
-  for (const [key, probability] of entries) {
-    if (!(DECISION_LABELS as readonly string[]).includes(key)) return null;
-    if (typeof probability !== "number" || !(probability >= 0 && probability <= 1)) return null;
-  }
-  return Object.fromEntries(entries) as Record<DecisionLabel, number>;
 }

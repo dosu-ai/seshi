@@ -8,6 +8,7 @@ import {
   type AzureKey,
   assumeRole,
   BucketHttpError,
+  envAwsCredentials,
   FetchAzureBlobClient,
   type FetchedObject,
   FetchGcsClient,
@@ -137,8 +138,10 @@ export class S3SourceBucket implements SourceBucket {
     this.client = new FetchS3Client({
       bucket: this.bucket,
       region:
-        options.region ??
-        (this.scheme === "r2" ? "auto" : (env.S3_REGION ?? env.AWS_REGION ?? "us-east-1")),
+        options.region ||
+        (this.scheme === "r2"
+          ? "auto"
+          : env.S3_REGION || env.AWS_REGION || env.AWS_DEFAULT_REGION || "us-east-1"),
       ...(endpoint ? { endpoint } : {}),
       credentials,
       fetch: options.fetch,
@@ -158,48 +161,42 @@ export class S3SourceBucket implements SourceBucket {
 
   private ambient(endpoint: string | undefined): SourceCredentials | AwsCredentialSource {
     const env = this.options.env;
-    const r2 =
-      this.scheme === "r2" && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY
-        ? { accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY }
-        : undefined;
-    const accessKeyId = r2?.accessKeyId ?? env.S3_ACCESS_KEY_ID ?? env.AWS_ACCESS_KEY_ID;
-    const secretAccessKey =
-      r2?.secretAccessKey ?? env.S3_SECRET_ACCESS_KEY ?? env.AWS_SECRET_ACCESS_KEY;
-    if (!accessKeyId || !secretAccessKey) {
-      // A role's keys are for AWS: an S3-compatible service is never sent them.
-      const aws = this.scheme === "s3" && isAwsEndpoint(endpoint);
-      this.role ??= aws
-        ? roleCredentials(env, { fetch: this.options.fetch, now: this.options.now })
-        : undefined;
-      if (this.role) return this.role;
-      throw new Error(
-        `${this.url} needs keys: credentials in the source, or ${
-          this.scheme === "r2"
-            ? "R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY in the environment"
-            : aws
-              ? "AWS_* / S3_* in the environment, or an ECS task role or EC2 instance role"
-              : `AWS_* / S3_* in the environment; a role's keys are not sent to ${endpoint}`
-        }`,
-      );
-    }
-    const sessionToken = r2 ? undefined : (env.S3_SESSION_TOKEN ?? env.AWS_SESSION_TOKEN);
-    return { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) };
+    const fromEnv = envAwsCredentials(env, { scheme: this.scheme });
+    if (fromEnv) return fromEnv;
+    // A role's keys are for AWS: an S3-compatible service is never sent them.
+    const aws = this.scheme === "s3" && isAwsEndpoint(endpoint);
+    this.role ??= aws
+      ? roleCredentials(env, { fetch: this.options.fetch, now: this.options.now })
+      : undefined;
+    if (this.role) return this.role;
+    throw new Error(
+      `${this.url} needs keys: credentials in the source, or ${
+        this.scheme === "r2"
+          ? "R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY in the environment"
+          : aws
+            ? "AWS_* / S3_* in the environment, or an ECS task role, EKS Pod Identity, or EC2 instance role"
+            : `AWS_* / S3_* in the environment; a role's keys are not sent to ${endpoint}`
+      }`,
+    );
   }
 
   private async assumed(base: () => Promise<SourceCredentials>): Promise<SourceCredentials> {
-    const { role, roleCache, now } = this.options;
+    const { role, roleCache, now, env } = this.options;
     if (!role) return base();
     const cacheKey = `${role.arn}\n${role.sessionName}`;
     const cached = roleCache?.get(cacheKey);
     if (cached && cached.expiration.getTime() - now().getTime() > RENEW_BEFORE_MS) {
       return cached;
     }
+    // Use source region or AWS_REGION/AWS_DEFAULT_REGION for regional STS; do not use S3_REGION
+    // here because an S3-compatible store may set S3_REGION=auto or a non-AWS region name.
+    const region = this.options.region || env.AWS_REGION || env.AWS_DEFAULT_REGION || undefined;
     const fresh = await assumeRole({
       roleArn: role.arn,
       sessionName: role.sessionName,
       ...(role.externalId !== undefined ? { externalId: role.externalId } : {}),
       credentials: await base(),
-      ...(this.options.region ? { region: this.options.region } : {}),
+      ...(region ? { region } : {}),
       ...(this.options.stsEndpoint ? { endpoint: this.options.stsEndpoint } : {}),
       fetch: this.options.fetch,
       now,

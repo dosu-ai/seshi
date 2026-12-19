@@ -67,6 +67,49 @@ describe("redactTranscript (client pre-redaction, F2.4)", () => {
     });
   });
 
+  it.each(["credentials.json", "logins.json"])("withholds seshi/%s in both passes", (file) => {
+    const input = { file_path: `~/.config/seshi/${file}` };
+    const secret = "usable-but-not-a-recognizable-token";
+    // FileSecrets stores saveBucketKey's serialized JSON as a string, not a nested object.
+    const content = JSON.stringify(
+      file === "credentials.json"
+        ? {
+            schema: "seshi/secrets/1",
+            secrets: { "bucket az://team": JSON.stringify({ account_key: secret }) },
+          }
+        : { logins: { "https://team.example": { oidc: { client_secret: secret } } } },
+    );
+    const transcript = jsonl(
+      {
+        type: "assistant",
+        message: { content: [{ type: "tool_use", id: "read", name: "Read", input }] },
+      },
+      {
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: "read", content }] },
+        toolUseResult: { file: { filePath: input.file_path, content } },
+      },
+    );
+    const pre = redactTranscript(compileRuleSet(), transcript, "jsonl");
+    const timestamp = "2026-11-14T09:00:00Z";
+    const stored = ruleRedactor().redact([
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "read", name: "Read", args: JSON.stringify(input) }],
+        timestamp,
+      },
+      { role: "tool", tool_call_id: "read", content, timestamp },
+    ]);
+    expect(pre.withheld).toEqual({ read: "sensitive-file" });
+    expect(pre.text).not.toContain(secret);
+    expect(stored.records[1]).toMatchObject({
+      content: "[redacted:sensitive-file]",
+      withheld: "sensitive-file",
+    });
+    expect(JSON.stringify(stored.records)).not.toContain(secret);
+  });
+
   it("never touches ids, even ones the entropy rule would take for a secret", () => {
     const id = "aB3xY7pQ9zK2mN8vR4tWcD5fGh6JkL1m";
     const line = JSON.stringify({

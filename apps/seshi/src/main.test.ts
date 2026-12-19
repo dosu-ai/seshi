@@ -118,6 +118,17 @@ describe("seshi", () => {
     expect((await run(["sessions", "frobnicate"])).code).toBe(2);
   });
 
+  it.each(["login", "init --serverless", "review key set"])(
+    "discloses plaintext storage and the keychain opt-in before %s",
+    async (command) => {
+      const result = await run([...command.split(" "), "--help"]);
+      expect(result.code).toBe(0);
+      expect(result.out).toMatch(/plaintext.*credentials\.json.*0600/);
+      expect(result.out).toContain("keychain = true");
+      expect(result.out).toContain("SESHI_KEYCHAIN=true");
+    },
+  );
+
   // A shebang runs only on macOS and Linux; on Windows npm puts a .cmd shim in front instead.
   it.skipIf(process.platform === "win32")(
     "runs as the package's bin, with no `bun` in front",

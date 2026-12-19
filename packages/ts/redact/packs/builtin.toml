@@ -16,7 +16,7 @@
 # that secret scanners take for a real credential.
 
 id = "builtin"
-version = "seshi/rules/4"
+version = "seshi/rules/5"
 description = "Secrets in the shapes credentials take, files that hold secrets, and commands that print them."
 
 # --- Text rules, in the order they run (after the operator's text rules). ---
@@ -224,6 +224,8 @@ globs = [
   ".dockercfg",
   ".docker/config.json",
   ".aws/credentials",
+  "seshi/credentials.json",
+  "seshi/logins.json",
   ".azure/accessTokens.json",
   ".config/gcloud/**/*credentials*.json",
   "application_default_credentials.json",
@@ -235,8 +237,8 @@ globs = [
   "secrets.yaml",
   ".vault-token",
 ]
-tests.match = [".env", "app/.env.local", "/home/a/.aws/credentials", "deploy/prod.tfvars"]
-tests.no_match = [".env.example", "src/env.ts", "README.md"]
+tests.match = [".env", "app/.env.local", "/home/a/.aws/credentials", "deploy/prod.tfvars", "~/.config/seshi/credentials.json", "seshi/logins.json"]
+tests.no_match = [".env.example", "src/env.ts", "README.md", "fixtures/logins.json", "seshi/README.md"]
 
 # --- Secret commands: a tool call that runs one keeps its call, and its output is withheld. ---
 
