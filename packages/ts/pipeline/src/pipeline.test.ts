@@ -518,6 +518,29 @@ describe("a write past [limits] (max_records, max_records_bytes)", () => {
     expect(metadata?.redaction?.rule_set).toBeDefined();
   });
 
+  it("normalizes with [limits] max_tool_chars, 0 for no cap", async () => {
+    const seen: unknown[] = [];
+    const spy: FormatAdapter = {
+      ...TRAJECTORY_FORMAT,
+      normalize(transcript, chunk, hints) {
+        seen.push(hints?.max_tool_chars);
+        return TRAJECTORY_FORMAT.normalize(transcript, chunk, hints);
+      },
+    };
+    const spied = new FormatRegistry([spy]);
+    const log = META + user("hi") + reply("done");
+    await submit(pipeline({ formats: spied }), upload(log, 0, { session_id: "cap-default" }));
+    await submit(
+      pipeline({ formats: spied, limits: { ...DEFAULT_LIMITS, max_tool_chars: 500 } }),
+      upload(log, 0, { session_id: "cap-500" }),
+    );
+    await submit(
+      pipeline({ formats: spied, limits: { ...DEFAULT_LIMITS, max_tool_chars: 0 } }),
+      upload(log, 0, { session_id: "cap-none" }),
+    );
+    expect(seen).toEqual([1_048_576, 500, null]);
+  });
+
   it("refuses as too large, not as invalid, a first trace that would hold no reply", async () => {
     const long = "x".repeat(300);
     const asks =

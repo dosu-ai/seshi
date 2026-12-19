@@ -354,14 +354,24 @@ export interface CaptureRuntime {
 }
 
 /** The uploader for this machine. The sink is opened on first need, so a pass with nothing to
- * send never reads a credential or builds an instance. */
+ * send never builds an instance. Only the one-time account migration can read credentials
+ * before the sink opens. */
 export async function captureRuntime(
   ctx: CommandContext,
   options: Partial<Omit<UploaderOptions, "paths" | "host" | "agents" | "sink">> = {},
 ): Promise<CaptureRuntime> {
   const host = hostOf(ctx);
   const paths = capturePaths(host);
-  const account = openAccount(ctx);
+  const log = options.log ?? ((line: string) => appendLog(paths.log, `uploader: ${line}`));
+  // A detached uploader can be the first process to encounter a legacy login. Keep
+  // its one-time recovery advice in the log even when nobody sees stderr.
+  const account = await openAccount({
+    ...ctx,
+    stderr(line) {
+      log(line);
+      ctx.stderr(line);
+    },
+  });
   let opened: OpenedSink | undefined;
   let opening: Promise<OpenedSink> | undefined;
   /** The one sink, shared by the uploader and the upkeep timer. */
@@ -385,12 +395,11 @@ export async function captureRuntime(
     sink: async () => (await sinkOnce()).sink,
     preRedact: preRedactor(account, {
       cacheFile: paths.redactionRules,
-      log: options.log ?? ((line) => appendLog(paths.log, `uploader: ${line}`)),
+      log,
     }),
     git: gitIdentityIn(ctx.env),
     ...options,
   });
-  const log = options.log ?? ((line: string) => appendLog(paths.log, `uploader: ${line}`));
   return {
     host,
     paths,

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hookHandler, type InstallContext, parseJsonc } from "@seshi/kit";
+import { captureSkill, hookHandler, type InstallContext, parseJsonc } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   configPath,
@@ -140,6 +140,18 @@ describe("the installer", () => {
   // biome-ignore lint/suspicious/noExplicitAny: a test walks Devin's config by path
   const config = () => parseJsonc(readFileSync(configPath(context), "utf8")) as Record<string, any>;
   const skill = () => join(home, ".config", "devin", "skills", "session-capture", "SKILL.md");
+
+  it("ships the hooks and skill install writes as a plugin", async () => {
+    const plugin = join(import.meta.dirname, "../plugin");
+    await devinInstaller.install({ ...context, command: ["seshi"] });
+    expect(JSON.parse(readFileSync(join(plugin, "hooks.json"), "utf8"))).toEqual(config().hooks);
+    expect(readFileSync(join(plugin, "skills", "session-capture", "SKILL.md"), "utf8")).toBe(
+      captureSkill(["seshi"]),
+    );
+    expect(
+      JSON.parse(readFileSync(join(plugin, ".devin-plugin", "plugin.json"), "utf8")).name,
+    ).toBe("seshi");
+  });
 
   it("adds seshi's hooks to Devin's config beside the person's, and takes only them out", async () => {
     mkdirSync(join(home, ".config", "devin"), { recursive: true });

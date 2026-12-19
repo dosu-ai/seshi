@@ -89,6 +89,20 @@ describe("ATIF documents", () => {
       r.role === "tool" ? [[r.tool_call_id, r.content, r.ok]] : [],
     );
 
+  it("keep a long tool result whole, and cut it only past the cap", () => {
+    const long = "r".repeat(10_000);
+    const doc = JSON.parse(session([["c"], [["c", false]]]));
+    doc.steps[1].observation.results[0].content = long;
+    const tool = (hints?: { max_tool_chars: number }) =>
+      registry
+        .normalize({ source: ATIF, transcript: JSON.stringify(doc), ...(hints ? { hints } : {}) })
+        .records.find((r) => r.role === "tool") as { content: string; size?: { chars: number } };
+    expect(tool()).toMatchObject({ content: long, size: { chars: 10_000 } });
+    const cut = tool({ max_tool_chars: 2_500 });
+    expect(cut.content.length).toBeLessThanOrEqual(2_500);
+    expect(cut.size).toEqual({ chars: 10_000 });
+  });
+
   it("follow the adapter's renaming of repeated call ids", () => {
     // The adapter renames the second `c` to `c__2`, so the document's own `c__2` becomes
     // `c__2__2`; each result answers the first of its id's calls not yet answered.

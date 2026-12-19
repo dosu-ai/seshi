@@ -1,3 +1,4 @@
+import { DECISION_LABELS, type DecisionLabel } from "./prompts";
 export interface CompletionRequest {
   system: string;
   user: string;
@@ -177,6 +178,25 @@ export function scoredAnswer(p: { redact: number; drop: number }, model: unknown
     scores: { flag: Math.min(1, p.redact + p.drop), drop: p.drop },
     ...(typeof model === "string" && model !== "" ? { model } : {}),
   };
+}
+
+/** A JSON object, or undefined for anything else (arrays and null included). */
+export function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/** `{allow, redact, drop}` with each label and nothing else, each a probability in [0, 1];
+ * anything else is null. */
+export function probabilitiesOf(raw: unknown): Record<DecisionLabel, number> | null {
+  const entries = Object.entries(recordOf(raw) ?? {});
+  if (entries.length !== DECISION_LABELS.length) return null;
+  for (const [key, probability] of entries) {
+    if (!(DECISION_LABELS as readonly string[]).includes(key)) return null;
+    if (typeof probability !== "number" || !(probability >= 0 && probability <= 1)) return null;
+  }
+  return Object.fromEntries(entries) as Record<DecisionLabel, number>;
 }
 
 export function notOneLabel(): ProviderError {

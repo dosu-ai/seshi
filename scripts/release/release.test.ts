@@ -48,7 +48,8 @@ describe("smokeEnv", () => {
 
   it("passes on none of the caller's seshi settings or credentials", () => {
     const env = smokeEnv(base, "/tmp/s", "allowed");
-    expect(Object.keys(env).filter((k) => k.startsWith("SESHI_"))).toEqual([]);
+    expect(Object.keys(env).filter((k) => k.startsWith("SESHI_"))).toEqual(["SESHI_KEYCHAIN"]);
+    expect(env.SESHI_KEYCHAIN).toBe("true");
     expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
     expect(env.DBUS_SESSION_BUS_ADDRESS).toBe("unix:path=/run/bus");
     expect(env.XDG_CONFIG_HOME).toBe(join("/tmp/s", "config"));
@@ -61,7 +62,9 @@ describe("smokeEnv", () => {
   });
 
   it("keeps the real home for the keychain, and a temporary one with it off", () => {
-    expect(smokeEnv(base, "/tmp/s", "required").HOME).toBe("/home/me");
+    const required = smokeEnv(base, "/tmp/s", "required");
+    expect(required.HOME).toBe("/home/me");
+    expect(required.SESHI_KEYCHAIN).toBe("true");
     const off = smokeEnv(base, "/tmp/s", "off");
     expect(off.HOME).toBe(join("/tmp/s", "home"));
     expect(off.SESHI_KEYCHAIN).toBe("false");

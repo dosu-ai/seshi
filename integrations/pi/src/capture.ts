@@ -84,7 +84,7 @@ function capture(payload: unknown, final: boolean): HookCapture {
   const path = stringField(object, "transcript_path");
   const cwd = stringField(object, "cwd");
   const parentFile = stringField(object, "parent_session");
-  const parent = parentFile ? sessionIdOfFile(parentFile) : undefined;
+  const parent = parentFile ? parentSessionId(parentFile) : undefined;
   return {
     session_id: session,
     ...(path ? { transcript_path: path } : {}),
@@ -122,19 +122,33 @@ export const PI_HOOKS: readonly HookHandler[] = [
   },
 ];
 
-/** Which session a pi session file is, from its header line. */
+function jsonLine(line: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(line);
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A header's `parentSession` as a session id: pi writes the parent's file, Oh My Pi a file or
+ * an id. */
+function parentSessionId(value: string): string | undefined {
+  return sessionIdOfFile(value) ?? (/^[\w-]+$/.test(value) ? value : undefined);
+}
+
+/** Which session a pi session file is, from its header line. Oh My Pi, a fork of pi, puts a
+ * fixed-width `type: "title"` line before it. */
 export function identifyPiSession(path: string, head: string): TranscriptInfo | null {
   if (!path.endsWith(".jsonl")) return null;
-  const line = head.split("\n", 1)[0] ?? "";
-  let header: Record<string, unknown>;
-  try {
-    header = JSON.parse(line) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  if (header.type !== "session" || typeof header.id !== "string" || header.id === "") return null;
+  const [first = "", second = ""] = head.split("\n", 2);
+  let header = jsonLine(first);
+  if (header?.type === "title") header = jsonLine(second);
+  if (header?.type !== "session" || typeof header.id !== "string" || header.id === "") return null;
   const parent =
-    typeof header.parentSession === "string" ? sessionIdOfFile(header.parentSession) : undefined;
+    typeof header.parentSession === "string" ? parentSessionId(header.parentSession) : undefined;
   return {
     session_id: header.id,
     ...(typeof header.cwd === "string" && header.cwd !== "" ? { cwd: header.cwd } : {}),

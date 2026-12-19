@@ -72,10 +72,13 @@ fails when one is stale, so run the generator in the same change as its source:
 ## Tests
 
 Tests sit beside the code (`*.test.ts`). They never call external services: use recorded
-fixtures or local fakes. The S3 store test is the exception CI runs against a live
-S3-compatible endpoint ([RustFS](https://github.com/rustfs/rustfs)); to run it locally, point
-`SESHI_TEST_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY` and `_SECRET_KEY` at any S3-compatible
-service. Without them it skips.
+fixtures or local fakes. The S3 store, LanceDB, and SQL conformance/deploy tests are the exception
+CI runs against a live S3-compatible endpoint ([RustFS](https://github.com/rustfs/rustfs)); to run
+them locally with static keys, point `SESHI_TEST_S3_BUCKET`, `_ACCESS_KEY`, `_SECRET_KEY` (and
+optionally `_ENDPOINT` / `_REGION` / `_SESSION_TOKEN`) at any S3-compatible service or AWS bucket.
+To run them against a live AWS S3 bucket using an EC2 instance profile, ECS task role, or EKS Pod
+Identity without static keys, set `SESHI_TEST_S3_BUCKET`, `SESHI_TEST_S3_REGION`, and
+`SESHI_TEST_S3_USE_ROLE=1`. Without `SESHI_TEST_S3_BUCKET` they skip.
 
 ## Benchmarks
 

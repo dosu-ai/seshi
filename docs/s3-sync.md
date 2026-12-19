@@ -1,95 +1,85 @@
-# Syncing an S3 bucket
+# S3 bucket sync
 
-Eval harnesses, ATIF exports and hook uploaders in cloud sandboxes often drop transcripts into
-a bucket. An `s3` source polls one; the poller is built into every binary, so the worker
-polls it as soon as it is configured:
+Evaluation harnesses, ATIF exporters, and hook uploaders in cloud sandboxes frequently write transcripts to object storage. Seshi's built-in `s3` source polls a bucket or local directory automatically whenever a worker is running.
+
+## Configuration
+
+Add an `s3` source to `seshi.toml` (or place one file per bucket in `seshi.d/`):
 
 ```toml
 [[sources]]
 id = "evals"
 type = "s3"
-url = "s3://eval-runs/harness"            # or r2://, az://container/prefix, gs://bucket/prefix, or file:///path on one machine
+url = "s3://eval-runs/harness"            # also supports r2://, az://container/prefix, gs://bucket/prefix, or file:///path
 credentials = { access_key_id = { env = "EVALS_KEY_ID" }, secret_access_key = { env = "EVALS_SECRET" } }
 # role = { arn = "arn:aws:iam::123456789012:role/seshi-read", external_id = { env = "EVALS_EXTERNAL_ID" } }
 include = ["**/*.jsonl", "**/*.json"]
-path = "{email}/{session}.jsonl"           # optional: what a key says about its session
+path = "{email}/{session}.jsonl"          # optional: extract session metadata from object keys
 interval = "5m"
 ```
 
-A new or changed source applies without a restart: save the file (or a drop-in in
-`seshi.d/`, one file per bucket) and send the server `SIGHUP` or `POST /v1/admin/reload`
-([config.md](config.md#reloading)). Other sources keep polling and every checkpoint is kept.
+Apply new or updated sources without restarting by sending `SIGHUP` to the server or calling `POST /v1/admin/reload` ([config.md](config.md#reloading)). Active sources continue polling and all checkpoints are preserved.
 
-Each run lists the prefix and compares every key's ETag and size with the manifest in the
-source's checkpoint, so an unchanged object is never read again.
+Use `seshi sync status evals` to inspect checkpoint state, counts, and health, or `seshi sync run evals` to trigger a single poll manually or from cron ([cli.md](cli.md)). For all available fields, see [config.md](config.md#sources).
 
-- **A new object** is read whole. Its format is the source's `format`, else the object's
-  `x-amz-meta-seshi-format`, else `{format}` in `path`, else what detection finds in its start
-  (`format = "auto"`, the default). Its session is the object's `x-amz-meta-seshi-session`,
-  else `{session}` in `path`, else its key under the prefix.
-- **An append-only log that grew** (Claude Code, Codex and other JSONL formats) continues from
-  where its session ends: only the tail is read, with a `Range` request, and submitted as a
-  chunk. The poller first checks that the up to 4 KiB before that point are unchanged.
-  Only complete lines are sent; a line still being written waits for the next run.
-- **A rewritten object**, a shrunk one, a whole document (ATIF, OpenCode) or a gzip object is
-  read whole and sent with `replace`: the pipeline extends the session when the object starts
-  with what it holds, and otherwise replaces it, since the poller is the session's original
-  writer.
-- **Ownership.** Every session belongs to the source's service account `svc:<id>` and is
-  marked `owner_basis: service`; the source's `visibility` applies. What the key or the
-  object's metadata say about a person (`{email}`, `{username}`, `{name}`, `{git_email}`,
-  `{git_name}`, or `x-amz-meta-seshi-email` and the like, `-` for `_`) is recorded as claims in
-  the session's metadata, never as its owner. `{project}` and `{branch}` (or
-  `x-amz-meta-seshi-project`, `-branch`) fill the session's project and branch.
-- **Labels.** An object's `x-amz-meta-seshi-labels`, a JSON object of strings
-  (`{"team":"platform"}`), are the session's [labels](server.md#labels): what the writer knows
-  about that one session, where the source's `labels` are the same for all of them. They keep
-  to the limits an upload's labels do, and the source's own win for the same key.
-- **Provenance.** The session's metadata records where it came from: `s3://bucket/key` and
-  the ETag read. Each envelope's idempotency key is that location and ETag (plus the offset
-  for a chunk), so a run repeated after a crash is answered from the session. A whole
-  object's key also carries the manifest's epoch, which `seshi reprocess` moves on, so an
-  object read again on purpose is normalized again rather than answered from the session.
-- **Deletions are ignored**. Deleting a source object never changes the session it
-  produced; its key leaves the manifest at the next complete listing. To remove a session,
-  delete it in seshi: the poller will not store it again, even when the object changes.
-- **What is not stored** is recorded under `sources/<id>/failed/` with the object's location
-  and a code, never its content, and not tried again until the object changes or
-  `seshi reprocess` rewinds it (after fixing the source's `format` or `path`, say):
-  `unknown_format`, `too_large` (over `limits.max_upload_bytes`, checked before reading, and
-  for gzip after unzipping as far as the limit), `not_utf8`, `bad_gzip`,
-  `unsupported_encoding` (a `Content-Encoding` other than gzip), `access_denied` (the bucket
-  refused that one object with 403), `unreadable` (another final 4xx for that one object,
-  such as an archived object), `duplicate_session` (two keys mapping to one session),
-  `bad_labels` (`x-amz-meta-seshi-labels` is not a JSON object of labels within their limits),
-  or the pipeline's own codes. A failure to list, throttling, a 5xx, or a network error fails the
-  run instead, and the worker retries it with backoff without moving the checkpoint.
-  A session the filter removed is only counted, and sent whole again once its object grows.
-  `seshi sync failed evals` lists them.
-- **Large buckets.** A run reads at most 200 changed objects, then hands over to the next run
-  at once, resuming the listing after the last key it handled. Every run lists the whole
-  prefix; when keys sort by time, `ordered_keys = true` lists only after the key before the
-  newest one (which stays watched while it grows).
-- **Credentials.** The poller needs `s3:ListBucket` on the prefix and `s3:GetObject`, nothing
-  else; with `role` the given keys (or the `AWS_*` environment, or the role seshi runs as) need
-  `sts:AssumeRole` on that role, and the role's keys are renewed before they expire. `role`
-  applies to `s3://`. Without `credentials` the poller reads the standard `AWS_*` / `S3_*`
-  (`R2_*` for `r2://`) variables, then, for `s3://`, the ECS task's or EC2 instance's role,
-  like the bucket client ([config.md](config.md#amazon-s3-s3)). An `az://` source takes `account_name`, `endpoint` and
-  `credentials.account_key` or `sas_token` (read and list are enough), else the
-  `AZURE_STORAGE_*` variables or workload identity, as [`[store]`](config.md#azure-blob-storage-az)
-  does. A `gs://` source takes `credentials.service_account_key`, else Application Default
-  Credentials (`GOOGLE_APPLICATION_CREDENTIALS`, gcloud's login, GKE Workload Identity), as
-  [`[store]`](config.md#google-cloud-storage-gs) does; **Storage Object Viewer** is enough. A
-  source may not point at seshi's own bucket and prefix, or its own
-  folder.
-- **Reprocessing.** `seshi reprocess --source evals --since 2026-11-01 --run` forgets the
-  objects changed since then, so the next run reads them whole and normalizes them again: one
-  whose records did not change answers `unchanged`, one the normalizer now reads differently
-  is replaced. Without `--since` the manifest is removed and every object is read again. With
-  `ordered_keys` a rewind to a time also lists from the start, since keys say nothing of
-  time.
+## How syncing works
 
-`seshi sync status evals` shows the source's checkpoint, counts and health, and
-`seshi sync run evals` polls it once, for cron or to try a new source ([cli.md](cli.md)). Every
-field of an `s3` source is in [config.md](config.md#sources).
+Each poll lists the configured prefix and compares every object's ETag and byte size against the manifest stored in the source checkpoint. Unchanged objects are never re-read.
+
+- **New objects:** Read in full.
+  - **Format resolution:** Uses the source's `format`, falling back to the object's `x-amz-meta-seshi-format` metadata, then `{format}` from `path`, and finally auto-detection on the start of the file (`format = "auto"`, the default).
+  - **Session ID resolution:** Uses `x-amz-meta-seshi-session`, falling back to `{session}` from `path`, and finally the object key relative to the prefix.
+- **Appended JSONL logs:** For append-only logs that grew (such as Claude Code, Codex, and other JSONL formats), the poller reads only the new tail using an HTTP `Range` request and uploads it as a chunk. Before appending, it verifies that up to 4 KiB immediately preceding the offset remain unchanged. Only complete lines are sent; a trailing partial line waits for the next poll.
+- **Rewritten, shrunk, whole-document, or gzip objects:** Rewritten or shrunk files, single-document formats (such as ATIF or OpenCode), and gzip-compressed objects are read in full and uploaded with `replace`. Because the poller is the session's original writer, the pipeline extends the session if the object begins with the stored content and replaces it otherwise.
+- **Deletions:** Deleting an object from the bucket never modifies or deletes the corresponding Seshi session; the key is removed from the manifest on the next full listing. To remove a session, delete it in Seshi. The poller will not re-ingest a deleted session even if its source object changes.
+- **Large buckets:** Each run processes at most 200 changed objects, then yields immediately to the next run, which resumes listing after the last processed key. By default, every run lists the entire prefix. When keys sort chronologically, set `ordered_keys = true` to list only after the key immediately preceding the newest one (keeping the newest object watched as it grows).
+
+## Ownership, metadata, and labels
+
+- **Ownership and claims:** Every synced session belongs to the source's service account (`svc:<id>`) with `owner_basis: service` and uses the source's `visibility`. User attributes extracted from `path` or object metadata (`{email}`, `{username}`, `{name}`, `{git_email}`, `{git_name}`, or `x-amz-meta-seshi-email`, `x-amz-meta-seshi-git-email`, etc., using `-` in place of `_`) are recorded as metadata claims, never as session owners. `{project}` and `{branch}` (or `x-amz-meta-seshi-project` and `x-amz-meta-seshi-branch`) populate the session's project and branch fields.
+- **Labels:** Set per-session [labels](server.md#labels) on individual objects using `x-amz-meta-seshi-labels` with a JSON object of string values (for example, `{"team":"platform"}`). Object labels follow standard upload label limits; if a key collides with the source's configured `labels`, the source's label takes precedence.
+- **Provenance and idempotency:** Session metadata records the source location (`s3://bucket/key`) and the ETag read. Each upload's idempotency key combines the location and ETag (plus byte offset for chunks), so crashes mid-run do not create duplicate writes. Full-object uploads also include the manifest epoch, which `seshi reprocess` increments so intentionally re-read objects are re-normalized instead of returning cached responses.
+
+## Credentials and cloud providers
+
+> [!IMPORTANT]
+> A source cannot point at Seshi's own storage bucket and prefix, or at its own local storage directory.
+
+| Provider | URL scheme | Permissions and credential fallback |
+|---|---|---|
+| **Amazon S3** | `s3://bucket/prefix` | Requires `s3:ListBucket` on the prefix and `s3:GetObject`. With `role` (S3 only), the configured keys, `AWS_*` environment, or host role must have `sts:AssumeRole` on the target role; temporary credentials renew automatically before expiration. Without `credentials`, falls back to `AWS_*` / `S3_*` environment variables, then ECS task role, EKS Pod Identity, or EC2 instance profile ([config.md](config.md#amazon-s3-s3)). |
+| **Cloudflare R2** | `r2://bucket/prefix` | Uses explicit `credentials` or falls back to `R2_*` / `S3_*` environment variables. |
+| **Azure Blob Storage** | `az://container/prefix` | Accepts `account_name`, `endpoint`, and `credentials.account_key` or `sas_token` (read and list permissions). Falls back to `AZURE_STORAGE_*` environment variables or workload identity ([config.md](config.md#azure-blob-storage-az)). |
+| **Google Cloud Storage** | `gs://bucket/prefix` | Accepts `credentials.service_account_key` or falls back to Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS`, `gcloud` login, or GKE Workload Identity) ([config.md](config.md#google-cloud-storage-gs)). The **Storage Object Viewer** role is sufficient. |
+| **Local filesystem** | `file:///path` | Reads directly from a local directory on the same machine. |
+
+## Failures and error handling
+
+Objects that cannot be stored are recorded under `sources/<id>/failed/` with their location and error code (never their content) and skipped until the object changes or `seshi reprocess` clears them (for example, after fixing `format` or `path`). Inspect recorded failures with `seshi sync failed evals`.
+
+| Failure code | Meaning |
+|---|---|
+| `unknown_format` | Auto-detection could not identify a supported transcript format. |
+| `too_large` | Object exceeds `limits.max_upload_bytes` (checked before reading, and after unzipping up to the limit for gzip objects). |
+| `not_utf8` | Object content is not valid UTF-8. |
+| `bad_gzip` | Gzip decompression failed. |
+| `unsupported_encoding` | Object has a `Content-Encoding` other than `gzip`. |
+| `access_denied` | Bucket returned `403` for that specific object. |
+| `unreadable` | Another permanent `4xx` error for that object (such as an archived storage class). |
+| `duplicate_session` | Two object keys mapped to the same session ID. |
+| `bad_labels` | `x-amz-meta-seshi-labels` is not a valid JSON object of labels within configured limits. |
+| *Pipeline codes* | Standard ingestion pipeline rejection codes. |
+
+Transient errors (list failures, throttling, `5xx` responses, and network errors) fail the entire run without advancing the checkpoint, and the worker retries with backoff. Sessions dropped by the session filter are only counted; they are re-sent in full if the source object grows.
+
+## Reprocessing
+
+To re-read and re-normalize objects modified since a given timestamp, run:
+
+```sh
+seshi reprocess --source evals --since 2026-11-01 --run
+```
+
+- Objects whose normalized records do not change return `unchanged`; objects that the normalizer now parses differently replace the stored session.
+- Omitting `--since` deletes the manifest and re-reads every object in the prefix.
+- When `ordered_keys = true`, rewinding with `--since` still lists from the start of the prefix because object keys do not encode modification timestamps.
