@@ -1,3 +1,4 @@
+import { insecureRemoteUrl } from "./server/common";
 import {
   DEFAULT_MAX_INPUT_CHARS,
   RAVEN_MODEL,
@@ -77,6 +78,11 @@ export function checkServerConfig(config: ServerConfig): CheckReport {
     for (const step of ["decision", "redactor"] as const) {
       const model = steps[step];
       const where = model.base_url ? ` at ${model.base_url}` : "";
+      if (model.api_key !== undefined && model.base_url && insecureRemoteUrl(model.base_url)) {
+        warnings.push(
+          `review policy '${policy.id}' ${step} sends its api_key and session records unencrypted to ${model.base_url}: use https://, or a model on this machine`,
+        );
+      }
       notices.push(
         `review policy '${policy.id}' sends envelopes to ${model.provider}${where} (${step}: ${model.model})`,
       );

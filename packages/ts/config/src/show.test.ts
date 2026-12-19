@@ -128,6 +128,65 @@ describe("checkServerConfig", () => {
     expect(report.warnings).toEqual([]);
   });
 
+  it("warns when a review step sends its key over plain http to another host", () => {
+    const step = (base_url: string) =>
+      checkServerConfig(
+        config(
+          {},
+          {
+            review: {
+              policies: [
+                {
+                  id: "p",
+                  decision: { provider: "anthropic", api_key: "sk-test" },
+                  redactor: {
+                    provider: "openai-compatible",
+                    model: "r",
+                    api_key: "sk-local",
+                    base_url,
+                  },
+                },
+              ],
+            },
+          },
+        ),
+      ).warnings;
+    expect(step("http://gpu:8000/v1")).toEqual([
+      "review policy 'p' redactor sends its api_key and session records unencrypted to http://gpu:8000/v1: use https://, or a model on this machine",
+    ]);
+    expect(step("http://gpu:8000/v1").join("")).not.toContain("sk-local");
+    for (const local of [
+      "http://localhost:11434/v1",
+      "http://127.0.0.1:8000/v1",
+      "http://[::1]:8000/v1",
+      "http://ollama.localhost/v1",
+      "https://gpu:8000/v1",
+    ]) {
+      expect(step(local)).toEqual([]);
+    }
+  });
+
+  it("does not warn about plain http without a key", () => {
+    // The notice test above sends to http://gpu:8000/v1 with no redactor key.
+    const report = checkServerConfig(
+      config(
+        {},
+        {
+          review: {
+            policies: [
+              {
+                id: "p",
+                decision: { provider: "anthropic", api_key: "sk-test" },
+                redactor: { provider: "openai-compatible", model: "r", base_url: "http://gpu/v1" },
+              },
+            ],
+          },
+        },
+      ),
+    );
+    expect(report.warnings).toEqual([]);
+  });
+
   it("warns that openrouter-decisions is untested with a model other than raven-1", () => {
     const report = (model?: string) =>
       checkServerConfig(

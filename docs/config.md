@@ -386,6 +386,7 @@ The `redactor` step also accepts `categories` (`name`, `description`, `examples`
 - When a laptop cannot find a policy's key (environment variable unset and no key saved via `seshi review key set <provider>`):
   - `true`: Blocks uploads until a key is set and displays `needs review key` in status.
   - `false`: Uploads with regex redaction only (recorded as `skipped`) and prints a warning in `seshi doctor`.
+- A step with an `api_key` and a plain `http://` `base_url` on another host sends the key and session records unencrypted. `seshi config check` and `seshi serve` (at startup and on each config reload) warn about it; nothing is refused. `localhost`, `*.localhost`, `127.0.0.0/8` and `::1` do not warn.
 - In a bucket's shared `config/seshi.toml`, a policy with a key may not specify a custom `base_url` outside its provider's official endpoint, preventing shared config from redirecting laptop keys. Configure custom gateways in each laptop's local `serverless.config` instead ([serverless.md](serverless.md#shared-settings)).
 
 ### `[[sources]]`
