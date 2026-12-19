@@ -23,8 +23,8 @@
 import {
   Attributes,
   argsOf,
-  isoFromNanos,
   jsonAttribute,
+  lasted,
   messagesRecords,
   type SpanAttributeMapper,
   type SpanView,
@@ -135,21 +135,6 @@ function withCacheInInput(usage: TokenUsage): TokenUsage {
       usage.input_tokens +
       (usage.cache_read_input_tokens ?? 0) +
       (usage.cache_creation_input_tokens ?? 0),
-  };
-}
-
-/** Shift a part's start back by its duration: an event is logged when the thing ends. */
-function lasted(part: SpanPart, ms: number | undefined): SpanPart {
-  if (ms === undefined || ms <= 0 || !part.start_unix_nano) return part;
-  const end = BigInt(part.start_unix_nano);
-  const start = end - BigInt(Math.round(ms * 1_000_000));
-  if (start <= 0n) return part;
-  return {
-    ...part,
-    started_at: isoFromNanos(start.toString()) ?? part.started_at,
-    start_unix_nano: start.toString(),
-    ended_at: part.ended_at ?? part.started_at,
-    end_unix_nano: part.end_unix_nano ?? part.start_unix_nano,
   };
 }
 

@@ -4,6 +4,7 @@ Seshi ingests OpenTelemetry data over OTLP/HTTP at `POST /otlp/v1/traces` and `P
 
 - **Claude Console OpenTelemetry destinations**, which trace every Messages API request and Managed Agents session.
 - **Claude Code telemetry**, including log events and beta traces ([Set up Claude Code](#set-up-claude-code)).
+- **Devin CLI telemetry**, exported as log events from local sessions ([Set up Devin CLI](#set-up-devin-cli)).
 - **OpenTelemetry GenAI producers** that follow the `gen_ai.*` semantic conventions.
 
 `POST /otlp/v1/metrics` returns `200` and discards the payload. This prevents exporters that send all signals to a single endpoint (such as Claude Code) from retrying or logging delivery errors. Seshi stores conversation sessions, and the counters that Claude Code tracks via metrics (tokens, cost, lines, commits) are already reported per request in its log events.
@@ -29,7 +30,7 @@ Seshi ingests OpenTelemetry data over OTLP/HTTP at `POST /otlp/v1/traces` and `P
      -d '{"kind":"service","service":"console-prod","scopes":["sessions:write"],"label":"Claude Console"}'
    ```
 
-   The response displays the token once; Seshi stores only its hash.
+   The response displays the token once; Seshi stores only its hash. Anyone holding the token can read every session of its source, owner-only ones included: they are owned by `svc:<id>`, and an owner always reads its own.
 
 3. **Create the destination in the Claude Console.** Open your organization's OpenTelemetry settings and configure a new destination:
 
@@ -116,6 +117,28 @@ When multiple signals report the same event, Seshi deduplicates them: traces and
 Claude Code exports small batches every 5 seconds, so prompts often arrive in one batch while model requests and tool results arrive in the next. Seshi stores a contentless Claude Code batch unless a record explicitly indicates withheld content (such as a `<REDACTED>` reply). A redacted prompt alone does not reject the batch because replies or raw bodies may still follow.
 
 If a Claude Code session still has no content when its `quiet_period` expires (for example, under Claude Code's default settings), Seshi does not publish it: its stored records are deleted, and source health counts one `rejected` entry for the session (whereas an explicitly rejected batch counts one `rejected` entry per batch). Sessions that were already published continue to assemble normally.
+
+## Set up Devin CLI
+
+Devin CLI exports its events as OTLP logs: prompts, replies with the model's reasoning, model requests, and tool calls with their output. Seshi stores one session per Devin session, including its subagents. Devin names a session uniquely on one install only, and the export does not say which install sent it, so one member's sessions of the same name on two machines are stored as one. Only local sessions are exported: a `devin --cloud` session sends nothing this way, and whether a team's `otel_export_configs` reaches Devin's cloud machines is untested.
+
+1. **Create a source and mint a service token.** Follow steps 1 and 2 of [Set up a Claude Console destination](#set-up-a-claude-console-destination), using an ID such as `id = "devin"`.
+
+2. **Turn on the export in Devin's config.** Add an `otel` block to `~/.config/devin/config.json`, or to a team's `otel_export_configs`. The `OTEL_EXPORTER_OTLP_*` variables alone do not turn it on.
+
+   ```json
+   {
+     "otel": {
+       "enabled": true,
+       "endpoint": "https://seshi.example.com/otlp",
+       "headers": { "authorization": "Bearer seshi_…" }
+     }
+   }
+   ```
+
+Devin sends content by default. In the same block, `"disable_user_prompt_logging": true` omits prompts, replies, and reasoning, and `"disable_tool_logging": true` omits tool input and output. With both set, Seshi takes each batch, then drops the session once its `quiet_period` passes with no content, counting it under `rejected`. Use either this route or [hook capture](capture.md), not both, or each session is stored twice.
+
+Devin's model request and its reply share no ID, so Seshi pairs each reply, and each tool call, with the last request its agent logged before it in the same turn. With `disable_tool_logging`, a request answered only by a tool call is not listed as an LLM call.
 
 ## Metadata-only batches are rejected
 

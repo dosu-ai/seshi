@@ -209,10 +209,60 @@ function mergeTool(keep: SpanPart, other: SpanPart): SpanPart {
   return out;
 }
 
+/** Gives each reply and tool call that names a `reply_scope` its request's response id. An
+ * event is logged when the thing ends, so they are taken in order of their ends: on a tie, use
+ * producer order if available, otherwise a turn's start, request, then what answers it. */
+function pairReplies(parts: readonly SpanPart[]): SpanPart[] {
+  const isRequest = (part: SpanPart) => part.llm_call !== undefined && !part.output;
+  const isReply = (part: SpanPart) => part.output !== undefined && !part.llm_call;
+  const isTool = (part: SpanPart) => part.tool !== undefined && !part.llm_call && !part.output;
+  const rank = (part: SpanPart) => (isRequest(part) ? 1 : isReply(part) || isTool(part) ? 2 : 0);
+  const scoped = parts.filter((part) => part.reply_scope !== undefined);
+  // Use one ordering per tied group even when only some events have a sequence.
+  const key = (part: SpanPart) => JSON.stringify([part.reply_scope, endOf(part)]);
+  const incomplete = new Set(scoped.filter((p) => p.reply_sequence === undefined).map(key));
+  scoped.sort((a, b) => {
+    const time = compareNanos(endOf(a), endOf(b));
+    if (time) return time;
+    if (a.reply_scope !== b.reply_scope)
+      return (a.reply_scope ?? "") < (b.reply_scope ?? "") ? -1 : 1;
+    if (!incomplete.has(key(a))) {
+      const order = (a.reply_sequence ?? 0) - (b.reply_sequence ?? 0);
+      if (order) return order;
+    }
+    return rank(a) - rank(b);
+  });
+  /** The last request of each scope, and whether a reply answered it. */
+  const last = new Map<string, { request: SpanPart; answered: boolean }>();
+  const paired = new Map<SpanPart, string>();
+  const pair = (request: SpanPart, part: SpanPart) => {
+    const id = request.response_id ?? `${request.trace_id}-${request.span_id}`;
+    paired.set(request, id);
+    paired.set(part, id);
+  };
+  for (const part of scoped) {
+    const scope = part.reply_scope ?? "";
+    const before = last.get(scope);
+    if (isRequest(part)) last.set(scope, { request: part, answered: false });
+    else if (isReply(part)) {
+      if (!before || before.answered) continue;
+      before.answered = true;
+      pair(before.request, part);
+    } else if (isTool(part)) {
+      // Made by that request, answered or not.
+      if (before) pair(before.request, part);
+    } else last.delete(scope);
+  }
+  return parts.map((part) => {
+    const id = paired.get(part);
+    return id === undefined ? part : { ...part, response_id: id };
+  });
+}
+
 function distinct(parts: readonly SpanPart[]): SpanPart[] {
   const bySpan = new Map<string, SpanPart>();
   for (const part of parts) bySpan.set(`${part.trace_id}-${part.span_id}`, part);
-  const ordered = [...bySpan.values()].sort(byStart);
+  const ordered = pairReplies([...bySpan.values()]).sort(byStart);
   const byResponse = new Map<string, SpanPart>();
   const dropped = new Set<SpanPart>();
   const merged = new Map<SpanPart, SpanPart>();
@@ -322,6 +372,8 @@ export function assembleSpanParts(
   let seq = 0;
   const outputs = new Map<SpanPart, NormalizedRecord[]>();
   const toolInfo = new Map<string, { duration_ms?: number; ok?: boolean }>();
+  /** A tool call's record, and the response id of the request that made it (`reply_scope`). */
+  const madeBy = new Map<NormalizedRecord, string>();
 
   for (const part of parts) {
     const thread = part.thread ?? "";
@@ -395,19 +447,15 @@ export function assembleSpanParts(
         const declared = called.get(id);
         let at = endOf(part);
         if (declared === undefined) {
-          segments.push({
-            at: startOf(part),
-            phase: 0,
-            seq: seq++,
-            records: [
-              {
-                role: "assistant",
-                content: null,
-                tool_calls: [{ id, name: tool.name, args: tool.args ?? "{}" }],
-                timestamp: part.started_at,
-              },
-            ],
-          });
+          const call: NormalizedRecord = {
+            role: "assistant",
+            content: null,
+            tool_calls: [{ id, name: tool.name, args: tool.args ?? "{}" }],
+            timestamp: part.started_at,
+          };
+          if (part.reply_scope !== undefined && part.response_id !== undefined)
+            madeBy.set(call, part.response_id);
+          segments.push({ at: startOf(part), phase: 0, seq: seq++, records: [call] });
         } else {
           const after = (BigInt(declared) + 1n).toString();
           if (compareNanos(at, after) < 0) at = after;
@@ -503,6 +551,16 @@ export function assembleSpanParts(
       (record as { llm_call?: string }).llm_call = call.id;
       used.set(call.id, call);
       if (record.role === "assistant") at++;
+    }
+  }
+
+  // A request answered by a tool call alone still has a record to stand for it.
+  if (madeBy.size > 0) {
+    const byResponse = new Map<string, LlmCall>();
+    for (const [part, call] of fixed) if (part.response_id) byResponse.set(part.response_id, call);
+    for (const [record, response] of madeBy) {
+      const call = byResponse.get(response);
+      if (call) label([record], call);
     }
   }
 

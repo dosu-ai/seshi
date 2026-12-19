@@ -1,0 +1,1189 @@
+{
+  "resourceLogs": [
+    {
+      "scopeLogs": [
+        {
+          "logRecords": [
+            {
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "session_start"
+                  }
+                },
+                {
+                  "key": "event.timestamp",
+                  "value": {
+                    "stringValue": "2026-01-15T10:40:11.361Z"
+                  }
+                },
+                {
+                  "key": "event.sequence",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow"
+                  }
+                },
+                {
+                  "key": "terminal.type",
+                  "value": {
+                    "stringValue": "devin-cli"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                  }
+                },
+                {
+                  "key": "start_type",
+                  "value": {
+                    "stringValue": "startup"
+                  }
+                }
+              ],
+              "timeUnixNano": "1768473611362188000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "session_start"
+              },
+              "observedTimeUnixNano": "1768473611362188000",
+              "eventName": "session_start"
+            },
+            {
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "user_prompt"
+                  }
+                },
+                {
+                  "key": "event.timestamp",
+                  "value": {
+                    "stringValue": "2026-01-15T10:40:11.401Z"
+                  }
+                },
+                {
+                  "key": "event.sequence",
+                  "value": {
+                    "intValue": "1"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow"
+                  }
+                },
+                {
+                  "key": "terminal.type",
+                  "value": {
+                    "stringValue": "devin-cli"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                  }
+                },
+                {
+                  "key": "prompt.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "message.uuid",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000002"
+                  }
+                },
+                {
+                  "key": "prompt_length",
+                  "value": {
+                    "stringValue": "68"
+                  }
+                }
+              ],
+              "timeUnixNano": "1768473611402497000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "user_prompt"
+              },
+              "observedTimeUnixNano": "1768473611402497000",
+              "eventName": "user_prompt"
+            },
+            {
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "api_request"
+                  }
+                },
+                {
+                  "key": "event.timestamp",
+                  "value": {
+                    "stringValue": "2026-01-15T10:40:11.832Z"
+                  }
+                },
+                {
+                  "key": "event.sequence",
+                  "value": {
+                    "intValue": "2"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow"
+                  }
+                },
+                {
+                  "key": "terminal.type",
+                  "value": {
+                    "stringValue": "devin-cli"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                  }
+                },
+                {
+                  "key": "prompt.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "model",
+                  "value": {
+                    "stringValue": "swe-2-flash-medium"
+                  }
+                },
+                {
+                  "key": "request_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000003"
+                  }
+                },
+                {
+                  "key": "duration_ms",
+                  "value": {
+                    "intValue": "430"
+                  }
+                },
+                {
+                  "key": "usage.agent_messages",
+                  "value": {
+                    "doubleValue": 1
+                  }
+                },
+                {
+                  "key": "usage.model",
+                  "value": {
+                    "stringValue": "SWE-2 Flash Medium"
+                  }
+                },
+                {
+                  "key": "usage.input_tokens",
+                  "value": {
+                    "doubleValue": 9
+                  }
+                },
+                {
+                  "key": "usage.output_tokens",
+                  "value": {
+                    "doubleValue": 21
+                  }
+                },
+                {
+                  "key": "usage.cached_input_tokens",
+                  "value": {
+                    "doubleValue": 12928
+                  }
+                }
+              ],
+              "timeUnixNano": "1768473611833271000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "api_request"
+              },
+              "observedTimeUnixNano": "1768473611833271000",
+              "eventName": "api_request"
+            },
+            {
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "assistant_response"
+                  }
+                },
+                {
+                  "key": "event.timestamp",
+                  "value": {
+                    "stringValue": "2026-01-15T10:40:11.832Z"
+                  }
+                },
+                {
+                  "key": "event.sequence",
+                  "value": {
+                    "intValue": "3"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow"
+                  }
+                },
+                {
+                  "key": "terminal.type",
+                  "value": {
+                    "stringValue": "devin-cli"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                  }
+                },
+                {
+                  "key": "prompt.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "model",
+                  "value": {
+                    "stringValue": "swe-2-flash-medium"
+                  }
+                },
+                {
+                  "key": "message.uuid",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000004"
+                  }
+                },
+                {
+                  "key": "response_length",
+                  "value": {
+                    "intValue": "0"
+                  }
+                },
+                {
+                  "key": "reasoning_length",
+                  "value": {
+                    "stringValue": "36"
+                  }
+                }
+              ],
+              "timeUnixNano": "1768473611833302000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "assistant_response"
+              },
+              "observedTimeUnixNano": "1768473611833302000",
+              "eventName": "assistant_response"
+            },
+            {
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "tool_decision"
+                  }
+                },
+                {
+                  "key": "event.timestamp",
+                  "value": {
+                    "stringValue": "2026-01-15T10:40:11.955Z"
+                  }
+                },
+                {
+                  "key": "event.sequence",
+                  "value": {
+                    "intValue": "4"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow"
+                  }
+                },
+                {
+                  "key": "terminal.type",
+                  "value": {
+                    "stringValue": "devin-cli"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                  }
+                },
+                {
+                  "key": "prompt.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "tool_name",
+                  "value": {
+                    "stringValue": "exec"
+                  }
+                },
+                {
+                  "key": "tool_use_id",
+                  "value": {
+                    "stringValue": "call-00000000-0000-4000-8000-000000000005"
+                  }
+                },
+                {
+                  "key": "tool_source",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "devin.tool_source",
+                  "value": {
+                    "stringValue": "stable"
+                  }
+                },
+                {
+                  "key": "decision",
+                  "value": {
+                    "stringValue": "accept"
+                  }
+                },
+                {
+                  "key": "source",
+                  "value": {
+                    "stringValue": "config"
+                  }
+                }
+              ],
+              "timeUnixNano": "1768473611956394000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "tool_decision"
+              },
+              "observedTimeUnixNano": "1768473611956394000",
+              "eventName": "tool_decision"
+            },
+            {
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "tool_result"
+                  }
+                },
+                {
+                  "key": "event.timestamp",
+                  "value": {
+                    "stringValue": "2026-01-15T10:40:11.955Z"
+                  }
+                },
+                {
+                  "key": "event.sequence",
+                  "value": {
+                    "intValue": "5"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow"
+                  }
+                },
+                {
+                  "key": "terminal.type",
+                  "value": {
+                    "stringValue": "devin-cli"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                  }
+                },
+                {
+                  "key": "prompt.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "tool_name",
+                  "value": {
+                    "stringValue": "exec"
+                  }
+                },
+                {
+                  "key": "tool_use_id",
+                  "value": {
+                    "stringValue": "call-00000000-0000-4000-8000-000000000005"
+                  }
+                },
+                {
+                  "key": "tool_source",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "devin.tool_source",
+                  "value": {
+                    "stringValue": "stable"
+                  }
+                },
+                {
+                  "key": "success",
+                  "value": {
+                    "stringValue": "true"
+                  }
+                },
+                {
+                  "key": "duration_ms",
+                  "value": {
+                    "intValue": "120"
+                  }
+                },
+                {
+                  "key": "tool_input_size_bytes",
+                  "value": {
+                    "stringValue": "16"
+                  }
+                },
+                {
+                  "key": "tool_result_size_bytes",
+                  "value": {
+                    "stringValue": "60"
+                  }
+                }
+              ],
+              "timeUnixNano": "1768473611956404000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "tool_result"
+              },
+              "observedTimeUnixNano": "1768473611956404000",
+              "eventName": "tool_result"
+            }
+          ],
+          "scope": {
+            "name": "ai.devin.local.events"
+          }
+        }
+      ],
+      "resource": {
+        "attributes": [
+          {
+            "key": "os.version",
+            "value": {
+              "stringValue": "Darwin 25.5.0"
+            }
+          },
+          {
+            "key": "service.version",
+            "value": {
+              "stringValue": "3000.17.16"
+            }
+          },
+          {
+            "key": "host.timezone",
+            "value": {
+              "stringValue": "UTC"
+            }
+          },
+          {
+            "key": "os.type",
+            "value": {
+              "stringValue": "macos"
+            }
+          },
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "devin-local"
+            }
+          },
+          {
+            "key": "host.arch",
+            "value": {
+              "stringValue": "aarch64"
+            }
+          },
+          {
+            "key": "user.id",
+            "value": {
+              "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "scopeLogs": [
+        {
+          "logRecords": [
+            {
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "api_request"
+                  }
+                },
+                {
+                  "key": "event.timestamp",
+                  "value": {
+                    "stringValue": "2026-01-15T10:40:12.513Z"
+                  }
+                },
+                {
+                  "key": "event.sequence",
+                  "value": {
+                    "intValue": "6"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow"
+                  }
+                },
+                {
+                  "key": "terminal.type",
+                  "value": {
+                    "stringValue": "devin-cli"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                  }
+                },
+                {
+                  "key": "prompt.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "model",
+                  "value": {
+                    "stringValue": "swe-2-flash-medium"
+                  }
+                },
+                {
+                  "key": "request_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000006"
+                  }
+                },
+                {
+                  "key": "duration_ms",
+                  "value": {
+                    "intValue": "557"
+                  }
+                },
+                {
+                  "key": "usage.agent_messages",
+                  "value": {
+                    "doubleValue": 1
+                  }
+                },
+                {
+                  "key": "usage.model",
+                  "value": {
+                    "stringValue": "SWE-2 Flash Medium"
+                  }
+                },
+                {
+                  "key": "usage.input_tokens",
+                  "value": {
+                    "doubleValue": 1205
+                  }
+                },
+                {
+                  "key": "usage.output_tokens",
+                  "value": {
+                    "doubleValue": 40
+                  }
+                },
+                {
+                  "key": "usage.cached_input_tokens",
+                  "value": {
+                    "doubleValue": 11776
+                  }
+                }
+              ],
+              "timeUnixNano": "1768473612514634000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "api_request"
+              },
+              "observedTimeUnixNano": "1768473612514634000",
+              "eventName": "api_request"
+            },
+            {
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "tool_decision"
+                  }
+                },
+                {
+                  "key": "event.timestamp",
+                  "value": {
+                    "stringValue": "2026-01-15T10:40:12.538Z"
+                  }
+                },
+                {
+                  "key": "event.sequence",
+                  "value": {
+                    "intValue": "7"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow"
+                  }
+                },
+                {
+                  "key": "terminal.type",
+                  "value": {
+                    "stringValue": "devin-cli"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                  }
+                },
+                {
+                  "key": "prompt.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "tool_name",
+                  "value": {
+                    "stringValue": "read"
+                  }
+                },
+                {
+                  "key": "tool_use_id",
+                  "value": {
+                    "stringValue": "call-00000000-0000-4000-8000-000000000007"
+                  }
+                },
+                {
+                  "key": "tool_source",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "devin.tool_source",
+                  "value": {
+                    "stringValue": "stable"
+                  }
+                },
+                {
+                  "key": "decision",
+                  "value": {
+                    "stringValue": "accept"
+                  }
+                },
+                {
+                  "key": "source",
+                  "value": {
+                    "stringValue": "config"
+                  }
+                }
+              ],
+              "timeUnixNano": "1768473612539374000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "tool_decision"
+              },
+              "observedTimeUnixNano": "1768473612539374000",
+              "eventName": "tool_decision"
+            },
+            {
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "tool_result"
+                  }
+                },
+                {
+                  "key": "event.timestamp",
+                  "value": {
+                    "stringValue": "2026-01-15T10:40:12.538Z"
+                  }
+                },
+                {
+                  "key": "event.sequence",
+                  "value": {
+                    "intValue": "8"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow"
+                  }
+                },
+                {
+                  "key": "terminal.type",
+                  "value": {
+                    "stringValue": "devin-cli"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                  }
+                },
+                {
+                  "key": "prompt.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "tool_name",
+                  "value": {
+                    "stringValue": "read"
+                  }
+                },
+                {
+                  "key": "tool_use_id",
+                  "value": {
+                    "stringValue": "call-00000000-0000-4000-8000-000000000007"
+                  }
+                },
+                {
+                  "key": "tool_source",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "devin.tool_source",
+                  "value": {
+                    "stringValue": "stable"
+                  }
+                },
+                {
+                  "key": "success",
+                  "value": {
+                    "stringValue": "true"
+                  }
+                },
+                {
+                  "key": "duration_ms",
+                  "value": {
+                    "intValue": "24"
+                  }
+                },
+                {
+                  "key": "tool_input_size_bytes",
+                  "value": {
+                    "stringValue": "44"
+                  }
+                },
+                {
+                  "key": "tool_result_size_bytes",
+                  "value": {
+                    "stringValue": "169"
+                  }
+                }
+              ],
+              "timeUnixNano": "1768473612539395000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "tool_result"
+              },
+              "observedTimeUnixNano": "1768473612539395000",
+              "eventName": "tool_result"
+            }
+          ],
+          "scope": {
+            "name": "ai.devin.local.events"
+          }
+        }
+      ],
+      "resource": {
+        "attributes": [
+          {
+            "key": "os.version",
+            "value": {
+              "stringValue": "Darwin 25.5.0"
+            }
+          },
+          {
+            "key": "service.version",
+            "value": {
+              "stringValue": "3000.17.16"
+            }
+          },
+          {
+            "key": "host.timezone",
+            "value": {
+              "stringValue": "UTC"
+            }
+          },
+          {
+            "key": "os.type",
+            "value": {
+              "stringValue": "macos"
+            }
+          },
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "devin-local"
+            }
+          },
+          {
+            "key": "host.arch",
+            "value": {
+              "stringValue": "aarch64"
+            }
+          },
+          {
+            "key": "user.id",
+            "value": {
+              "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "scopeLogs": [
+        {
+          "logRecords": [
+            {
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "api_request"
+                  }
+                },
+                {
+                  "key": "event.timestamp",
+                  "value": {
+                    "stringValue": "2026-01-15T10:40:14.318Z"
+                  }
+                },
+                {
+                  "key": "event.sequence",
+                  "value": {
+                    "intValue": "9"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow"
+                  }
+                },
+                {
+                  "key": "terminal.type",
+                  "value": {
+                    "stringValue": "devin-cli"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                  }
+                },
+                {
+                  "key": "prompt.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "model",
+                  "value": {
+                    "stringValue": "swe-2-flash-medium"
+                  }
+                },
+                {
+                  "key": "request_id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000008"
+                  }
+                },
+                {
+                  "key": "duration_ms",
+                  "value": {
+                    "intValue": "1779"
+                  }
+                },
+                {
+                  "key": "usage.agent_messages",
+                  "value": {
+                    "doubleValue": 1
+                  }
+                },
+                {
+                  "key": "usage.model",
+                  "value": {
+                    "stringValue": "SWE-2 Flash Medium"
+                  }
+                },
+                {
+                  "key": "usage.input_tokens",
+                  "value": {
+                    "doubleValue": 803
+                  }
+                },
+                {
+                  "key": "usage.output_tokens",
+                  "value": {
+                    "doubleValue": 27
+                  }
+                },
+                {
+                  "key": "usage.cached_input_tokens",
+                  "value": {
+                    "doubleValue": 12288
+                  }
+                }
+              ],
+              "timeUnixNano": "1768473614319247000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "api_request"
+              },
+              "observedTimeUnixNano": "1768473614319247000",
+              "eventName": "api_request"
+            },
+            {
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "assistant_response"
+                  }
+                },
+                {
+                  "key": "event.timestamp",
+                  "value": {
+                    "stringValue": "2026-01-15T10:40:14.318Z"
+                  }
+                },
+                {
+                  "key": "event.sequence",
+                  "value": {
+                    "intValue": "10"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow"
+                  }
+                },
+                {
+                  "key": "terminal.type",
+                  "value": {
+                    "stringValue": "devin-cli"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                  }
+                },
+                {
+                  "key": "prompt.id",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000001"
+                  }
+                },
+                {
+                  "key": "model",
+                  "value": {
+                    "stringValue": "swe-2-flash-medium"
+                  }
+                },
+                {
+                  "key": "message.uuid",
+                  "value": {
+                    "stringValue": "00000000-0000-4000-8000-000000000009"
+                  }
+                },
+                {
+                  "key": "response_length",
+                  "value": {
+                    "stringValue": "79"
+                  }
+                }
+              ],
+              "timeUnixNano": "1768473614319270000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "assistant_response"
+              },
+              "observedTimeUnixNano": "1768473614319270000",
+              "eventName": "assistant_response"
+            },
+            {
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "session_end"
+                  }
+                },
+                {
+                  "key": "event.timestamp",
+                  "value": {
+                    "stringValue": "2026-01-15T10:40:14.322Z"
+                  }
+                },
+                {
+                  "key": "event.sequence",
+                  "value": {
+                    "intValue": "11"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9:calm-meadow"
+                  }
+                },
+                {
+                  "key": "terminal.type",
+                  "value": {
+                    "stringValue": "devin-cli"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                  }
+                },
+                {
+                  "key": "reason",
+                  "value": {
+                    "stringValue": "other"
+                  }
+                }
+              ],
+              "timeUnixNano": "1768473614323088000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "session_end"
+              },
+              "observedTimeUnixNano": "1768473614323088000",
+              "eventName": "session_end"
+            }
+          ],
+          "scope": {
+            "name": "ai.devin.local.events"
+          }
+        }
+      ],
+      "resource": {
+        "attributes": [
+          {
+            "key": "os.version",
+            "value": {
+              "stringValue": "Darwin 25.5.0"
+            }
+          },
+          {
+            "key": "service.version",
+            "value": {
+              "stringValue": "3000.17.16"
+            }
+          },
+          {
+            "key": "host.timezone",
+            "value": {
+              "stringValue": "UTC"
+            }
+          },
+          {
+            "key": "os.type",
+            "value": {
+              "stringValue": "macos"
+            }
+          },
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "devin-local"
+            }
+          },
+          {
+            "key": "host.arch",
+            "value": {
+              "stringValue": "aarch64"
+            }
+          },
+          {
+            "key": "user.id",
+            "value": {
+              "stringValue": "user-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
