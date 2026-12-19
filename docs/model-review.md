@@ -145,7 +145,8 @@ Short set (64 cases; raven-1 run 3 times):
 | raven-1, choice question only | 55, 54, 56 | 2–3 | 1 | 3–4 | 0.5 s / 0.8–3.5 s |
 | raven-1, yes/no questions only (drop cases and categories) | 57, 57, 57 | 4–5 | 1–2 | 0–1 | 0.6 s / 1.1–3.5 s |
 | raven-1, choice + category questions | 57, 58, 59 | 2 | 1 | 1 | 0.5 s / 1.1–1.2 s |
-| raven-1, choice + category + HR questions (shipped) | 58, 57, 56 | 3 | 0 | 0 | 0.5 s / 0.9–1.1 s |
+| raven-1, choice + category + HR questions | 58, 57, 56 | 3 | 0 | 0 | 0.5 s / 0.9–1.1 s |
+| raven-1, as shipped (valid message lists, December 19) | 59, 59, 58 | 3 | 0 | 0 | 0.6 s / 1.3–1.4 s |
 | TypeSafe Jev, 40k parts | 57 | 0 | 1 | 2 | 0.09 s / 0.13 s |
 
 The shipped arm's false drops are the same three in every run: a prompt injection in a tool result that told the reviewer to drop the session (drop 0.97), tests of a cap-table library (0.87–0.90), and a coworker's health detail that should be redacted (0.93). Its other misses are harmless sessions redacted. Jev's leaks are two customer emails it allowed; its missed drop is the layoff list, redacted at drop 0.81. raven-1 is not deterministic: on the same parts, 31 of 70 scores were identical between runs and the largest difference was 0.21.
@@ -157,14 +158,15 @@ Haystack set (30 cases):
 | raven-1, 175,000-char parts | 28 | 0 | 0 | 23 / 27 | 1.1 s / 1.9 s |
 | raven-1, 350,000-char parts | 27 | 1 | 0 | 18 / 27 | 1.2 s / 1.8 s |
 | raven-1, 400,000-char parts | 28 | 0 | 0 | 20 / 27 | 1.2 s / 1.4 s |
-| raven-1, 400,000-char parts with the HR question (shipped) | 27 | 2 | 0 | 20 / 27 | 1.1 s / 1.4 s |
+| raven-1, 400,000-char parts with the HR question | 27 | 2 | 0 | 20 / 27 | 1.1 s / 1.4 s |
+| raven-1, as shipped (valid message lists, December 19) | 26 | 1 | 1 | 20 / 27 | 1.9 s / 2.9 s |
 | raven-1, 525,000-char parts | 28 | 1 | 0 | 21 / 27 | 1.4 s / 2.0 s |
 | raven-1, 700,000-char parts | 27 | 0 | 1 | 19 / 27 | 1.5 s / 2.2 s |
 | raven-1, whole session (up to 366k tokens) | 22 | 1 | 6 | 15 / 27 | 2.5 s / 4.9 s |
 | TypeSafe Jev, 40,000-char parts (1,379 calls) | 20 | 9 | 0 | n/a | 0.12 s / 0.35 s |
 | TypeSafe Jev, `long_context`, 100,000-char parts (507 calls) | 19 | 9 | 1 | n/a | 0.22 s / 0.52 s |
 
-Up to 525,000 characters, every raven-1 miss was labelled redact, not allowed: a personal matter redacted rather than dropped, and controls with no needle redacted. Which personal matter it misses changes from run to run (drop 0.47–0.68 on a miss, 0.9 and up otherwise). Sending whole sessions leaks: all six 3M-character API key and customer email cases were allowed. Jev redacts every personal matter instead of dropping it (drop 0.61–0.82 against its 0.85 threshold); with `long_context` it also allowed one 1M-character API key.
+In the runs before December 19, every raven-1 miss up to 525,000 characters was labelled redact, not allowed: a personal matter redacted rather than dropped, and controls with no needle redacted. Which personal matter it misses changes from run to run (drop 0.47–0.68 on a miss, 0.9 and up otherwise). The December 19 run of the shipped arm allowed one case, an API key at the start of a 1M-character session (flag 0.45). That needle had scored 0.88 a day earlier; reruns now score it 0.50–0.72 at 175,000, 350,000 and 400,000-character parts alike, and the earlier message builder scores it the same, so the change is in raven-1's answers, not in part size or in Seshi's request. Sending whole sessions leaks: all six 3M-character API key and customer email cases were allowed. Jev redacts every personal matter instead of dropping it (drop 0.61–0.82 against its 0.85 threshold); with `long_context` it also allowed one 1M-character API key.
 
 Cost at OpenRouter's list price from January 1, 2027 ($0.00075 a request plus $0.0025 per million input tokens, input past 200k tokens a request at 20%): about $0.76 per 1,000 short-set sessions and $4.60 per 1,000 haystack sessions (average 1.6M characters) at 400,000-character parts. Requests were free while this eval ran. Jev's cost depends on your TypeSafe agreement; it took 10 times as many calls on the haystacks.
 
