@@ -3,16 +3,22 @@ import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   acquireUploaderLock,
+  ambiguousRoot,
   appendLog,
   appendSpool,
   captureRules,
+  climbsAfterName,
   decide,
+  foldersOf,
   freeze,
   historyFacts,
+  historyGap,
   identifySafely,
+  isIn,
   keepHistory,
   placeOf,
   readHead,
+  readSpool,
   readState,
   resolveLabels,
   type ScanCache,
@@ -24,10 +30,11 @@ import {
   sessionToggle,
   sessionWord,
   sweepAgent,
+  takeHookEntries,
   updateState,
   withFound,
 } from "@seshi/capture";
-import { parseDuration } from "@seshi/config";
+import { parseDuration, parseTime } from "@seshi/config";
 import type { CaptureAgent, TranscriptInfo } from "@seshi/kit";
 import { allCaptureAgents } from "../capture-agents";
 import { captureRuntime } from "../capture-runtime";
@@ -40,11 +47,12 @@ import type { CommandContext } from "./index";
 import { sendInBatches } from "./passes";
 
 const USAGE = [
-  "usage: seshi upload <path>… [--agent <agent>] [--private] [--json]",
-  "       seshi upload (--since <duration> | --all) [--agent <agent>] [--limit <n>] [--private] [--dry-run] [--json]",
+  "usage: seshi upload <path>… [--agent <agent>] [--in <folder>] [--private] [--json]",
+  "       seshi upload (--since <age|time> | --all) [--agent <agent>] [--in <folder>] [--limit <n>] [--private] [--dry-run] [--json]",
   "",
   "  --all       every past session of the installed agents, however old (no date range)",
   "  --dry-run   count what would be sent (sessions, repos, dates); reads transcripts here, sends nothing",
+  "  --in        only sessions in this folder or below it",
   "  --limit     send only the <n> most recently active sessions not yet stored",
   "  --private   store the sessions it adds owner-only (seshi share makes one visible later)",
   "  Ctrl-C      stops after the sessions being sent; the ones not sent yet are forgotten",
@@ -92,6 +100,8 @@ interface Candidate {
   activeMs: number;
   /** For a session found in the agent's own store: writes it to `path`, once it is captured. */
   keep?: () => void;
+  /** Named on the command line: `--in` says why it leaves one out, as it doesn't for a find. */
+  named?: true;
 }
 
 export interface Outcome {
@@ -121,10 +131,15 @@ export interface UploadOptions {
   agents: CaptureAgent[];
   positionals: string[];
   sinceMs: number | undefined;
+  /** `--since` as a time: sessions that started at or after it. */
+  sinceAt?: number;
   /** Every past session of the agents, however old: `--all`, a backfill with no date range. */
   all?: boolean;
   /** New sessions are stored owner-only. */
   private?: boolean;
+  /** Only sessions in this folder or below it (`--in`), as given: `~` and a relative path are
+   * resolved here. */
+  in?: string;
   limit?: number;
   dryRun?: boolean;
   /** Aborted: stop after the sessions being sent, and forget the ones this run added but did
@@ -181,6 +196,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     all?: boolean;
     limit?: string;
     private?: boolean;
+    in?: string;
     "dry-run"?: boolean;
   };
   let positionals: string[];
@@ -193,6 +209,7 @@ export async function run(ctx: CommandContext): Promise<number> {
         all: { type: "boolean" },
         limit: { type: "string" },
         private: { type: "boolean" },
+        in: { type: "string" },
         "dry-run": { type: "boolean" },
       },
       strict: true,
@@ -208,16 +225,35 @@ export async function run(ctx: CommandContext): Promise<number> {
     return helpOrUsageError(
       ctx,
       json,
-      "name a transcript or a folder, or --since <duration>, or --all",
+      "name a transcript or a folder, or --since <age|time>, or --all",
       USAGE,
     );
   }
+  // An age (7d), or a time: what a CI job passes, as it started.
   const sinceMs = values.since === undefined ? undefined : parseDuration(values.since);
-  if (values.since !== undefined && sinceMs === undefined) {
+  const sinceAt =
+    values.since === undefined || sinceMs !== undefined ? undefined : parseTime(values.since);
+  if (values.since !== undefined && sinceMs === undefined && sinceAt === undefined) {
     return helpOrUsageError(
       ctx,
       json,
-      `--since takes a duration (7d, 30d), not '${values.since}'`,
+      `--since takes an age (7d, 30d), a date (2026-11-01) or a time with its offset (2026-11-01T10:00:00Z), not '${values.since}'`,
+      USAGE,
+    );
+  }
+  if (values.in !== undefined && ambiguousRoot(values.in)) {
+    return helpOrUsageError(
+      ctx,
+      json,
+      "--in needs a nonempty folder with no trailing literal backslash",
+      USAGE,
+    );
+  }
+  if (values.in !== undefined && climbsAfterName(values.in, process.platform)) {
+    return helpOrUsageError(
+      ctx,
+      json,
+      `--in takes a folder with no '..' after a folder name, not '${values.in}'`,
       USAGE,
     );
   }
@@ -244,8 +280,10 @@ export async function run(ctx: CommandContext): Promise<number> {
     agents,
     positionals,
     sinceMs,
+    ...(sinceAt !== undefined ? { sinceAt } : {}),
     ...(values.all ? { all: true } : {}),
     ...(values.private ? { private: true } : {}),
+    ...(values.in !== undefined ? { in: values.in } : {}),
     ...(limit !== undefined ? { limit } : {}),
     ...(values["dry-run"] ? { dryRun: true } : {}),
     progress: !json,
@@ -287,6 +325,8 @@ export async function collect(
     return failWith(ctx, json, err);
   }
 }
+
+export { foldersOf, isIn } from "@seshi/capture";
 
 /** Lines for a dry run: what a real run would send. */
 export function previewLines(
@@ -379,6 +419,21 @@ function emitReport(
   );
 }
 
+/** Why `--in` leaves out a transcript named on the command line. */
+function outsideReason(
+  session: SessionState,
+  gap: NonNullable<ReturnType<typeof historyGap>>,
+): string {
+  const self = gap.member === session;
+  if (!gap.refused) {
+    return `${self ? "its parent session" : "a parent session's parent"} is not known, which --in needs`;
+  }
+  if (gap.member.cwd || gap.member.folders?.length) {
+    return self ? "not only in the --in folder" : "a parent session worked outside the --in folder";
+  }
+  return `${self ? "" : "a parent session "}names no folder, which --in needs`;
+}
+
 async function upload(
   ctx: CommandContext,
   options: UploadOptions & {
@@ -388,6 +443,7 @@ async function upload(
   },
 ): Promise<UploadReport> {
   const { agents, runtime, host, paths, signal } = options;
+  const inFolders = options.in === undefined ? undefined : foldersOf(options.in, host.home);
   const dryRun = options.dryRun === true;
   const progress = options.progress === true;
   const now = new Date();
@@ -404,7 +460,7 @@ async function upload(
         const info = identifySafely(agent, path, head);
         if (info) {
           const activeMs = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? now.getTime();
-          found = { path, agent, info, activeMs };
+          found = { path, agent, info, activeMs, named: true };
           break;
         }
       }
@@ -417,9 +473,11 @@ async function upload(
         });
     }
   }
-  if (options.all || options.sinceMs !== undefined) {
+  if (options.all || options.sinceMs !== undefined || options.sinceAt !== undefined) {
     // `--all`: from the epoch, so every transcript the agents still keep, however old.
-    const floor = options.all ? 0 : now.getTime() - (options.sinceMs as number);
+    const floor = options.all
+      ? 0
+      : (options.sinceAt ?? now.getTime() - (options.sinceMs as number));
     for (const agent of agents) {
       const found = await sweepAgent(agent, host, floor, {
         onProblem: (problem) =>
@@ -439,7 +497,13 @@ async function upload(
   candidates.sort((a, b) => b.activeMs - a.activeMs);
 
   const snapshot = await captureRules(host, paths);
+  // Judged with what hooks queued too, which can be all that says where a session worked: under
+  // SESHI_NO_UPLOADER=1 (CI) no uploader has taken it in yet. Read here, not taken: the uploader
+  // still takes it in.
   const state = readState(paths);
+  const names = new Set(agents.map((a) => a.name));
+  const queued = readSpool(paths).items.map(({ entry }) => entry);
+  takeHookEntries(state, queued, (agent) => names.has(agent));
   const keys = new Map<string, string>();
   const additions: SessionState[] = [];
   // What candidates' histories learned of parents the state knows (a parent link read from a log).
@@ -454,7 +518,7 @@ async function upload(
   let fromMs: number | undefined;
   let toMs: number | undefined;
   const scans: ScanCache = new Map();
-  for (const { path, agent, info, activeMs, keep } of candidates) {
+  for (const { path, agent, info, activeMs, keep, named } of candidates) {
     const key = sessionKey(agent.name, info.session_id);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -481,8 +545,25 @@ async function upload(
       keep ? undefined : path,
       scans,
     );
+    // Under `--in`, one found that can't be read isn't even listed: in CI it may be someone else's.
     if (history.unreadable) {
-      outcomes.push({ path, key, result: "skipped", reason: "could not be read; try again" });
+      if (!inFolders || named) {
+        outcomes.push({ path, key, result: "skipped", reason: "could not be read; try again" });
+      }
+      continue;
+    }
+    // A session that names no folder (Grok Build's, which no hook saw) is never in it.
+    const gap =
+      inFolders &&
+      historyGap(history.state, history.session, (s) => isIn(s, inFolders, host.platform));
+    if (gap) {
+      if (named)
+        outcomes.push({
+          path,
+          key,
+          result: "skipped",
+          reason: outsideReason(history.session, gap),
+        });
       continue;
     }
     if (!dryRun) for (const [parent, found] of history.parents) parents.set(parent, found);
@@ -602,6 +683,20 @@ async function upload(
     for (const addition of additions) {
       const key = sessionKey(addition.agent, addition.session_id);
       const session = st.sessions[key] ?? addition;
+      // Store the scope atomically with a new backfill. Another uploader may
+      // already hold the lock and process it before this command gets a turn.
+      // Existing live capture stays independent. A later manual upload can
+      // explicitly select a new scope or lift the original restriction.
+      if (!st.sessions[key] || session.upload_folders !== undefined) {
+        delete session.upload_blocked;
+        if (inFolders) {
+          session.upload_folders = inFolders;
+          session.upload_scoped_at = now.toISOString();
+        } else {
+          delete session.upload_folders;
+          delete session.upload_scoped_at;
+        }
+      }
       session.path = addition.path;
       if (session.labels === undefined && addition.labels) session.labels = addition.labels;
       if (addition.visibility && !session.stored && !session.sent) {
@@ -655,6 +750,8 @@ async function upload(
         const sent = await sendInBatches(runtime.uploader, lock, all, {
           batch: BATCH,
           ...(signal ? { signal } : {}),
+          // Again as it sends: an agent still running may have moved out since.
+          ...(inFolders ? { admits: (s) => isIn(s, inFolders, host.platform) } : {}),
           onPass: (pass, sentSoFar) => {
             if (!progress || pass.busyMs === undefined || Date.now() - lastLine < 10_000) return;
             lastLine = Date.now();
@@ -686,6 +783,7 @@ async function upload(
         const settled = all.every((key) => {
           const s = st.sessions[key];
           if (!s?.path) return true;
+          if (s.upload_blocked) return true;
           if (s.error || sessionToggle(st, s.agent, s) === "off") return true;
           const size = statSync(s.path, { throwIfNoEntry: false })?.size ?? 0;
           const limit = sendLimit(s, size);
@@ -705,6 +803,15 @@ async function upload(
   let unreachable = false;
   for (const [key, path] of keys) {
     const s = after.sessions[key];
+    if (s?.upload_blocked) {
+      outcomes.push({
+        path,
+        key,
+        result: "skipped",
+        reason: "held by upload --in, check the session and its parents",
+      });
+      continue;
+    }
     const was = state.sessions[key];
     const sentNothing = was?.stored === true && s?.file_offset === was.file_offset;
     const word = !s ? "forgotten" : sessionWord(s);
@@ -742,5 +849,6 @@ function learned(session: SessionState): Partial<SessionState> {
     ...(folders ? { folders } : {}),
     ...(folders_read ? { folders_read } : {}),
     ...(parent_session_id ? { parent_session_id } : {}),
+    ...(session.parent_stand_in ? { parent_stand_in: true } : {}),
   };
 }

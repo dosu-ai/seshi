@@ -1,0 +1,34 @@
+name: seshi
+description: Upload the sessions of the coding agents this job runs to seshi, even when the job fails
+author: Dosu
+branding:
+  icon: upload-cloud
+  color: purple
+inputs:
+  server:
+    description: The seshi server's URL, https (plain http only to this machine)
+    required: true
+  token:
+    description: A seshi token that uploads, kept in a secret (a service token made with --scope sessions:write)
+    required: true
+  agents:
+    description: Only these agents' sessions, as seshi names them (antigravity, claude-code, codex, copilot-cli, cursor, devin, droid, opencode, pi), comma-separated. Every agent's by default
+    required: false
+    default: ""
+  folder:
+    description: Only sessions in this folder or below it are uploaded. The job's workspace (GITHUB_WORKSPACE) by default
+    required: false
+    default: ""
+  version:
+    description: The seshi release to install, X.Y.Z. By default the one this action's tag names, else the latest; pinned to a commit or branch, set it, since the latest can be older than the action
+    required: false
+    default: ""
+  base-url:
+    description: Where seshi's releases are, for a mirror (as install.sh's --base-url)
+    required: false
+    default: ""
+runs:
+  using: node24
+  main: scripts/github-action/main.mjs
+  post: scripts/github-action/post.mjs
+  post-if: always()

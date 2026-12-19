@@ -507,6 +507,7 @@ seshi upload ~/.claude/projects/-code-app/1f2e….jsonl
 seshi upload ~/exports/              # Every transcript inside a directory
 seshi upload --since 30d --dry-run   # Preview count, repos, and dates without sending
 seshi upload --since 30d --private   # Backfill recent sessions as owner-only
+seshi upload --since 2h --in ~/code/app   # Only sessions in that folder or below it
 seshi upload --all --private         # Backfill every available past session (no date limit)
 ```
 

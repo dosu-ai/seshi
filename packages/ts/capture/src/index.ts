@@ -122,6 +122,14 @@ export {
   transcriptFiles,
 } from "./sweep";
 export {
+  admitsHistory,
+  ambiguousRoot,
+  climbsAfterName,
+  foldersOf,
+  historyGap,
+  isIn,
+} from "./upload-scope";
+export {
   type GitIdentity,
   gitIdentity,
   gitIdentityIn,
@@ -132,6 +140,7 @@ export {
   type PreRedactor,
   rebuildKey,
   retractHash,
+  takeHookEntries,
   Uploader,
   type UploaderOptions,
 } from "./uploader";
