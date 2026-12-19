@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CaptureHost, commandLine, hookHandler, type InstallContext } from "@seshi/kit";
@@ -201,6 +210,46 @@ describe("a subagent that ran in another folder", () => {
       parent_session_id: SESSION,
     });
   });
+});
+
+describe("a session's parent", () => {
+  const id = "01a00000-0000-7000-8000-000000000005";
+  const group = () =>
+    join(home, ".grok", "sessions", encodeURIComponent("/Users/dev/code/app-worktree"));
+  const dir = () => join(group(), id);
+  beforeEach(() => {
+    mkdirSync(dir(), { recursive: true });
+    writeFileSync(join(dir(), "updates.jsonl"), first(id));
+    mkdirSync(join(home, ".grok", "sessions", GROUP, SESSION, "subagents", id), {
+      recursive: true,
+    });
+  });
+  const parent = () => identifyGrokLog(join(dir(), "updates.jsonl"), first(id))?.parent_session_id;
+
+  it.skipIf(process.platform === "win32")("is found past a symlink loop", () => {
+    symlinkSync(join(group(), "loop"), join(group(), "loop"));
+    expect(parent()).toBe(SESSION);
+  });
+
+  // root reads through any mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "is found past a session folder that cannot be read",
+    () => {
+      const locked = join(group(), "locked");
+      mkdirSync(join(locked, "subagents"), { recursive: true });
+      chmodSync(locked, 0o000);
+      try {
+        expect(parent()).toBe(SESSION);
+        const payload = {
+          ...base(id, "SubagentStop"),
+          transcript_path: join(dir(), "updates.jsonl"),
+        };
+        expect(parse("SubagentStop", payload).captures[0]?.parent_session_id).toBe(SESSION);
+      } finally {
+        chmodSync(locked, 0o755);
+      }
+    },
+  );
 });
 
 describe("grok's logs", () => {

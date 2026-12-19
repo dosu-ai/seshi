@@ -163,10 +163,9 @@ function stamp(path: string) {
   try {
     const s = statSync(path, { throwIfNoEntry: false });
     return s && `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`;
-  } catch (error) {
-    // Bun can report a file in place of a directory even with throwIfNoEntry disabled.
-    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
-    throw error;
+  } catch {
+    // A folder that can't be read, a symlink loop, a file in a folder's place: missing.
+    return undefined;
   }
 }
 type ParentIndex = ReturnType<typeof indexParents>;
