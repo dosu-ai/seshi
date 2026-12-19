@@ -238,37 +238,19 @@ describe("loadPolicy", () => {
       endpoint: "https://openrouter.ai",
     });
     const questions = (policy.decision.provider as OpenRouterDecisions).questions;
-    expect(Object.keys(questions)).toEqual([
-      "label",
-      "drop_hr",
-      "remove_0",
-      "remove_1",
-      "remove_2",
-    ]);
+    expect(Object.keys(questions)).toEqual(["label", "remove_0", "remove_1", "remove_2"]);
     expect(questions.label?.instructions).toContain("Choose redact only for specific text");
     expect(policy.maxInputChars).toBe(400_000);
   });
 
-  it("passes drop_when to openrouter-decisions, which then asks no HR question", async () => {
+  it("splits parts labelled redact back to the redactor's size for openrouter-decisions", async () => {
     const policy = await loadPolicy(
       one({
-        drop_when: ["customer contracts"],
         decision: { provider: "openrouter-decisions", api_key: "or-key" },
         redactor: { provider: "anthropic", api_key: "sk-ant" },
       }),
     );
-    const questions = (policy.decision.provider as OpenRouterDecisions).questions;
-    expect(Object.keys(questions)).not.toContain("drop_hr");
     expect(policy.redactorInputChars).toBe(100_000);
-    const prompted = await loadPolicy(
-      one({
-        decision: { provider: "openrouter-decisions", api_key: "or-key", prompt: "Store it." },
-        redactor: { provider: "anthropic", api_key: "sk-ant" },
-      }),
-    );
-    expect(
-      Object.keys((prompted.decision.provider as OpenRouterDecisions).questions),
-    ).not.toContain("drop_hr");
   });
 
   it("refuses an openrouter-decisions prompt too long for one question", async () => {

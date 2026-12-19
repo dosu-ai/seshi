@@ -16,7 +16,6 @@
 import type { ReviewCategory } from "@seshi/config";
 import {
   type DecisionLabel,
-  HR_DROP_QUESTION,
   LABEL_DESCRIPTIONS,
   noulQuestions,
   OPENROUTER_MAX_QUESTIONS,
@@ -54,8 +53,6 @@ export interface OpenRouterDecisionsOptions {
   /** `noul` asks one yes/no question per drop case and per category instead of one choice. */
   questions?: OpenRouterQuestions;
   dropWhen?: readonly string[];
-  /** Hybrid only: also ask HR_DROP_QUESTION. By default, while dropWhen is empty. */
-  hrQuestion?: boolean;
   categories?: readonly ReviewCategory[];
   fetch?: typeof fetch;
 }
@@ -92,8 +89,6 @@ export function openRouterQuestions(options: {
   instructions: string;
   questions?: OpenRouterQuestions;
   dropWhen?: readonly string[];
-  /** Hybrid only: also ask HR_DROP_QUESTION. By default, while dropWhen is empty. */
-  hrQuestion?: boolean;
   categories?: readonly ReviewCategory[];
 }): Record<string, Question> {
   const label: Record<string, Question> = {
@@ -110,9 +105,6 @@ export function openRouterQuestions(options: {
       : options.questions === "hybrid"
         ? {
             ...label,
-            ...((options.hrQuestion ?? (options.dropWhen ?? []).length === 0)
-              ? { drop_hr: { type: "noul" as const, instructions: HR_DROP_QUESTION } }
-              : {}),
             ...Object.fromEntries(Object.entries(nouls()).filter(([k]) => k.startsWith("remove_"))),
           }
         : label;

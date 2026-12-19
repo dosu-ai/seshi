@@ -264,12 +264,11 @@ describe("OpenRouterDecisions", () => {
     expect(answer.scores).toEqual({ flag: 0.9, drop: 0.6 });
   });
 
-  it("scores hybrid questions: drop over the choice and the HR question, flag over all", async () => {
+  it("scores hybrid questions: drop from the choice, flag over every answer", async () => {
     const noul = (p: number) => ({ type: "noul", noul: p, evidence: [] });
     const server = serve((received) => {
       expect(Object.keys(received.body.questions as object)).toEqual([
         "label",
-        "drop_hr",
         "remove_0",
         "remove_1",
         "remove_2",
@@ -277,8 +276,7 @@ describe("OpenRouterDecisions", () => {
       return {
         body: {
           answers: {
-            label: choice(0.9, 0.05, 0.05),
-            drop_hr: noul(0.3),
+            label: choice(0.6, 0.1, 0.3),
             remove_0: noul(0.01),
             remove_1: noul(0.7),
             remove_2: noul(0.02),
@@ -291,20 +289,6 @@ describe("OpenRouterDecisions", () => {
       categories: DEFAULT_CATEGORIES,
     }).decide({ records: ENTRIES, timeoutMs: 5_000 });
     expect(answer.scores).toEqual({ flag: 0.7, drop: 0.3 });
-  });
-
-  it("asks the HR question only while a policy keeps the default drop cases", () => {
-    const keys = (dropWhen: string[]) =>
-      Object.keys(
-        openRouterQuestions({
-          instructions: INSTRUCTIONS,
-          questions: "hybrid",
-          dropWhen,
-          categories: DEFAULT_CATEGORIES,
-        }),
-      );
-    expect(keys([])).toContain("drop_hr");
-    expect(keys(["release notes before launch"])).not.toContain("drop_hr");
   });
 
   it("refuses redirects, so content goes to the configured endpoint only", async () => {
