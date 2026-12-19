@@ -1,0 +1,22 @@
+{
+  "name": "@seshi/integration-devin",
+  "private": true,
+  "description": "Devin CLI: sessions rebuilt from its database as ATIF, its hooks and installer.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts"
+    },
+    "./capture": {
+      "bun": "./src/capture.ts"
+    },
+    "./testing": {
+      "bun": "./src/testing.ts"
+    }
+  },
+  "dependencies": {
+    "@seshi/formats": "workspace:*",
+    "@seshi/kit": "workspace:*",
+    "@seshi/model": "workspace:*"
+  }
+}

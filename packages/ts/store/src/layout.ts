@@ -69,6 +69,12 @@ export function archiveId(owner: string, format: string, sessionId: string): str
   return createHash("sha256").update(`${owner}\n${format}\n${sessionId}`, "utf8").digest("hex");
 }
 
+/** Non-identifying `session_id` value written on a purged tombstone so `seshi/metadata/1`
+ * keeps its required `session_id` string without preserving the user-supplied session id. */
+export function redactedSessionId(archive: string): string {
+  return `redacted-${assertHash(archive, "archive id")}`;
+}
+
 export const LAYOUT_KEY = "seshi.json";
 
 export const PAST_FOLDER = "\u{10FFFF}";

@@ -46,6 +46,8 @@ export interface FakeProviderOptions {
   kind?: string;
   keywords?: KeywordModel;
   script?: Scripted[];
+  /** Gives the provider `countTokens`, answering with this for each request. */
+  countTokens?: (request: CompletionRequest) => number;
 }
 
 export class FakeProvider implements ModelProvider {
@@ -55,12 +57,21 @@ export class FakeProvider implements ModelProvider {
   readonly requests: CompletionRequest[] = [];
   private readonly script: Scripted[];
   private readonly keywords: KeywordModel | undefined;
+  readonly counted: CompletionRequest[] = [];
+  readonly countTokens?: (request: CompletionRequest) => Promise<number>;
 
   constructor(options: FakeProviderOptions = {}) {
     this.kind = options.kind ?? "fake";
     this.model = options.model ?? "fake-model";
     this.script = [...(options.script ?? [])];
     this.keywords = options.keywords;
+    const count = options.countTokens;
+    if (count) {
+      this.countTokens = async (request) => {
+        this.counted.push(request);
+        return count(request);
+      };
+    }
   }
 
   calls(name: "decision" | "findings"): CompletionRequest[] {
@@ -98,6 +109,8 @@ export interface FakeServerOptions {
     user: string,
   ) => ServerReply | Promise<ServerReply>;
   model?: KeywordModel;
+  /** Anthropic's token count for a request body; a quarter of its JSON length by default. */
+  countTokens?: (body: Record<string, unknown>) => number;
 }
 
 export interface FakeServer {
@@ -131,6 +144,17 @@ export function fakeProviderServer(options: FakeServerOptions = {}): FakeServer 
     port: 0,
     async fetch(req) {
       const path = new URL(req.url).pathname;
+      if (path.endsWith("/v1/messages/count_tokens") && req.method === "POST") {
+        const headers: Record<string, string> = {};
+        req.headers.forEach((value, key) => {
+          headers[key] = value;
+        });
+        const body = (await req.json()) as Record<string, unknown>;
+        requests.push({ api: "anthropic", path, headers, body });
+        const count =
+          options.countTokens ?? ((b: Record<string, unknown>) => JSON.stringify(b).length / 4);
+        return Response.json({ input_tokens: Math.ceil(count(body)) });
+      }
       const api = path.endsWith("/v1/messages")
         ? "anthropic"
         : path.endsWith("/chat/completions")

@@ -1,0 +1,149 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "claude-code"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "2.1.340"
+      }
+     },
+     {
+      "key": "os.type",
+      "value": {
+       "stringValue": "darwin"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "com.anthropic.claude_code.events",
+      "version": "2.1.340"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1793527202405000000",
+       "observedTimeUnixNano": "1793527202405000000",
+       "body": {
+        "stringValue": "claude_code.api_response_body"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "3f6c2a1e-8b4d-4c2f-9a7e-5d1b0c9e8f7a"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "b1c2d3e4-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "a1b2c3d4-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "dev@example.com"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "9f8e7d6c5b4a"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "iTerm.app"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_response_body"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "x"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "101"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "prompt-1"
+         }
+        },
+        {
+         "key": "body",
+         "value": {
+          "stringValue": "{\"id\": \"msg_01A\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"claude-sonnet-5\", \"stop_reason\": \"tool_use\", \"content\": [{\"type\": \"thinking\", \"thinking\": \"<REDACTED>\"}, {\"type\": \"text\", \"text\": \"I'll run the auth tests first.\"}, {\"type\": \"tool_use\", \"id\": \"toolu_01Bash\", \"name\": \"Bash\", \"input\": {\"command\": \"bun test auth\", \"description\": \"Run the auth tests\"}}], \"usage\": {\"input_tokens\": 1200, \"output_tokens\": 85, \"cache_read_input_tokens\": 9000, \"cache_creation_input_tokens\": 400}}"
+         }
+        },
+        {
+         "key": "body_length",
+         "value": {
+          "intValue": "492"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "repl_main_thread"
+         }
+        },
+        {
+         "key": "request_id",
+         "value": {
+          "stringValue": "req_011A"
+         }
+        },
+        {
+         "key": "request_body_id",
+         "value": {
+          "stringValue": "rb-1"
+         }
+        },
+        {
+         "key": "message.id",
+         "value": {
+          "stringValue": "msg_01A"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "@seshi/integration-droid",
+  "private": true,
+  "description": "Factory Droid: the session log adapter, its hooks and installer.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts"
+    },
+    "./capture": {
+      "bun": "./src/capture.ts"
+    }
+  },
+  "dependencies": {
+    "@seshi/formats": "workspace:*",
+    "@seshi/kit": "workspace:*",
+    "@seshi/model": "workspace:*"
+  }
+}

@@ -5,6 +5,9 @@ import { isPlainObject } from "./shape";
 /** Where a server keeps the sources the admin API writes (`server.runtime_config = store`),
  * one object each: outside `config/`, which serverless laptops copy and may read. */
 export const RUNTIME_SOURCES_PREFIX = "runtime/sources/";
+/** Where a server keeps the review keys the admin API stores, sealed, one object each
+ * (`seshi/runtime-review-key/1`): what a policy's `api_key = { stored = "name" }` reads. */
+export const RUNTIME_REVIEW_KEYS_PREFIX = "runtime/review-keys/";
 /** Each instance's last word on the runtime config it runs (`seshi/runtime-instance/1`). */
 export const RUNTIME_INSTANCES_PREFIX = "runtime/instances/";
 
@@ -21,15 +24,22 @@ export const RUNTIME_LISTS: readonly (readonly string[])[] = [
 export interface RuntimeLayer {
   doc?: BaseLayer;
   sources: readonly { origin: string; source: Record<string, unknown> }[];
+  /** The stored review keys, unsealed, by name. */
+  reviewKeys?: Readonly<Record<string, string>>;
+  /** Stored review keys that could not be unsealed, by name: why. */
+  unreadableReviewKeys?: Readonly<Record<string, string>>;
 }
 
 /** The loader options that put `layer` under the files: the doc's settings as the lowest
- * layer, its lists and the sources appended after the drop-ins. Sections of the doc a server
+ * layer, its lists and the sources appended after the drop-ins, its review keys for
+ * `{ stored }` to read. Sections of the doc a server
  * does not take from the bucket are left out and named in `ignored`. */
 export function runtimeLoadOptions(layer: RuntimeLayer): {
   base?: BaseLayer;
   additions: ListAddition[];
   ignored: string[];
+  storedSecrets: Readonly<Record<string, string>>;
+  storedProblems: Readonly<Record<string, string>>;
 } {
   const additions: ListAddition[] = [];
   const ignored: string[] = [];
@@ -53,7 +63,13 @@ export function runtimeLoadOptions(layer: RuntimeLayer): {
   for (const { origin, source } of layer.sources) {
     additions.push({ origin, list: ["sources"], items: [source], skipKnownIds: true });
   }
-  return { ...(base ? { base } : {}), additions, ignored };
+  return {
+    ...(base ? { base } : {}),
+    additions,
+    ignored,
+    storedSecrets: layer.reviewKeys ?? {},
+    storedProblems: layer.unreadableReviewKeys ?? {},
+  };
 }
 
 function takeList(tree: Record<string, unknown>, path: readonly string[]): unknown[] | undefined {

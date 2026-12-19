@@ -1,93 +1,90 @@
 # Claude Compliance API sync
 
-seshi can read Claude's cloud sessions out of Anthropic's Compliance API: threads in Claude's
-projects, Cowork sessions in the cloud, and Claude Tag sessions started in Slack. A seshi worker
-polls the API's remote sessions with a Compliance Access Key, and appends each session's new
-messages to its seshi session. Nothing runs in the sessions' VMs and nothing is committed to
-repositories.
+Seshi can sync Claude cloud sessions from Anthropic's Compliance API, covering threads in Claude projects, cloud Cowork sessions, and Claude Tag sessions started in Slack. A Seshi worker polls the API's remote sessions endpoint using a Compliance Access Key and appends new messages to each corresponding Seshi session. Nothing runs inside session VMs and nothing is committed to repositories.
 
-This is the only way seshi captures a thread in Claude's projects: a thread loads no
-repository hooks, and its VM's files are gone once it is reclaimed. Claude Code cloud sessions
-started at claude.ai/code are not in the API; capture those with committed hooks
-([capture.md](capture.md#claude-code-cloud-sessions)).
+## Supported surfaces
 
-## Set it up
+| Claude surface | Captured by Compliance API sync? | Notes |
+|---|---|---|
+| **Cowork (cloud)** | Yes | Does not receive server-managed settings, so Seshi's plugin cannot capture it. |
+| **Claude Tag (Slack)** | Yes | Does not receive server-managed settings, so Seshi's plugin cannot capture it. |
+| **Claude projects threads** | Yes | Can also be captured from inside the thread's VM by Seshi's Claude Code plugin ([capture.md](capture.md#threads-in-claudes-projects)). |
+| **Claude Code cloud (`claude.ai/code`)** | No | Not exposed by the Compliance API. Capture using the plugin or committed hooks ([capture.md](capture.md#claude-code-cloud-sessions)). |
 
-1. The API is for Claude Enterprise organizations only. An organization admin creates a
-   Compliance Access Key with the `read:compliance_user_data` scope
-   ([Set up the Compliance API](https://platform.claude.com/docs/en/manage-claude/compliance-api-access)). The key reads every member's sessions in the organizations it
-   covers: keep it as you would any key that reads everyone's work.
-2. Add a source to `seshi.toml`. The key is a secret reference, so the file can be committed:
+> [!TIP]
+> The sync filters by product surface rather than by individual project. Omit `claude_projects` from `product_surfaces` only if *every* project with threads runs in a cloud environment configured for the Seshi plugin. Otherwise, keep `claude_projects` enabled (threads from plugin-enabled projects will be stored twice).
+
+## Setup
+
+1. **Create a Compliance Access Key.** The Compliance API requires a **Claude Enterprise** organization. Have an organization admin create a Compliance Access Key with the `read:compliance_user_data` scope ([Set up the Compliance API](https://platform.claude.com/docs/en/manage-claude/compliance-api-access)).
+
+   > [!WARNING]
+   > This key grants read access to every member's sessions across all organizations it covers. Store and handle it accordingly.
+
+2. **Add a `claude-compliance` source to `seshi.toml`.** The key uses a secret reference so you can commit the configuration file safely:
 
    ```toml
    [[sources]]
    id = "claude"
    type = "claude-compliance"
    api_key = { env = "ANTHROPIC_COMPLIANCE_ACCESS_KEY" }
-   # interval = "5m"            # how often it polls
-   # lookback = "30d"           # sessions created this long ago or less are read when they change
-   # product_surfaces = ["claude_projects"]   # default: every product
-   # organization_ids = ["91012d09-…"]        # default: every organization the key reads
-   # user_ids = ["user_01…"]    # at most 10; default: every user
-   # max_sessions = 50          # transcripts read per poll; the rest wait for the next one
-   # visibility = "owner"       # default: default_visibility (org)
+   # interval = "5m"                           # polling frequency
+   # lookback = "30d"                          # read updates for sessions created within this window
+   # product_surfaces = ["claude_projects"]    # default: all product surfaces
+   # organization_ids = ["91012d09-…"]         # default: all organizations readable by the key
+   # user_ids = ["user_01…"]                   # up to 10 user IDs; default: all users
+   # max_sessions = 50                         # transcripts fetched per poll; remainder wait for next poll
+   # visibility = "owner"                      # default: default_visibility (org)
    ```
 
-3. Reload or restart `seshi serve` (with the worker role). `seshi sync status claude` says the
-   source is polled; `seshi sync run claude` polls it once.
+3. **Reload or restart `seshi serve` with the worker role.** Confirm polling with `seshi sync status claude`, or trigger a single poll manually with `seshi sync run claude`.
 
-Sessions belong to the source's service account, `svc:claude` (X5.4). The person the API names
-(the session's owner, or for a Claude Tag session the person who started it) is recorded as
-claims, `email` and `account_ids.anthropic`, never as the owner. Each session is labelled with
-where it ran: `claude.surface` (`claude_projects`, `cowork_remote`, `claude_tag`, …),
-`claude.project` (the project's id), `claude.scheduled_task` and `claude.agent` when the API
-names them.
+### Ownership, claims, and labels
 
-## How it reads
+- **Owner:** All synced sessions belong to the source's service account (`svc:claude`).
+- **Claims:** The user identified by the API (the session owner, or the initiating user for a Claude Tag session) is stored under metadata claims (`email` and `account_ids.anthropic`), never as the session owner.
+- **Labels:** Each session is automatically labeled with its origin when provided by the API: `claude.surface` (`claude_projects`, `cowork_remote`, `claude_tag`, etc.), `claude.project` (project ID), `claude.scheduled_task`, and `claude.agent`.
 
-Each poll:
+## Polling and checkpoints
 
-1. lists every remote session created within `lookback` (`GET /v1/compliance/apps/sessions/remote`,
-   all pages). The API has no `updated_at` filter, so the whole window is listed every poll;
-2. skips a session whose `updated_at` has not moved since it was last read, one still `pending`,
-   and one whose product is not in `product_surfaces`;
-3. reads the rest, oldest first, up to `max_sessions`: the whole transcript, every page, with
-   tool inputs and results up to the API's maximum (about 1 MiB each, not its 10,000-byte
-   default);
-4. appends the messages after the last one stored, one line each (`claude-compliance-api`), and
-   saves the checkpoint.
+Each polling cycle executes four steps:
 
-When the last message stored is no longer in the transcript (the API marks a compaction by
-rewriting what follows it), or has changed since it was stored (it was still being written), the
-whole transcript is sent again and replaces the session. A
-session the session filter kept nothing of (too short) is sent whole again once it changes.
+1. Lists every remote session created within `lookback` (`GET /v1/compliance/apps/sessions/remote`, across all pages). Because the API provides no `updated_at` filter, the entire window is listed on every poll.
+2. Skips sessions whose `updated_at` has not changed since the last read, sessions still in `pending` status, and sessions whose product surface is not in `product_surfaces`.
+3. Fetches remaining sessions, oldest first, up to `max_sessions`. Each transcript is read completely across all pages, requesting tool inputs and outputs up to the API maximum (~1 MiB each instead of the 10,000-byte default).
+4. Appends all messages added after the last stored message as one JSONL line each (`claude-compliance-api`) and saves the checkpoint.
 
-A session created before `lookback` is not listed any more, so what it gains after that is not
-read. Raise `lookback` for long-lived threads; every poll lists the whole window, so a long one
-costs more list requests.
+### Compactions, filtering, and lookback
 
-The checkpoint (`sources/<id>/checkpoint.json`) keeps, per session, the `updated_at` it last
-read, the last message stored and its hash, the session's log length, when the session was
-created, and any failures in a row;
-entries older than `lookback` leave it. `seshi reprocess --source <id> --since …` reads every
-session in the window again and replaces what is stored.
+- **Transcript rewrites:** If the last stored message is no longer present in the transcript (which occurs when the API rewrites subsequent messages after compaction) or has changed since it was stored (it was still streaming), Seshi resends the entire transcript to replace the stored session.
+- **Filtered sessions:** A session discarded by the session filter (too short) is resent in full the next time it updates.
+- **Lookback window:** Sessions created earlier than `lookback` are no longer listed, so subsequent updates to those threads are not captured. Increase `lookback` to cover longer-lived threads, keeping in mind that larger windows require more list API calls per poll.
 
-A `429` (the Compliance API's rate limits, or a busy transcript read) is retried after its
-`retry-after` (a wait over a minute fails the poll instead), as is a `5xx`. A key the API refuses
-(`401`, `403`) fails the poll. A transcript that cannot be read (a page too large, say), or that
-the server refuses, is logged and tried again later: after 5 minutes, then twice as long each
-time, at most a day, so it never holds up the other sessions.
+### Checkpoints and reprocessing
 
-## What a session holds
+The checkpoint (`sources/<id>/checkpoint.json`) stores per-session `updated_at`, last stored message ID and hash, session log length, creation time, and consecutive failure count. Entries older than `lookback` are pruned automatically.
 
-| From the API | Becomes |
+To re-read and replace every session within a time window, run:
+
+```sh
+seshi reprocess --source claude --since 2026-11-01
+```
+
+### Retries and error handling
+
+- **Rate limits (`429`) and server errors (`5xx`):** Retried automatically using the `retry-after` header. If a `429` wait exceeds 1 minute, the poll fails instead so job backoff takes over.
+- **Authentication errors (`401`, `403`):** Immediately fail the entire poll.
+- **Per-transcript errors:** If a single transcript cannot be read (such as an oversized page) or is rejected by Seshi, the poller logs the error and retries that session with exponential backoff (starting at 5 minutes and doubling up to 24 hours) without blocking other sessions.
+
+## Session contents
+
+| API field or content block | Session data |
 |---|---|
-| a user message's text | `user` records |
-| an assistant message's text | `assistant` records |
-| a `tool_use` block | an assistant tool call; its `input` is the API's JSON string (not valid JSON when the API cut it) |
-| a `tool_result` block | a `tool` result, failed when `is_error` |
-| `[… content not shown]` (the system prompt, an image) | an `observation` |
-| a message with `content_unavailable` | an `observation` saying so |
+| User message text | `user` records |
+| Assistant message text | `assistant` records |
+| `tool_use` block | Assistant tool call (`input` contains the API's JSON string, which may be invalid JSON if truncated by the API) |
+| `tool_result` block | `tool` result (marked failed when `is_error` is true) |
+| `[… content not shown]` (system prompt or image) | `observation` |
+| Message with `content_unavailable` | `observation` reporting unavailable content |
 
-What the API leaves out, the session does not have either: thinking, images and other binary
-content, the system prompt, tool definitions, and files attached to a chat.
+Content omitted by Anthropic's Compliance API does not appear in synced sessions: extended thinking, images and other binary attachments, system prompts, tool definitions, and files attached to a chat.

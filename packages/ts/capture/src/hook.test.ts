@@ -53,11 +53,21 @@ const agent: CaptureAgent = {
     {
       event: "Stop",
       parse: (p) => {
-        const { id, cwd, path } = p as { id: string; cwd?: string; path?: string };
+        const { id, cwd, path, folders } = p as {
+          id: string;
+          cwd?: string;
+          path?: string;
+          folders?: string[];
+        };
         if (!id) throw new Error("no id");
         return {
           captures: [
-            { session_id: id, ...(cwd ? { cwd } : {}), ...(path ? { transcript_path: path } : {}) },
+            {
+              session_id: id,
+              ...(cwd ? { cwd } : {}),
+              ...(path ? { transcript_path: path } : {}),
+              ...(folders ? { folders } : {}),
+            },
           ],
         };
       },
@@ -361,6 +371,18 @@ describe("runHook (F9.1)", () => {
     });
     expect(moved.skipped[0]?.decision).toMatchObject({ capture: false, level: "repo" });
     expect(moved.spooled).toEqual([]);
+  });
+
+  it("judges a session by every folder its hook says it works in at once", async () => {
+    mkdirSync(join(dir, "repo", ".git"), { recursive: true });
+    mkdirSync(join(dir, "repo", ".seshi"));
+    writeFileSync(join(dir, "repo", ".seshi", "config.toml"), "capture = false\n");
+    const run = (folders: string[]) =>
+      runHook({ agent, event: "Stop", payload: { id: "w", cwd: dir, folders }, host, paths });
+    const two = await run([dir, join(dir, "repo")]);
+    expect(two.skipped[0]?.decision).toMatchObject({ capture: false, level: "repo" });
+    const one = await run([dir]);
+    expect(one.spooled[0]).toMatchObject({ session_id: "w", folders: [dir] });
   });
 
   it("skips a subagent whose parent worked in an excluded repo, wherever the subagent runs", async () => {

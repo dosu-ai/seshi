@@ -6,8 +6,8 @@
  * It also writes the npm badge: the face-free glyph, mint on night ink (B1.2, B1.5).
  *
  * The designer's files are never written. The outputs are committed; each records the sha256
- * of the lockup and of the font it came from, and `outline-wordmark.test.ts` fails when a
- * lockup changed without the copies being made again.
+ * of the lockup and of the font it came from, so regenerating after editing a lockup is
+ * straightforward.
  *
  * Manrope is the OFL-1.1 variable font from Google Fonts' repository, pinned to one commit and
  * checked against its sha256 (MANROPE). It is downloaded once into the temp folder; `--font`

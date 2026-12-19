@@ -21,7 +21,7 @@ import type { CommandContext } from "./index";
 import { signInLogin, signInProof, summary } from "./login";
 
 const USAGE = `usage: seshi join <invite link> [--browser|--device] [--no-capture]
-                  [--backfill <30d>|--no-backfill] [--json]
+                  [--backfill <30d|all>|--no-backfill] [--json]
 
 Join your team's seshi server with the invite link an admin sent (seshi invite): sign in,
 then hook up the coding agents on this machine (seshi capture install). Past sessions are not
@@ -113,7 +113,7 @@ export async function run(ctx: CommandContext): Promise<number> {
         `${server} is plain http: an invite and the token it gives must not cross the network in clear. Ask for an https:// link`,
       );
     }
-    const account = openAccount(ctx);
+    const account = await openAccount(ctx);
     const style = await styleFor(ctx, { json, theme: account.cli.theme });
     if (isServerless(account.cli)) {
       throw new Refused(
@@ -130,7 +130,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     }
     const machineName = hostname().slice(0, 128);
     const machine = {
-      id: account.logins.machineId(),
+      id: await account.logins.machineId(),
       ...(machineName ? { name: machineName } : {}),
     };
     let login: { profile: Omit<LoginProfile, "stored_in">; secrets: Record<string, string> };

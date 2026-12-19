@@ -3,7 +3,7 @@
   <img src="brand/lockup/seshi-lockup-light-outlined.svg" alt="seshi" width="272" height="80">
 </picture>
 
-**Seshi is an open-source toolkit for capturing, redacting, storing, and analyzing coding agent sessions.** It works across agents and environments within your infrastructure.
+**Seshi is an open source toolkit for capturing, redacting, storing, and analyzing coding agent sessions.** It works across agents and environments within your infrastructure.
 
 ## Who is Seshi for?
 
@@ -19,7 +19,7 @@ Seshi is the easiest way for teams to create a secure shared session store for b
 
 ## Why Seshi?
 
-- **One format for every coding agent.** Capture sessions from Claude Code, Codex, Cursor,
+- **One format for every coding agent.** Capture sessions from Claude Code, Codex, Grok Build,
   OpenCode, pi, Gemini CLI, and Datadog Trajectory ([supported agents](#supported-agents)). Normalize everything into a common format and
   export as OpenTelemetry spans or ATIF. Extend support with
   [your own integrations](integrations).
@@ -62,7 +62,7 @@ npm i -g @dosu/seshi                                                            
 
 On Windows: `irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1 | iex`.
 [docs/install.md](docs/install.md) has the platforms, options and checksums. Rolling it out to a
-whole team's machines with an MDM (Jamf, Kandji, Intune, Workspace ONE)? See
+whole team's machines with an MDM (Jamf, Iru, Intune, Workspace ONE)? See
 [docs/fleet.md](docs/fleet.md).
 
 ### Let your coding agent set it up
@@ -72,36 +72,38 @@ sessions are stored, how people sign in), runs the commands, and keeps you in th
 sign-in and for every change to your agents' settings, without secrets passing through it.
 
 - **Claude Code**: `/plugin install seshi --marketplace dosu-ai/seshi`, then `/seshi:setup`.
-- **Codex, Cursor or any other agent**: *"Follow
+- **Codex, Grok Build or any other agent**: *"Follow
   https://github.com/dosu-ai/seshi/blob/main/docs/agent-setup.md to set up seshi."*
 
 ### Try it in under a minute (private local sandbox)
 
-Start a private, loopback-only sandbox with a synthetic session that runs through the real
-normalization, redaction, local storage, and SQLite search pipeline. Nothing outside
-`~/.local/share/seshi/local` is changed (no agent hooks, no keychain, no `~/.config/seshi` edits):
+Start a private, loopback-only local dev sandbox (`127.0.0.1:7300`) running the real Seshi HTTP API, OTLP receiver, SQLite search index, and browser UI with a redacted, priced sample session. Nothing outside `~/.local/share/seshi/local` is changed (no agent hooks, no keychain, no `~/.config/seshi` edits):
 
 ```sh
-seshi local                                                          # source checkout: bun run seshi -- local
-seshi local sessions read claude-code/00000000-5e51-4000-8000-000000000001
+seshi local                                              # foreground sandbox + browser UI on :7300
+seshi local up -d --ephemeral --seed none                # throwaway background sandbox for tests/CI
+seshi local seed --count 200 --secrets --wait            # generate 200 priced multi-agent sessions
+seshi local push ./fixtures/ --repo acme/app --wait      # push local transcripts into the sandbox
+eval "$(seshi local env --otel)"                         # point CLI, SDKs, curl and OTLP at :7300
 seshi local search "pool timeout"
-seshi local capture                                                  # preview real capture before changing anything
+seshi local down --rm                                    # stop and delete the sandbox
 ```
 
 ### Run it locally
 
 When you are ready to capture real sessions into a local folder or your own bucket without a server,
-run `seshi local capture --yes` (which writes a separate local store at `~/.local/share/seshi/store`,
+run `seshi setup --local` to preview changes, then `seshi setup --local --yes` (which writes a separate local store at `~/.local/share/seshi/store`,
 or keeps the bucket you already configured once it checks seshi can write there). It then offers
 to make your past sessions searchable at once: it counts the last 30 days on your machine, sends
 nothing unless you say yes, stores them private to you, and shows them with a search when done
-(`--backfill 30d` in scripts, `--no-backfill` to skip). Or configure a bucket explicitly:
+(`--backfill 30d` in scripts, `--backfill all` for every past session, `--no-backfill` to skip). Or configure a bucket explicitly:
 
 ```sh
 seshi init --serverless --url file:///Users/alice/seshi   # or s3://bucket/prefix (with --region), r2://bucket/prefix (with --account-id), az://container/prefix (with --account-name), gs://bucket/prefix
 seshi capture install --dry-run    # preview agent hook changes first
 seshi capture install              # hooks into every agent found on this machine
 seshi upload --since 30d --dry-run # count the last 30 days of those agents' sessions, then drop --dry-run
+seshi upload --all --dry-run       # or every past session, however old
 seshi sessions ls
 seshi search flaky checkout test
 ```
@@ -112,15 +114,15 @@ for the session you are in, and `/session-capture share` (or `unshare`) shares i
 every agent below that captures live.
 
 To let a coding agent list, search, read and query those sessions itself, add seshi as an MCP server
-([docs/agents.md](docs/agents.md)): `claude mcp add seshi -- seshi mcp`.
+([docs/agents.md](docs/agents.md)): `claude mcp add --scope user seshi -- seshi mcp`, then ask it: *"Use seshi MCP to identify repetitive human feedback and agent friction in my sessions"*.
 
 ### Run it for a team
 
 There are two modes.
 
-**1. Server (recommended).** One server holds the bucket's keys; laptops hold only a revocable
-Seshi credential. It adds identity-provider sign-in, redaction a laptop cannot skip, one shared
-search index, and the OpenTelemetry, Datadog and S3 sources.
+**1. Server (recommended).** One server holds the bucket's access (an IAM role or keys); laptops
+hold only a revocable Seshi credential. It adds identity-provider sign-in, redaction a laptop
+cannot skip, one shared search index, and the OpenTelemetry, Datadog and S3 sources.
 
 ```sh
 # on the server: writes a starter seshi.toml naming the bucket, then prints the first admin
@@ -157,7 +159,8 @@ seshi init --serverless --url s3://acme-seshi/seshi --region us-east-1 --owner a
 seshi capture install
 ```
 
-Everything else is in [docs/](docs/README.md).
+Everything else is in [docs/](docs/README.md), also published with search and the HTTP API's
+reference at [docs.dosu.dev/seshi](https://docs.dosu.dev/seshi/).
 
 ## How it works
 
@@ -169,21 +172,27 @@ Everything else is in [docs/](docs/README.md).
 |---|:-:|---|---|:-:|
 | Claude Code, including the Claude desktop app | ✓ | Status line; a chip in the desktop app | `/session-capture` | ✓ |
 | Codex CLI | ✓ | A notice when the session starts | `$session-capture` | ✓ |
-| Cursor (editor) | ✓ | Status bar extension | `/session-capture`, or a click on the status bar | ✓ |
-| Cursor CLI | ✓ | Status line | `/session-capture` | ✓ |
+| Copilot CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
+| Antigravity CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
+| Devin CLI (preview) | ✓ | `/session-capture status` (Devin shows no hook output) | `/session-capture` | ✓ |
+| Factory Droid CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
+| Grok Build editor (formerly Cursor) | ✓ | Status bar extension | `/session-capture`, or a click on the status bar | ✓ |
+| Grok Build CLI (formerly Cursor CLI) | ✓ | Status line | `/session-capture` | ✓ |
 | OpenCode (1.x and 2.x) | ✓ | Beside the prompt; a notice when the session starts | `/session-capture` | ✓ |
 | pi | ✓ | Footer | `/session-capture` | ✓ |
 | Oh My Pi, OpenClaw | — | — | — | ✓ |
 | Gemini CLI (its JSONL log since v0.39, and the JSON before) | — | — | — | ✓ |
-| Devin | — | — | — | — |
-| Factory Droid | — | — | — | — |
+| Devin Cloud | — | — | — | — |
+
+Grok Build is Cursor's new name. Its editor and CLI keep their settings in `~/.cursor`, which is
+where seshi installs its hooks. seshi does not capture Grok Build's `grok` terminal app yet.
 
 ### Cloud and managed agents
 
 | Agent | Supported | How |
 |---|:-:|---|
 | Claude Managed Agents, and Messages API calls | ✓ | A Claude Console [OpenTelemetry destination](docs/otlp.md) |
-| Claude Code, Codex or Cursor CLI in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
+| Claude Code, Codex or Grok Build CLI in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
 | Any agent that writes OpenTelemetry GenAI spans | ✓ | The [OTLP endpoint](docs/otlp.md) |
 | Cursor Cloud Agents | ✓ | A [Cursor Cloud source](docs/cursor-cloud.md) polls Cursor's Cloud Agents API with a Cursor API key |
 | Codex cloud, GitHub Copilot coding agent | — | |
@@ -193,10 +202,10 @@ A new agent is an [integration](integrations).
 ## Roadmap
 
 - [x] Cursor Cloud Agents through Cursor's API (F7, [docs](docs/cursor-cloud.md))
-- [x] Tool results in Cursor transcripts (from `postToolUse`)
+- [x] Tool results in Grok Build transcripts (from `postToolUse`)
 - [ ] Devin Cloud sync: a source that pulls Devin cloud sessions through Devin's API
 - [x] A Python SDK for the seshi API ([`packages/py/client`](packages/py/client), [docs](docs/client.md#python-seshi))
-- [ ] Publishing the Cursor status bar extension on Open VSX (it is built and attached to each
+- [ ] Publishing the Grok Build status bar extension on Open VSX (it is built and attached to each
       release)
 
 ## Development
@@ -210,7 +219,7 @@ bun run seshi -- --help     # the binary, from source
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the repository layout and what a change needs, and
-[docs/releasing.md](docs/releasing.md) how releases are cut. The decisions behind the design are
+[RELEASING.md](RELEASING.md) how releases are cut. The decisions behind the design are
 in [docs/seshi/design-decisions.html](docs/seshi/design-decisions.html).
 
 ## License

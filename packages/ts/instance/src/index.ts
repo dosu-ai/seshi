@@ -53,12 +53,15 @@ export {
   type SourceChanges,
 } from "./reload";
 export {
+  type ReviewKeyView,
   RUNTIME_INSTANCE_SCHEMA,
   RuntimeChangeError,
   RuntimeConfig,
   type RuntimeConfigOptions,
   type RuntimeInstanceRecord,
+  STORED_REVIEW_KEY_SCHEMA,
   STORED_SOURCE_SCHEMA,
+  type StoredReviewKey,
   type StoredSource,
   type WriteCondition,
 } from "./runtime";

@@ -5,9 +5,11 @@ export {
   currentSession,
   type RecentPrompt,
   readRecent,
+  readTraced,
 } from "./current";
 export { appendLog } from "./files";
 export { type HookOutcome, type HookRun, runHook } from "./hook";
+export { claimHook, type HookClaim } from "./hook-once";
 export { type CapturePaths, captureDir, capturePaths } from "./paths";
 export { placeOf } from "./place";
 export { type Decision, decide } from "./rules";

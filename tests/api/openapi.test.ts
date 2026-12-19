@@ -291,6 +291,8 @@ describe("the document itself", () => {
         "GET /v1/owners/{owner}/sessions/{archive_id}/export",
         "GET /v1/owners/{owner}/sessions/{archive_id}/reviews",
         "POST /otlp/v1/traces",
+        "POST /otlp/v1/logs",
+        "POST /otlp/v1/metrics",
         "GET /v1/search",
         "POST /v1/sql",
         "GET /v1/sql/schema",
@@ -307,6 +309,9 @@ describe("the document itself", () => {
         "POST /v1/admin/secrets/reseal",
         "PUT /v1/admin/sources/{id}",
         "DELETE /v1/admin/sources/{id}",
+        "GET /v1/admin/review/keys",
+        "PUT /v1/admin/review/keys/{name}",
+        "DELETE /v1/admin/review/keys/{name}",
       ].sort(),
     );
   });
@@ -657,6 +662,43 @@ describe("the server honours it", () => {
       expect((await call("GET", path, { token: null })).status).toBe(401);
     }
     expect((await call("DELETE", "/v1/sessions/claude-code/x", { token: null })).status).toBe(401);
+  });
+
+  it("an ATIF document's subagents: stored apart, embedded again in its ATIF rendering", async () => {
+    const doc = JSON.parse(
+      readFileSync(
+        join(
+          import.meta.dirname,
+          "../../packages/ts/formats/testdata/transcripts/atif-claude-session.atif.json",
+        ),
+        "utf8",
+      ),
+    );
+    // Long enough for the default filter to keep the subagent's session.
+    doc.subagent_trajectories[0].steps[0].message += ` ${"x".repeat(2100)}`;
+    const body = {
+      format: "atif",
+      session_id: "atif-sess1",
+      transcript: JSON.stringify(doc),
+      encoding: "json",
+    };
+    expect((await call("POST", "/v1/sessions", { body })).status).toBe(201);
+    const child = await call("GET", "/v1/sessions/atif/atif-sess1%3Aagent-7f3a");
+    expect(child.body).toMatchObject({ parent_session_id: "atif-sess1" });
+    const atif = (await call("GET", "/v1/sessions/atif/atif-sess1/trace?render=atif")).body as {
+      steps: { observation?: { results: Record<string, unknown>[] } }[];
+      subagent_trajectories?: { trajectory_id: string; steps: unknown[] }[];
+    };
+    const results = atif.steps.flatMap((s) => s.observation?.results ?? []);
+    expect(results.at(-1)).toEqual({
+      source_call_id: "toolu_01AtifSubagentTask",
+      subagent_trajectory_ref: [
+        { session_id: "atif-sess1:agent-7f3a", trajectory_id: "atif-sess1:agent-7f3a" },
+      ],
+    });
+    expect(atif.subagent_trajectories?.map((d) => [d.trajectory_id, d.steps.length])).toEqual([
+      ["atif-sess1:agent-7f3a", 2],
+    ]);
   });
 
   it("every render format", async () => {
@@ -1113,7 +1155,13 @@ type = "otlp"
         fs: { readFile: () => text, mode: () => 0o100600 },
         env: { SESHI_SEARCH__PATH: ":memory:" },
         ...(layered?.base ? { base: layered.base } : {}),
-        ...(layered ? { additions: layered.additions } : {}),
+        ...(layered
+          ? {
+              additions: layered.additions,
+              storedSecrets: layered.storedSecrets,
+              storedProblems: layered.storedProblems,
+            }
+          : {}),
       });
     };
     let down = false;
@@ -1275,6 +1323,57 @@ type = "otlp"
     expect((await src("DELETE", "cursor-a", { token: null })).status).toBe(401);
     expect((await src("DELETE", "cursor-a")).status).toBe(200);
 
+    // Review keys, stored sealed for review policies to name.
+    const rk = (method: string, name: string, extra: object = {}) =>
+      call(method, `/v1/admin/review/keys/${name}`, { ...admin, ...extra });
+    const putKey = await rk("PUT", "typesafe", { body: { value: "ts_review_secret" } });
+    expect(putKey.status).toBe(201);
+    expect(JSON.stringify(putKey.body)).not.toContain("ts_review_secret");
+    expect(putKey.body).toMatchObject({ key: { name: "typesafe", set: true, key_id: "k1" } });
+    expect((await rk("PUT", "typesafe", { body: { value: "ts_review_secret2" } })).status).toBe(
+      200,
+    );
+    expect(
+      (await rk("PUT", "typesafe", { body: { value: "x" }, headers: { "if-none-match": "*" } }))
+        .status,
+    ).toBe(412);
+    expect((await rk("PUT", "Bad_Name", { body: { value: "x" } })).status).toBe(400);
+    expect((await rk("PUT", "other", { raw: '{"value":5}' })).status).toBe(400);
+    expect((await rk("PUT", "other", { body: { value: " " } })).status).toBe(422);
+    expect((await rk("PUT", "other", { body: { value: "x" }, app: x5 })).status).toBe(409);
+    expect(
+      (await rk("PUT", "other", { body: { value: "x" }, token: org_key?.token, user: "alice" }))
+        .status,
+    ).toBe(403);
+    expect((await rk("PUT", "other", { body: { value: "x" }, token: null })).status).toBe(401);
+    const reviewPolicy = {
+      "review.policies": [
+        {
+          id: "default",
+          decision: { provider: "typesafe", api_key: { stored: "typesafe" } },
+          redactor: { provider: "anthropic", api_key: { stored: "typesafe" } },
+        },
+      ],
+    };
+    const setPolicy = await p({ set: reviewPolicy });
+    expect(setPolicy.status, JSON.stringify(setPolicy.body)).toBe(200);
+    const keys = await call("GET", "/v1/admin/review/keys", admin);
+    expect(keys.body).toMatchObject({ keys: [{ name: "typesafe", used_by: ["default"] }] });
+    expect(JSON.stringify(keys.body)).not.toContain("ts_review_secret");
+    expect((await call("GET", "/v1/admin/review/keys", alice)).status).toBe(403);
+    expect((await call("GET", "/v1/admin/review/keys", nobody)).status).toBe(401);
+    expect((await call("GET", "/v1/admin/review/keys", fileOnly)).status).toBe(409);
+    expect((await rk("DELETE", "typesafe")).status).toBe(409);
+    expect((await rk("DELETE", "nope")).status).toBe(404);
+    expect((await rk("DELETE", "typesafe", { token: org_key?.token, user: "alice" })).status).toBe(
+      403,
+    );
+    expect((await rk("DELETE", "Bad_Name")).status).toBe(400);
+    expect((await rk("DELETE", "typesafe", { token: null })).status).toBe(401);
+    expect((await p({ unset: ["review.policies"] })).status).toBe(200);
+    expect((await rk("DELETE", "typesafe", { headers: { "if-match": '"old"' } })).status).toBe(412);
+    expect((await rk("DELETE", "typesafe")).status).toBe(200);
+
     // The bucket down.
     down = true;
     expect((await call("GET", "/v1/admin/config", admin)).status).toBe(502);
@@ -1284,6 +1383,8 @@ type = "otlp"
     expect((await src("PUT", "cursor-b", { body: cursor })).status).toBe(502);
     expect((await src("DELETE", "cursor-b")).status).toBe(502);
     expect((await call("POST", "/v1/admin/secrets/reseal", admin)).status).toBe(502);
+    expect((await rk("PUT", "typesafe", { body: { value: "x" } })).status).toBe(502);
+    expect((await rk("DELETE", "typesafe")).status).toBe(502);
   });
 
   it("the token routes", async () => {
@@ -1396,6 +1497,66 @@ type = "otlp"
     expect((await send(console, "{not json")).status).toBe(400);
     expect((await send(console, JSON.stringify({ pad: "x".repeat(1_100_000) }))).status).toBe(413);
 
+    // Claude Code's events, as log records: the same answers.
+    // A redacted reply is how Claude Code says no content is exported.
+    const log = (
+      text: string,
+      event = text === "<REDACTED>" ? "assistant_response" : "user_prompt",
+    ) =>
+      JSON.stringify({
+        resourceLogs: [
+          {
+            scopeLogs: [
+              {
+                logRecords: [
+                  {
+                    timeUnixNano: "1790000000000000000",
+                    body: { stringValue: `claude_code.${event}` },
+                    attributes: [
+                      { key: "session.id", value: { stringValue: "s-1" } },
+                      {
+                        key: event === "user_prompt" ? "prompt" : "response",
+                        value: { stringValue: text },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+    const logs = (token: string | null | undefined, raw: string, contentType?: string) =>
+      call("POST", "/otlp/v1/logs", {
+        app: otlp,
+        token,
+        raw,
+        ...(contentType ? { contentType } : {}),
+      });
+    const prompt = log("Run the auth tests.");
+    expect((await logs(console, prompt)).body).toEqual({});
+    expect((await logs(console, log("<REDACTED>"))).body).toMatchObject({
+      partialSuccess: { rejectedLogRecords: "1" },
+    });
+    expect((await logs(null, prompt)).status).toBe(401);
+    expect((await logs(idle, prompt)).status).toBe(403);
+    expect((await logs(console, prompt, "text/plain")).status).toBe(415);
+    expect((await logs(console, "[1]")).status).toBe(400);
+    expect((await logs(console, JSON.stringify({ pad: "x".repeat(1_100_000) }))).status).toBe(413);
+
+    // Metrics: acknowledged unread, behind the same credential.
+    const metrics = (token: string | null | undefined, contentType?: string) =>
+      call("POST", "/otlp/v1/metrics", {
+        app: otlp,
+        token,
+        raw: '{"resourceMetrics":[]}',
+        ...(contentType ? { contentType } : {}),
+      });
+    expect((await metrics(console)).body).toEqual({});
+    expect((await metrics(null)).status).toBe(401);
+    expect((await metrics(idle)).status).toBe(403);
+    expect((await metrics(console, "text/plain")).status).toBe(415);
+
     // Past [limits] max_concurrent_ingest, uploads and OTLP requests are refused with 429.
     const gated = createApp({
       store,
@@ -1405,6 +1566,9 @@ type = "otlp"
     const burst = await Promise.all([
       ...[1, 2, 3, 4].map(() =>
         call("POST", "/otlp/v1/traces", { app: gated, token: console, raw: content }),
+      ),
+      ...[1, 2, 3, 4].map(() =>
+        call("POST", "/otlp/v1/logs", { app: gated, token: console, raw: prompt }),
       ),
       ...[1, 2, 3, 4].map((n) =>
         call("POST", "/v1/sessions", {
@@ -1438,6 +1602,9 @@ type = "otlp"
     expect(
       (await call("POST", "/otlp/v1/traces", { app: down, token: issued.token, raw: content }))
         .status,
+    ).toBe(503);
+    expect(
+      (await call("POST", "/otlp/v1/logs", { app: down, token: issued.token, raw: prompt })).status,
     ).toBe(503);
   });
 });
@@ -1614,6 +1781,29 @@ describe("sql (docs/seshi/session-tools.md)", () => {
     );
     expect((await call("GET", "/v1/sql/schema", { ...as, token: TOKEN })).status).toBe(403);
 
+    // `as` is a service's: an admin sending it is refused, own_only needs it, and a service's
+    // answers 501 on SQLite, where the statement check is the only wall (T11).
+    expect(
+      await call("POST", "/v1/sql", { ...as, body: { ...statement, as: "alice" } }),
+    ).toMatchObject({ status: 403, body: { error: { code: "forbidden" } } });
+    expect((await call("GET", "/v1/sql/schema?as=alice", as)).status).toBe(403);
+    expect(
+      await call("POST", "/v1/sql", { ...as, body: { ...statement, own_only: true } }),
+    ).toMatchObject({ status: 400, body: { error: { code: "bad_field" } } });
+    expect((await call("GET", "/v1/sql/schema?own_only=true", as)).status).toBe(400);
+    const adx = await auth.issue(
+      { kind: "service", service: "adx", scopes: ["sql"] },
+      await auth.authenticate(admin?.token as string),
+    );
+    const service = { ...as, token: adx.token };
+    expect(
+      await call("POST", "/v1/sql", { ...service, body: { ...statement, as: "alice" } }),
+    ).toMatchObject({ status: 501, body: { error: { code: "sql_unavailable" } } });
+    expect(
+      await call("POST", "/v1/sql", { ...service, body: { ...statement, as: "not an owner" } }),
+    ).toMatchObject({ status: 400, body: { error: { code: "bad_field" } } });
+    expect((await call("GET", "/v1/sql/schema?as=alice&own_only=true", service)).status).toBe(501);
+
     // Two statements in flight per principal; the third waits for neither.
     const forever = {
       sql: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n",
@@ -1626,8 +1816,20 @@ describe("sql (docs/seshi/session-tools.md)", () => {
     const busy = await call("POST", "/v1/sql", { ...as, body: forever });
     expect(busy.status).toBe(429);
     expect(busy.headers.get("retry-after")).toBe("1");
+    expect(busy.body).toMatchObject({
+      error: { code: "sql_busy", message: expect.stringContaining("search.sql.per_caller = 2") },
+    });
     for (const timedOut of await Promise.all(running)) {
-      expect(timedOut).toMatchObject({ status: 400, body: { error: { code: "sql_timeout" } } });
+      expect(timedOut).toMatchObject({
+        status: 400,
+        body: {
+          error: {
+            code: "sql_timeout",
+            message:
+              "the query was stopped after 1 s (search.sql.timeout): narrow it, or add LIMIT",
+          },
+        },
+      });
     }
     await instance.close();
 

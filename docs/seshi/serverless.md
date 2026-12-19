@@ -70,8 +70,8 @@ scope = "visible"                    # "mine", "visible" or "all"
   the bucket, as today, and `local.owner` is `serverless.owner`. `seshi config check` says the
   name is old and prints the new table. No removal date.
 - `url` (or `config` with a `[store]`) is required. With both, `url` wins and `doctor` warns.
-- **The bucket key** is stored by `seshi init --serverless` in the keychain under a new
-  credential purpose `bucket`, or in `credentials.json` with `keychain = false`. Without one, the
+- **The bucket key** is stored by `seshi init --serverless` under the credential purpose
+  `bucket` in `credentials.json` (0600), or in the OS keychain with `keychain = true`. Without one, the
   store's usual fallbacks apply (`AWS_*`, `S3_*`, `R2_*`), as for a server.
 - The CLI config schema (`spec/cli-config.schema.json`) gains `serverless` and `search`.
 
@@ -165,8 +165,8 @@ Every command that opens the bucket in serverless mode:
 - **The visibility rule.** List, show, export, search, explore and the change feed use the
   server's read rule (`viewerFor` with a member principal for the owner) instead of
   `LOCAL_VIEWER`: your own sessions and those visible to the org.
-- **`--include-private`** on `sessions`, `search` and `explore` uses `LOCAL_VIEWER` instead. It
-  isn't a permission: the docs say a key that can read the bucket can read every session.
+- **`--include-private`** on `sessions`, `search`, `sql`, `mcp` and `explore` includes owner-only
+  sessions the key can read. Indexed queries require `[search] scope = "all"` to use the flag.
 - **Default visibility** stays `default_visibility = "org"`; a repo config's
   `visibility = "owner"` still narrows it.
 - **Retraction** in serverless mode checks the session's retraction secret and tombstones it
@@ -208,7 +208,7 @@ folder.
   The env var name comes from the policy's `api_key = { env = "…" }`.
 - `false`, and the key can't be resolved: the session is stored with regex redaction only and
   recorded as `skipped`, as `on_failure = "skip"` does today; `doctor` warns.
-- `seshi review key set <provider>` stores a key in the keychain; it fills a policy's
+- `seshi review key set <provider>` stores a key with the CLI credentials; it fills a policy's
   `api_key = { env = "…" }` for that provider when the variable is unset. New.
 
 ## Search (F11.9)
@@ -218,8 +218,12 @@ folder.
   file, no downloads, no catch-up; `seshi search` exits 3 with "search is off on this machine:
   set [search] enabled = true in <path>". Turning it off deletes the index file.
 - `[search] scope`: `"mine"` (only your sessions are downloaded and indexed), `"visible"` (the
-  default: yours and the org's), `"all"` (also others' owner-only sessions; the same as
-  `--include-private` on every search).
+  default: yours and the org's), `"all"` (also others' owner-only sessions). To include those
+  sessions in `search`, `sql` or `sessions recent`, set `scope = "all"` and pass `--include-private`.
+  At `"visible"` or `"mine"`, those commands reject the flag before opening the bucket.
+- MCP starts at all three scopes. Its `search` and `sql` tools apply the indexed query rule.
+  `list_sessions` uses the configured index and `read_session` reads the bucket directly.
+  Neither listing tools nor `sql --schema` catches up the index.
 - The daemon catches up the index every `search.interval` while it runs. `seshi search` uses the
   index as it is when the last catch-up is within twice the interval, and catches up first
   otherwise. Results show how fresh the index is.
@@ -269,7 +273,7 @@ folder.
 | `seshi admin mode server\|serverless` | New |
 | `seshi admin layout --min-version <v>` | New. Sets or clears `min_version` |
 | `seshi review key set <provider>` | New |
-| `seshi sessions …`, `search`, `explore` | Apply the visibility rule; `--include-private` |
+| `seshi sessions …`, `search`, `sql`, `mcp`, `explore` | Apply the visibility rule; `--include-private` |
 | `seshi whoami` | Prints mode `serverless`, the owner, the bucket |
 | `seshi doctor` | New checks (below) |
 | `seshi capture status`, status line, desktop chip | New states: `needs review key`, `needs update`, `bucket refused` |

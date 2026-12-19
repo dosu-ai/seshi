@@ -16,7 +16,7 @@ is per machine. Every command that used local mode goes through `openServerless`
 1. loads the laptop's config (the local file, `SESHI_*`, `--set`; `serverless.url` wins over
    the file's `[store]`),
 2. opens the bucket with the key from `[store].credentials`, else the one `seshi init
-   --serverless` stored (keychain name `bucket <url>`), else the environment,
+   --serverless` stored (credential name `bucket <url>`), else the environment,
 3. reads the marker: none is exit 3 `no seshi bucket at <url>: run seshi init --serverless`;
    below `min_version` writes are refused and reads warn; a bucket in server mode warns,
 4. loads the shared settings (`config/`, cached, checked),
@@ -130,8 +130,8 @@ message); a shared key still sends a harmless delete to `assembly/pending/` on t
 A second review found ten more; each is fixed:
 
 - **A `403` for an object that is not there.** S3 answers a GET or HEAD of a missing object with
-  `403` when the key's `s3:ListBucket` does not cover it, and a grant limited by `s3:prefix` (as
-  in the example policies) never covers a GET. On a `403` the S3 store now lists exactly that
+  `403` when the key's `s3:ListBucket` grant does not cover that object's key (S3 checks it
+  against the grant's `s3:prefix` patterns). On a `403` the S3 store now lists exactly that
   key: allowed and not found reads as missing; only a refused listing is a refusal.
 - **Keys sent where a shared config says.** A shared review policy with a key may name no
   endpoint but its provider's; a laptop's own `serverless.config` still may. Before, any
@@ -183,11 +183,12 @@ A second review found ten more; each is fixed:
 
 ## Still to check
 
-- **Real stores.** The storage test runs against RustFS in CI (`tests/store/s3-live.test.ts`);
-  nothing ran against AWS S3 or R2. R2's `If-Match` on DELETE is still untested; the storage test
-  decides per bucket.
-- **The example IAM policies** in `docs/serverless.md` have not been tried against a real AWS
-  account (the spec asked for that before publishing).
+- **Real stores.** The storage test runs against RustFS in CI (`tests/store/s3-live.test.ts`).
+  It passed against AWS S3 during the IAM policy test (December 2026). Nothing has run against
+  R2, and R2's `If-Match` on DELETE is still untested; the storage test decides per bucket.
+- **The example IAM policies** in `docs/serverless.md` passed a test on a real AWS account in
+  December 2026 for IAM users named for their owners, which also found that member keys must
+  list `seshi.json`. The tag variant, roles and SSO are still untested.
 - **The two measurements** the spec asked for before building (search catch-up at 50 and 500
   owners; first-build download size) were not run. The daemon's catch-up is built regardless.
 - **Whether reads below `min_version` should be refused too**: still reads with a warning.

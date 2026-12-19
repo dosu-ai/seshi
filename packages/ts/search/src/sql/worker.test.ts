@@ -2,10 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { provideSql, sqlBackend } from "../backends";
 import { LOCAL_VIEWER } from "../viewer";
 import { buildFixture, FIXTURE_NOW } from "./fixture";
+import { SQL_ENGINE_ENV } from "./protocol";
 import { sqlViews } from "./views";
-import { handleLine, runSqliteQuery } from "./worker";
+import { handleLine, runSqliteQuery, runSqlWorker } from "./worker";
 
 let dir: string;
 let index: string;
@@ -34,7 +36,7 @@ describe("a worker's query (runSqliteQuery)", () => {
       limits: { timeout_ms: 5_000, max_rows: 1_000, max_bytes: 10_000 },
     });
     if (!answer.ok) throw new Error(answer.error.message);
-    expect(answer.truncated).toBe(true);
+    expect(answer.truncated_by).toBe("bytes");
     expect(answer.rows).toHaveLength(3);
     expect(Buffer.byteLength(JSON.stringify(answer.rows), "utf8")).toBeLessThanOrEqual(10_000);
   });
@@ -58,5 +60,48 @@ describe("a worker's request (handleLine)", () => {
       ok: false,
       error: { kind: "internal" },
     });
+  });
+});
+
+describe("a DuckDB worker's loop (runSqlWorker)", () => {
+  it("takes requests as they come, answers each when it is done, and passes on cancels", async () => {
+    const before = sqlBackend();
+    const cancelled: string[] = [];
+    provideSql({
+      script: "",
+      warm: async () => undefined,
+      run: (request) =>
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                id: request.id,
+                ok: true,
+                columns: [],
+                rows: [[request.sql]],
+                truncated_by: null,
+                elapsed_ms: 0,
+              }),
+            Number(request.sql),
+          ),
+        ),
+      cancel: (id) => cancelled.push(id),
+    });
+    try {
+      const line = (id: string, sql: string) =>
+        `${JSON.stringify({ id, engine: "duckdb", setup: { tables: {}, views: [] }, sql, limits: {} })}\n`;
+      async function* input() {
+        yield line("slow", "300");
+        yield line("quick", "10");
+        yield '{"cancel":"slow"}\n';
+      }
+      const written: string[] = [];
+      await runSqlWorker(input(), (l) => written.push(l), { [SQL_ENGINE_ENV]: "duckdb" });
+      const said = written.map((l) => JSON.parse(l) as { id?: string; ready?: boolean });
+      expect(said.map((m) => m.ready ?? m.id)).toEqual([true, "quick", "slow"]);
+      expect(cancelled).toEqual(["slow"]);
+    } finally {
+      if (before !== undefined) provideSql(before);
+    }
   });
 });

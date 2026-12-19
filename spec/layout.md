@@ -101,7 +101,7 @@ worker by mistake) never silently lose each other's update:
 | trace objects | Content-addressed; created with `If-None-Match: *`, so the first object for a hash wins |
 | `sources/<id>/health/<day>/<instance>.json` | `If-Match`, by the one process that owns the shard |
 | change entries | Unique keys (stamp, archive id, random suffix); written plainly, before the pointer |
-| `config/*`, `runtime/sources/<id>.json` | With the caller's condition: `If-Match` the ETag read, `If-None-Match: *` to create (the admin API, `seshi admin config push`); `412` to the caller |
+| `config/*`, `runtime/sources/<id>.json`, `runtime/review-keys/<name>.json` | With the caller's condition: `If-Match` the ETag read, `If-None-Match: *` to create (the admin API, `seshi admin config push`); `412` to the caller |
 | `runtime/instances/<process>.json` | Written plainly by the one process it names |
 
 S3 and R2 honour `If-Match` and `If-None-Match` on PUT. The folder store (`file://`) emulates
@@ -163,7 +163,12 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
     "parent_session_id": "…",
     "continuation": { "from_record": 6, "prefix_sha256": "…" },
     "normalizer": { "name": "@dosu/seshi", "version": "0.9.0+trajectory.0.4.4",
-                    "format_version": "1+trajectory.0.4.4" }
+                    "format_version": "1+trajectory.0.4.4" },
+    "pull_requests": [
+      { "repo": "github.com/acme/widget", "number": 412,
+        "url": "https://github.com/acme/widget/pull/412", "relation": "created",
+        "source": "tool_output", "tool_call_id": "toolu_…", "at": "…" }
+    ]
   },
   "llm_calls": [
     { "id": "call_1", "model": "claude-sonnet-4-5", "provider": "anthropic",
@@ -179,10 +184,11 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
 Records may carry `id` (the record's id in its source), `llm_call` (the call in `llm_calls`
 that produced it), and on tool results `withheld` (`sensitive-file` or `secret-output` from the
 rules, `review` when model review withheld it), `duration_ms` and `size` (the result's size
-before normalization cut it to 2,500 characters: `chars`, its length in code points, and
+before normalization cut it to `limits.max_tool_chars` (1 MiB of characters by default; 2,500
+for sessions stored before seshi kept tool output whole): `chars`, its length in code points, and
 `bytes`, the decoded size of its binary parts when the source says; absent on a withheld
 result; a tool result event carries it too); the meta record may carry
-`agent_version`; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
+`agent_version`; a Droid harness notice may carry `synthetic` on its assistant or reasoning record; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
 not the member) and `omitted` (how many injected items the integrator that added them asked
 seshi to leave out there; their text is not stored, so the record's content is empty) and
 `compaction` (`true`: the summary the agent put in place of the conversation before it when it
@@ -195,7 +201,19 @@ source says what each call was sent (OTLP chat spans); it names a record the cal
 rather than copying it, so what a call saw can be rebuilt after the agent compacted or edited its
 history. One exception: a reasoning record the call was sent again that the session does not hold
 at that place (the provider resent thinking the spans never reported) is not named. A call that
-stands for several (a turn with more calls than replies) has none. `events[i].index` is
+stands for several (a turn with more calls than replies) has none. The metadata may carry `pull_requests`: the pull requests (merge requests) the upload that
+wrote the trace showed, one per `repo` and `number`, at most 50 (created ones kept first). Each
+says how it was found (`source`: `agent`, a record the agent wrote about it, Claude Code's
+`pr-link`; `tool_output`, a tool result that printed its URL, with that call's `tool_call_id`)
+and what the session did (`relation`: `created` when the agent recorded it or it is the one PR a
+create command or tool made, the `html_url`/`web_url` of a create tool's answer or the last URL a
+create command prints; `referenced` otherwise). They are read before redaction, so a session whose
+tool calls are redacted (`redact_tool_calls`) still has them; but a tool's link is stored only
+while the result this trace stores still prints its URL (or that list blanked it), so a result
+withheld or redacted by a rule or by review gives none (in a listed repository too: a call the
+rules withhold is judged before its arguments are blanked, and its result withheld). A backfill
+that rewrites a session as one trace keeps every trace's links on it, as the new rules leave them. A later upload of the same session may name the same
+pull request again; readers take the union over the session's traces. `events[i].index` is
 stable for the object's lifetime; anything that addresses a span of a session does so by event
 index range.
 
@@ -209,7 +227,8 @@ Other formats are rendered from it on read, never stored (`GET …/trace?format=
   `execute_tool` span per tool call. Lossless: spans carry the canonical records as
   `seshi.records`, the resource the meta record, metadata, `llm_calls` and `provenance`, so
   `fromOtlp` gives back the canonical trace.
-- `atif`: an ATIF-v1.7 document; token usage as step `metrics` and `final_metrics`.
+- `atif`: an ATIF-v1.7 document; token usage and cost as step `metrics` and `final_metrics`, and the
+  subagent sessions its tool results name embedded in `subagent_trajectories`.
 
 ### `metadata.json` — `seshi/metadata/1` ([schema](schemas/metadata.schema.json))
 
@@ -219,7 +238,7 @@ tombstoned it has no `head`.
 
 A session whose first envelope model review dropped (F3.4) has a **stub**: a pointer with
 `status: "stored"`, no `head`, no `traces`, and nothing of the dropped content. It holds the
-session's identity (`owner`, `session_id`, `format`, `archive_id`), its `writer`,
+session's identity (`owner`, `session_id`, `format`, `archive_id`), its `parent_session_id` and `repo` when known so continuation redaction uses the same scope, its `writer`,
 `owner_basis` and `visibility`, the `retract_hash`, and where its log ends: `normalized` (the
 byte offset past the dropped envelope and the prefix hash), `dropped_prefix` (the same offset,
 record count and hash, kept once the session has a trace) and `applied` (the drop's answer).
@@ -379,7 +398,8 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
   and, on a server with `server.runtime_config = store`, its runtime config: the data-policy
   sections (`default_visibility`, `filter`, `redaction`, `review`, `records`, `capture`) under
   the server's own files (docs/config.md). Paths in it (`redaction.packs`, `prompt_file`) are
-  relative to `config/`. Review keys are `{ env = … }` references, never values.
+  relative to `config/`. Review keys are `{ env = … }` or `{ stored = "<name>" }` references,
+  never values.
 - `runtime/sources/<id>.json` (`seshi/runtime-source/1`): a source the admin API stored.
   `source` is its settings as in `[[sources]]`, without `id` (the key is); each secret is
   either `{ sealed = "v1.<key id>.<iv>.<box>" }` (AES-256-GCM under a key HKDF-derived from
@@ -387,9 +407,14 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
   reference, never a value. `secrets` gives each sealed field's `key_id`, `fingerprint` (an
   HMAC of the value, 12 hex digits) and `updated_at`; then `updated_at` and `updated_by`. Kept
   out of `config/`, which serverless laptops copy.
+- `runtime/review-keys/<name>.json` (`seshi/runtime-review-key/1`): a review key the admin API
+  stored, for a policy's `api_key = { stored = "<name>" }`. `key` is
+  `{ sealed = "v1.<key id>.<iv>.<box>" }`, sealed as a source's secrets are, with
+  `review-key:<name>` as additional data; then `key_id`, `fingerprint`, `updated_at` and
+  `updated_by`. Never a value.
 - `runtime/instances/<process>.json` (`seshi/runtime-instance/1`): what one server process runs:
   `instance`, `process`, `seshi` (its version), `version` (the runtime config version it runs:
-  a hash of the ETags of `config/*` and `runtime/sources/*`), `applied_at`, `at` (written every
+  a hash of the ETags of `config/*`, `runtime/sources/*` and `runtime/review-keys/*`), `applied_at`, `at` (written every
   `server.config_poll`) and `problem` (why it does not run the bucket's version). Removed when
   the process stops, and by any reader when older than a day.
 - `worker/heartbeat.json` (`seshi/heartbeat/1`): the writing process (`instance`, unique per
@@ -429,14 +454,15 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
   (`<provider>/<model>`), and the findings by record (the index in the trace that write
   produced), field and category, never the matched text (F3.8). Optional: `unmatched` (findings
   that named no text the redactor was given), `parts` (how many parts the write was split into
-  for the models), and for `skipped`, `failure` (`step`, `code`, `attempts`). A write no policy
+  for the models), `scores` (a decision model's `{flag, drop}` for each part, up to the part
+  that decided; never for an LLM), and for `skipped`, `failure` (`step`, `code`, `attempts`). A write no policy
   covered has none. `n` is zero-padded to 8 digits so a listing is in order.
 - `sources/<id>/dropped/` (`seshi/dropped/1`) and `sources/<id>/failed/` (`seshi/failed/1`):
   one record per envelope that was not stored, with the base fields `at`, `source`,
   `source_kind`, `owner`, `session_key`, `idempotency_key`, `provenance`; drops add `reason`
   (`review_drop`, `review_failed`), `policy`, `policy_hash`, `decision_model`, and for
   `review_failed` the `failure` (`step`, `code`, `attempts`) and, when the redactor failed,
-  `redactor_model`; failures add
+  `redactor_model`, and a decision model's `scores` up to the part that dropped or failed; failures add
   `code` and `message`. Never content. Kept 30 days by default (`[records]
   dropped_retention`, `failed_retention`); keys are in time order, so pruning stops at the
   first record to keep.

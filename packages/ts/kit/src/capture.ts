@@ -12,7 +12,13 @@ export interface HookCapture {
    * session (Cursor's first prompt); the uploader then finds it with `locate`. */
   transcript_path?: string;
   cwd?: string;
+  /** Other folders the session works in at once (Antigravity's workspaces): judged as folders
+   * it was seen in, so one in an excluded repo keeps it out. */
+  folders?: string[];
   parent_session_id?: string;
+  /** `parent_session_id` is the root of the session's tree, standing in for its own parent,
+   * which the agent has not said yet (an Antigravity subagent's, until its summaries do). */
+  parent_stand_in?: boolean;
   final?: boolean;
   /** What the hook payload says of the harness's version and the session's model, for an agent
    * whose transcript says neither (Cursor's): kept for the session and sent with its uploads as
@@ -26,8 +32,11 @@ export interface HookCapture {
   /** For an agent whose hook names only the session (OpenCode 2.x, whose plugin cannot read a
    * whole session): reads the transcript from where the agent keeps it, only once the session is
    * captured, and seshi keeps it as it would `transcript`. `changedMs`, when the session last
-   * changed, dates seshi's copy, so a sweep can tell when the agent's store holds more. */
-  read?: () => Promise<{ transcript: string; changedMs?: number }>;
+   * changed, dates seshi's copy, so a sweep can tell when the agent's store holds more. It may
+   * read the head of seshi's copy (`kept`) and answer undefined: the copy is current. */
+  read?: (
+    kept?: () => string | undefined,
+  ) => Promise<{ transcript: string; changedMs?: number } | undefined>;
 }
 
 export interface HookResult {
@@ -44,6 +53,9 @@ export interface HookResult {
   active?: HookCapture;
   /** Something to tell the person as it is, such as a `/session-capture` it could not read. */
   say?: string;
+  /** A run id the agent's commands inherit where they cannot see the session (Devin's
+   * `DEVIN_TRACEPARENT`): recorded so a bare `--session` finds it. */
+  traced?: { trace: string; session_id: string };
   /** What a tool returned, for an agent whose transcript leaves it out (Cursor writes each call,
    * never its result). Kept beside the session, only while the session is captured, and added to
    * what is uploaded by the agent's `compose`. Nothing is spooled and no uploader starts. */
@@ -117,6 +129,8 @@ export interface TranscriptInfo {
   session_id: string;
   /** Where the agent ran; unknown for agents whose transcript does not say (Cursor). */
   cwd?: string;
+  /** Other folders it worked in at once, as `HookCapture.folders`. */
+  folders?: string[];
   started_at?: string;
   parent_session_id?: string;
 }
@@ -131,6 +145,10 @@ export interface StoredSession {
    * `copy`, it returns that copy as it is when it holds the same session, so nothing is sent
    * again for a difference that is not one (keys in another order, a newer time). */
   transcript(copy?: string): string;
+  /** Whether seshi's copy, given its head, is built from the session as it is now. Asked when the
+   * copy is dated the session's last change: a store whose times are whole seconds can change
+   * again within the second. Without it, a copy that is as new is taken as current. */
+  current?(head: string): boolean;
 }
 
 export interface InstallReport {
@@ -146,6 +164,10 @@ export interface InstallStatus {
 
 export interface InstallContext extends CaptureHost {
   command: readonly string[];
+  /** The command an earlier install recorded, if different: its entries move to `command`. */
+  recorded?: readonly string[];
+  /** Wrappers an install from before the recorded command used (`legacyPrograms`). */
+  legacyPrograms?: readonly string[];
 }
 
 /** What `install` would do to one file, as `plan` reports it. */
@@ -163,6 +185,16 @@ export interface InstallPlan {
 }
 
 export interface Installer {
+  /** Identify older wrappers and possible hand edits in an existing install. */
+  legacyPrograms?(context: InstallContext): {
+    programs: string[];
+    unresolved: string[];
+    nested?: string[];
+    /** Unknown programs in hook position for an event with no recognized capture hook. */
+    possibleReplacements?: string[];
+    /** Whether some hook in seshi's form is seshi's, by its program or another seshi setting. */
+    recognized?: boolean;
+  };
   detect(host: CaptureHost): boolean;
   install(context: InstallContext): Promise<InstallReport>;
   /** What `install` would write and remove, read without writing anything; throws as `install`
@@ -177,15 +209,28 @@ export interface CaptureAgent {
   readonly format: string;
   readonly encoding: "jsonl" | "json";
   readonly chunkable: boolean;
+  /** For an agent whose log may not be cut at any line (Antigravity's, whose calls and results
+   * are paired by position): the part of `text`, whole lines of the log past what was sent,
+   * that one upload may take, the longest; with `first`, the shortest. Empty to send nothing
+   * yet. */
+  chunkOf?(text: string, first?: boolean): string;
   readonly hooks: readonly HookHandler[];
   readonly sweep: readonly SweepPath[];
   identify(path: string, head: string): TranscriptInfo | null;
+  /** For an agent whose transcript records the session working in another folder (a resume
+   * elsewhere, Codex's `turn_context`): the folders `text`, whole lines of it, names, in order.
+   * The uploader judges the session by each before it sends more of it, as it does the folders
+   * its hooks report, so one the sweep found is judged by more than where it started. */
+  folders?(text: string): string[];
   locate?(sessionId: string, host: CaptureHost): string | undefined;
   /** For an agent whose hook hands seshi the transcript whole (`HookCapture.transcript`): its
    * sessions that changed at or after `sinceMs`, read from where the agent keeps them, so a
    * sweep finds those no hook handed over (from before install, or a run without the plugin).
    * None when the agent keeps no store here; throws, saying why, on a store it cannot read. */
   stored?(host: CaptureHost, sinceMs: number): Promise<StoredSession[]>;
+  /** The sessions an uploaded document embeds, under the ids the store files them by (an ATIF
+   * document's subagents): retracting the session retracts them too. */
+  embedded?(text: string, sessionId: string): Promise<string[]>;
   accountIds?(host: CaptureHost): Record<string, string>;
   readonly installer?: Installer;
   /** For an agent whose hooks keep what its transcript leaves out: the file uploaded instead. */
@@ -296,4 +341,21 @@ export function payloadObject(payload: unknown, agent: string): Record<string, u
 export function stringField(object: Record<string, unknown>, key: string): string | undefined {
   const value = object[key];
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/** A JSON string value that starts right after `key` in `text`, decoded: for a document's head,
+ * which is not whole JSON. */
+export function stringAfter(text: string, key: string): string | undefined {
+  const match = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(text);
+  if (!match) return undefined;
+  try {
+    return JSON.parse(`"${match[1]}"`) as string;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The trace id of a W3C `traceparent` (`HookResult.traced`), or undefined for anything else. */
+export function traceparentId(traceparent: string | undefined): string | undefined {
+  return /^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/.exec(traceparent ?? "")?.[1];
 }

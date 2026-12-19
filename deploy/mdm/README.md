@@ -6,7 +6,7 @@ machine and set it up for every user who logs in. The guide is [docs/fleet.md](.
 | File | For |
 |---|---|
 | [`managed.example.toml`](managed.example.toml) | The managed config, every key explained |
-| [`macos.sh`](macos.sh) | Jamf Pro (parameters 4 and 5), Kandji, Intune for macOS, Workspace ONE |
+| [`macos.sh`](macos.sh) | Jamf Pro (parameters 4 and 5), Iru (formerly Kandji), Intune for macOS, Workspace ONE |
 | [`windows.ps1`](windows.ps1) | Intune and Workspace ONE on Windows |
 | [`linux.sh`](linux.sh) | Ansible, Puppet, Chef, Salt, Fleet |
 

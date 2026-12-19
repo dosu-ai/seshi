@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   type BaseLayer,
@@ -13,14 +13,17 @@ import {
   parseConfigToml,
   RUNTIME_INSTANCES_PREFIX,
   RUNTIME_LISTS,
+  RUNTIME_REVIEW_KEYS_PREFIX,
   RUNTIME_SECTIONS,
   RUNTIME_SOURCES_PREFIX,
   type RuntimeLayer,
+  type SealedValue,
   SealingError,
   type SecretView,
   type ServerConfig,
   SHARED_CONFIG,
   SHARED_PREFIX,
+  STORED_KEY_NAME,
   safeSharedName,
   sealContext,
   secretFields,
@@ -45,6 +48,28 @@ export interface StoredSource {
 }
 
 export const STORED_SOURCE_SCHEMA = "seshi/runtime-source/1";
+
+/** How a review key the admin API stored is kept: `runtime/review-keys/<name>.json`, its value
+ * sealed. A policy's `api_key = { stored = "<name>" }` reads it. */
+export interface StoredReviewKey {
+  schema: typeof STORED_REVIEW_KEY_SCHEMA;
+  key: SealedValue;
+  key_id: string;
+  fingerprint: string;
+  updated_at: string;
+  updated_by?: string;
+}
+
+export const STORED_REVIEW_KEY_SCHEMA = "seshi/runtime-review-key/1";
+
+/** What a read says of a stored review key: never its value. */
+export interface ReviewKeyView extends SecretView {
+  name: string;
+  /** The stored object's ETag: what `If-Match` takes to replace or remove it. */
+  etag: string;
+  /** The review policies whose steps read it. */
+  used_by: string[];
+}
 export const RUNTIME_INSTANCE_SCHEMA = "seshi/runtime-instance/1";
 
 /** What one instance last said about the runtime config it runs. */
@@ -71,6 +96,7 @@ export class RuntimeChangeError extends Error {
       | "file_owned"
       | "unknown_source"
       | "no_such_file"
+      | "no_such_key"
       | "in_use",
     readonly problems: string[],
   ) {
@@ -98,6 +124,9 @@ interface Snapshot {
   /** Why `config/seshi.toml` cannot be used, when it cannot. */
   docProblems: string[] | undefined;
   sources: Map<string, { etag: string; stored: StoredSource }>;
+  reviewKeys: Map<string, { etag: string; stored: StoredReviewKey }>;
+  /** Review key objects that do not parse, by name: their ETags, so they can still be removed. */
+  brokenReviewKeys: Map<string, string>;
 }
 
 const EMPTY_VERSION = "none";
@@ -173,6 +202,7 @@ export class RuntimeConfig {
     for (const [prefix, keep] of [
       [SHARED_PREFIX, safeSharedName],
       [RUNTIME_SOURCES_PREFIX, (name: string) => /^[a-z0-9-]+\.json$/.test(name)],
+      [RUNTIME_REVIEW_KEYS_PREFIX, (name: string) => isKeyFile(name)],
     ] as const) {
       for (const { name, etag } of await listNamed(this.store, prefix, keep)) {
         const key = `${prefix}${name}`;
@@ -241,6 +271,28 @@ export class RuntimeConfig {
         this.log?.warn(`runtime config: ${key} is not a stored source: ${message(err)}`);
       }
     }
+    const reviewKeys = new Map<string, { etag: string; stored: StoredReviewKey }>();
+    const brokenReviewKeys = new Map<string, string>();
+    for (const [key, etag] of Object.entries(listed)) {
+      if (!key.startsWith(RUNTIME_REVIEW_KEYS_PREFIX)) continue;
+      const name = key.slice(RUNTIME_REVIEW_KEYS_PREFIX.length, -".json".length);
+      const known = before.reviewKeys.get(name);
+      if (known && known.etag === etag) {
+        reviewKeys.set(name, known);
+        continue;
+      }
+      const object = await this.store.get(key);
+      if (object === null) continue;
+      try {
+        reviewKeys.set(name, {
+          etag: object.etag || etag,
+          stored: parseStoredReviewKey(object.body),
+        });
+      } catch (err) {
+        brokenReviewKeys.set(name, object.etag || etag);
+        this.log?.warn(`runtime config: ${key} is not a stored review key: ${message(err)}`);
+      }
+    }
     this.snapshot = {
       version: versionOf(listed),
       etags: listed,
@@ -249,6 +301,8 @@ export class RuntimeConfig {
       docTree,
       docProblems,
       sources,
+      reviewKeys,
+      brokenReviewKeys,
     };
     return true;
   }
@@ -270,10 +324,31 @@ export class RuntimeConfig {
         warnings.push(`${this.sourceOrigin(id)}: left out: ${message(err)}`);
       }
     }
+    // A key that cannot be unsealed is left out: a policy naming it then does not load (it
+    // cannot run, and review must not quietly stop), and says why.
+    const reviewKeys: Record<string, string> = Object.create(null);
+    const unreadableReviewKeys: Record<string, string> = Object.create(null);
+    for (const [name, { stored }] of snapshot.reviewKeys) {
+      if (!unseal) {
+        reviewKeys[name] = "[sealed]";
+        continue;
+      }
+      try {
+        reviewKeys[name] = this.keyring.unseal(stored.key, reviewKeyContext(name));
+      } catch (err) {
+        unreadableReviewKeys[name] = message(err);
+        warnings.push(`${this.reviewKeyOrigin(name)}: left out: ${message(err)}`);
+      }
+    }
     this.warnings = warnings;
     if (snapshot === this.snapshot) this.leftOutReasons = reasons;
     if (snapshot.docProblems) throw new ConfigError(snapshot.docProblems);
-    return { ...(snapshot.doc ? { doc: snapshot.doc } : {}), sources };
+    return {
+      ...(snapshot.doc ? { doc: snapshot.doc } : {}),
+      sources,
+      reviewKeys,
+      unreadableReviewKeys,
+    };
   }
 
   /** The server's config with the bucket's runtime layer under its files. */
@@ -312,6 +387,10 @@ export class RuntimeConfig {
     return `${this.store.url}/${RUNTIME_SOURCES_PREFIX}${id}.json`;
   }
 
+  private reviewKeyOrigin(name: string): string {
+    return `${this.store.url}/${RUNTIME_REVIEW_KEYS_PREFIX}${name}.json`;
+  }
+
   private unseal(id: string, stored: StoredSource): Record<string, unknown> {
     const source = structuredClone(stored.source);
     for (const field of secretFields(source)) {
@@ -340,6 +419,23 @@ export class RuntimeConfig {
 
   storedSourceIds(): string[] {
     return [...this.snapshot.sources.keys()].sort();
+  }
+
+  /** The stored review keys, by name, as a read may show them, with the policies that read
+   * each (in the running config). */
+  reviewKeys(config?: ServerConfig): ReviewKeyView[] {
+    const users = config ? reviewKeyUsers(config) : new Map<string, string[]>();
+    return [...this.snapshot.reviewKeys]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, { etag, stored }]) => ({
+        name,
+        etag,
+        set: true as const,
+        fingerprint: stored.fingerprint,
+        key_id: stored.key_id,
+        updated_at: stored.updated_at,
+        used_by: users.get(name) ?? [],
+      }));
   }
 
   /** `config/seshi.toml` as stored (its paths as written) and its ETag; the packs and other
@@ -449,6 +545,101 @@ export class RuntimeConfig {
     });
   }
 
+  /** Store review key `name`, sealed: what a policy's `api_key = { stored = "<name>" }` reads.
+   * Replacing one is checked as any change is, so the policies that read it must still load. */
+  async putReviewKey(
+    name: string,
+    value: string,
+    condition: WriteCondition,
+    check: (config: ServerConfig) => Promise<string[]>,
+    by?: string,
+  ): Promise<{ etag: string; created: boolean; view: ReviewKeyView }> {
+    if (!STORED_KEY_NAME.test(name)) {
+      throw new RuntimeChangeError("invalid", [
+        `'${name}': a key's name is lowercase letters, digits and dashes (up to 63)`,
+      ]);
+    }
+    if (typeof value !== "string" || value.trim() === "") {
+      throw new RuntimeChangeError("invalid", ["value: the key itself, not empty"]);
+    }
+    // Pasted from a file, a key keeps its newline: a provider would refuse it.
+    const secret = value.trim();
+    await this.sync();
+    const existing = this.snapshot.reviewKeys.get(name) ?? this.snapshot.brokenReviewKeys.get(name);
+    const key = this.keyring.seal(secret, reviewKeyContext(name));
+    const kid = this.keyring.keyOf(key);
+    const stored: StoredReviewKey = {
+      schema: STORED_REVIEW_KEY_SCHEMA,
+      key,
+      key_id: kid,
+      fingerprint: this.keyring.fingerprint(secret, kid),
+      updated_at: this.now().toISOString(),
+      ...(by ? { updated_by: by } : {}),
+    };
+    const reviewKeys = new Map(this.snapshot.reviewKeys);
+    reviewKeys.set(name, { etag: "candidate", stored });
+    await this.checkCandidate({ ...this.snapshot, reviewKeys }, check);
+    const put = await this.store.put(
+      `${RUNTIME_REVIEW_KEYS_PREFIX}${name}.json`,
+      new TextEncoder().encode(`${JSON.stringify(stored, null, 2)}\n`),
+      { contentType: "application/json", ...condition },
+    );
+    const view: ReviewKeyView = {
+      name,
+      etag: put.etag ?? "",
+      set: true,
+      fingerprint: stored.fingerprint,
+      key_id: stored.key_id,
+      updated_at: stored.updated_at,
+      used_by: this.reviewKeyUsersNow().get(name) ?? [],
+    };
+    return { etag: put.etag ?? "", created: existing === undefined, view };
+  }
+
+  /** Remove stored review key `name`; refused while a policy reads it. */
+  async deleteReviewKey(name: string, condition: WriteCondition): Promise<void> {
+    await this.sync();
+    const etag =
+      this.snapshot.reviewKeys.get(name)?.etag ?? this.snapshot.brokenReviewKeys.get(name);
+    if (etag === undefined) {
+      throw new RuntimeChangeError("no_such_key", [`no stored review key '${name}'`]);
+    }
+    const users = this.reviewKeyUsersNow().get(name) ?? [];
+    if (users.length > 0) {
+      throw new RuntimeChangeError("in_use", [
+        `review policies ${users.join(", ")} read stored key '${name}'; change them first`,
+      ]);
+    }
+    // Against the copy the check read: a key replaced meanwhile is not removed unseen.
+    const key = `${RUNTIME_REVIEW_KEYS_PREFIX}${name}.json`;
+    const held = this.snapshot.reviewKeys.get(name)?.stored;
+    await this.store.delete(key, { ifMatch: condition.ifMatch ?? etag });
+    // A policy naming it may have been written between the check and the delete (the bucket
+    // has no write spanning both objects): then the key goes back, and the delete is refused.
+    await this.sync();
+    const now = reviewKeyUsersIn(this.snapshot.docTree).get(name) ?? [];
+    if (now.length > 0 && held) {
+      await this.store.put(key, new TextEncoder().encode(`${JSON.stringify(held, null, 2)}\n`), {
+        contentType: "application/json",
+        ifNoneMatch: "*",
+      });
+      await this.sync();
+      throw new RuntimeChangeError("in_use", [
+        `review policies ${now.join(", ")} came to read stored key '${name}' meanwhile; it stays`,
+      ]);
+    }
+  }
+
+  /** Which policies name each stored key: the running config's, or, when it does not load
+   * (a key that cannot be unsealed), the bucket's doc as written. */
+  private reviewKeyUsersNow(): Map<string, string[]> {
+    try {
+      return reviewKeyUsers(this.compose().config);
+    } catch {
+      return reviewKeyUsersIn(this.snapshot.docTree);
+    }
+  }
+
   /** Change settings in `config/seshi.toml`: `set` and `unset` name dotted paths under the
    * runtime sections (`capture.exclude`, `default_visibility`). A setting the files set is
    * locked; a list adds to the files' entries, so it is never locked. */
@@ -530,13 +721,48 @@ export class RuntimeConfig {
       { ...this.snapshot, doc, docTree: tree, docProblems: undefined },
       check,
     );
+    const docKey = `${SHARED_PREFIX}${SHARED_CONFIG}`;
+    const named = [...reviewKeyUsersIn(tree).keys()];
+    const before = this.snapshot.dir ? join(this.snapshot.dir, SHARED_CONFIG) : undefined;
+    const previous = before && existsSync(before) ? readFileSync(before) : undefined;
     const put = await this.store.put(
-      `${SHARED_PREFIX}${SHARED_CONFIG}`,
+      docKey,
       new TextEncoder().encode(
         `# The runtime config (docs/config.md, "Runtime config"), written by seshi's admin API.\n${text}`,
       ),
       { contentType: "application/toml", ...condition },
     );
+    if (named.length > 0) {
+      // A stored key it names may have been removed between the check and this write (the
+      // bucket has no write spanning both objects): then the doc goes back, and the change is
+      // refused. Removing a key checks the doc after its delete the same way, so one of the
+      // two always sees the other.
+      await this.sync();
+      const gone = named.filter(
+        (k) => !this.snapshot.reviewKeys.has(k) && !this.snapshot.brokenReviewKeys.has(k),
+      );
+      if (gone.length > 0) {
+        const undo = { ifMatch: put.etag ?? "" };
+        let failed: string | undefined;
+        try {
+          await (previous
+            ? this.store.put(docKey, previous, { contentType: "application/toml", ...undo })
+            : this.store.delete(docKey, undo));
+        } catch (err) {
+          failed = message(err);
+        }
+        await this.sync();
+        // When it cannot go back, say so: the doc as written names a key that is not there.
+        throw new RuntimeChangeError(
+          "invalid",
+          gone.map((k) =>
+            failed === undefined
+              ? `stored review key '${k}' was removed meanwhile; the change was not kept`
+              : `stored review key '${k}' was removed meanwhile, and taking the change back failed (${failed}): config/seshi.toml names it; put the key again or change the policy`,
+          ),
+        );
+      }
+    }
     return { etag: put.etag ?? "" };
   }
 
@@ -657,6 +883,33 @@ export class RuntimeConfig {
       try {
         await this.store.put(
           `${RUNTIME_SOURCES_PREFIX}${id}.json`,
+          new TextEncoder().encode(`${JSON.stringify(next, null, 2)}\n`),
+          { contentType: "application/json", ifMatch: etag },
+        );
+        resealed.push(id);
+      } catch (err) {
+        if (!isPreconditionFailed(err)) throw err;
+        changed.push(id);
+      }
+    }
+    for (const [name, { etag, stored }] of this.snapshot.reviewKeys) {
+      const id = `review-key:${name}`;
+      if (stored.key_id === this.keyring.current) {
+        current.push(id);
+        continue;
+      }
+      let plain: string;
+      try {
+        plain = this.keyring.unseal(stored.key, reviewKeyContext(name));
+      } catch (err) {
+        throw new SealingError(`review key '${name}': ${message(err)}`);
+      }
+      const key = this.keyring.seal(plain, reviewKeyContext(name));
+      // A reseal keeps the value, so it keeps its fingerprint and time too.
+      const next: StoredReviewKey = { ...stored, key, key_id: this.keyring.keyOf(key) };
+      try {
+        await this.store.put(
+          `${RUNTIME_REVIEW_KEYS_PREFIX}${name}.json`,
           new TextEncoder().encode(`${JSON.stringify(next, null, 2)}\n`),
           { contentType: "application/json", ifMatch: etag },
         );
@@ -843,6 +1096,65 @@ function emptySnapshot(): Snapshot {
     docTree: undefined,
     docProblems: undefined,
     sources: new Map(),
+    reviewKeys: new Map(),
+    brokenReviewKeys: new Map(),
+  };
+}
+
+function isKeyFile(name: string): boolean {
+  return name.endsWith(".json") && STORED_KEY_NAME.test(name.slice(0, -".json".length));
+}
+
+/** What a stored review key is sealed for, so a sealed value cannot be moved to another name
+ * or to a source. */
+function reviewKeyContext(name: string): string {
+  return `review-key:${name}`;
+}
+
+/** The review policies that read each stored key, by key name. */
+function reviewKeyUsers(config: ServerConfig): Map<string, string[]> {
+  const users = new Map<string, string[]>();
+  for (const policy of config.review.policies) {
+    for (const step of [policy.decision, policy.redactor]) {
+      const ref = step?.api_key?.ref;
+      if (ref?.kind !== "stored") continue;
+      const list = users.get(ref.name) ?? [];
+      if (!list.includes(policy.id)) list.push(policy.id);
+      users.set(ref.name, list);
+    }
+  }
+  return users;
+}
+
+/** `reviewKeyUsers` over `config/seshi.toml` as written, for when it does not load. */
+function reviewKeyUsersIn(tree: Record<string, unknown> | undefined): Map<string, string[]> {
+  const users = new Map<string, string[]>();
+  const review = tree?.review as { policies?: unknown } | undefined;
+  const policies = Array.isArray(review?.policies) ? review.policies : [];
+  for (const policy of policies as Record<string, unknown>[]) {
+    for (const step of [policy?.decision, policy?.redactor]) {
+      const key = (step as { api_key?: { stored?: unknown } } | undefined)?.api_key?.stored;
+      if (typeof key !== "string" || typeof policy.id !== "string") continue;
+      const list = users.get(key) ?? [];
+      if (!list.includes(policy.id)) list.push(policy.id);
+      users.set(key, list);
+    }
+  }
+  return users;
+}
+
+function parseStoredReviewKey(body: Uint8Array): StoredReviewKey {
+  const parsed = JSON.parse(new TextDecoder().decode(body)) as Partial<StoredReviewKey>;
+  if (parsed.schema !== STORED_REVIEW_KEY_SCHEMA || !isSealed(parsed.key)) {
+    throw new Error(`not ${STORED_REVIEW_KEY_SCHEMA}`);
+  }
+  return {
+    schema: STORED_REVIEW_KEY_SCHEMA,
+    key: parsed.key,
+    key_id: parsed.key_id ?? "",
+    fingerprint: parsed.fingerprint ?? "",
+    updated_at: parsed.updated_at ?? "",
+    ...(parsed.updated_by ? { updated_by: parsed.updated_by } : {}),
   };
 }
 

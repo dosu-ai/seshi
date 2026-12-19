@@ -30,6 +30,9 @@ export interface AuthConfig {
   session_token_seconds: number;
   /** How recent a session token must be to delete (X5.3). */
   delete_fresh_seconds: number;
+  /** How `POST /v1/sessions` takes an upload: `json`, and `ndjson` (its fields on a first line,
+   * then the transcript as it is) on servers since it (absent from servers before). */
+  uploads?: string[];
 }
 
 /** `POST /v1/auth/exchange`'s body: an IdP's `id_token`, or a `github_token` on a server that
@@ -167,6 +170,8 @@ export interface SourceRecord {
   policy?: string;
   policy_hash?: string;
   decision_model?: string;
+  /** A decision model's scores for each part, up to the part that dropped or failed. */
+  scores?: { flag: number; drop: number }[];
 }
 
 export interface RecordsPage {
@@ -196,7 +201,11 @@ export interface JobsStatus {
 /** A server process's sql workers (`JobsStatus.sql`). */
 export interface SqlPoolStatus {
   workers: number;
+  /** Workers running at least one statement. */
   busy: number;
+  /** Statements running, across the workers; a worker on a LanceDB index can run several
+   * (`[search.sql] queries_per_worker`). Absent from older servers. */
+  queries?: number;
   queued: number;
   /** Workers killed by the watchdog or that exited, since the pool started. */
   restarts: number;
@@ -285,6 +294,15 @@ export interface SecretView {
   updated_at: string;
 }
 
+/** A review key stored in the bucket, for a policy's `api_key = { stored = "<name>" }`. */
+export interface ReviewKeyView extends SecretView {
+  name: string;
+  /** For `ifMatch` when replacing or removing it. */
+  etag: string;
+  /** The review policies of the running config that read it. */
+  used_by: string[];
+}
+
 /** The condition a runtime config write is made under: the ETag read, or create only. */
 export interface WriteCondition {
   ifMatch?: string;
@@ -307,5 +325,7 @@ export interface ReviewDecision {
   findings?: { record: number; field: string; category: string; action: "redact" | "withhold" }[];
   unmatched?: number;
   parts?: number;
+  /** A decision model's scores for each part, up to the part that decided; absent for an LLM. */
+  scores?: { flag: number; drop: number }[];
   failure?: { step: "decision" | "redactor"; code: string; attempts: number };
 }

@@ -7,6 +7,8 @@ import {
   DEFAULT_REVIEW_MODEL,
   DEFAULT_REVIEW_TIMEOUT_MS,
   filterFor,
+  maxInputCharsOf,
+  OPENROUTER_PART_CHARS,
   parseListen,
   type ReviewPolicy,
   resolveSteps,
@@ -46,14 +48,26 @@ describe("search.sql", () => {
     expect(ok({}).search.sql).toEqual({
       timeout: 15_000,
       memory: 1024 ** 3,
-      worker_memory: 2 * 1024 ** 3,
+      queries_per_worker: 1,
       max_rows: 1000,
       threads: 2,
+      per_caller: 2,
+      callers: {},
       members: false,
     });
     expect(
       ok({ search: { sql: { workers: 4, timeout: "30s", memory: "256MiB" } } }).search.sql,
     ).toMatchObject({ workers: 4, timeout: 30_000, memory: 256 * 1024 ** 2 });
+  });
+
+  it("takes a per-caller allowance, and its own for named callers, from 1 to 64", () => {
+    expect(
+      ok({ search: { sql: { per_caller: 3, callers: { "svc:dashboards": 8 } } } }).search.sql,
+    ).toMatchObject({ per_caller: 3, callers: { "svc:dashboards": 8 } });
+    expect(parse({ search: { sql: { per_caller: 0 } } }).success).toBe(false);
+    expect(parse({ search: { sql: { per_caller: 65 } } }).success).toBe(false);
+    expect(parse({ search: { sql: { callers: { "svc:dashboards": 0 } } } }).success).toBe(false);
+    expect(parse({ search: { sql: { callers: { "": 4 } } } }).success).toBe(false);
   });
 
   it("refuses members = true on a SQLite index, which is not for production use with members", () => {
@@ -565,12 +579,25 @@ describe("review", () => {
         },
       }),
     ).toEqual(["review.policies.0.decision: prompt or prompt_file, not both"]);
+    expect(
+      messages({
+        review: {
+          policies: [
+            { id: "a", drop_when: ["Project Falcon"], decision: { ...decision, prompt: "x" } },
+            { id: "b", drop_when: [" "], decision },
+          ],
+        },
+      }),
+    ).toEqual([
+      "review.policies.0.drop_when: drop_when or a decision prompt, not both: the prompt replaces what seshi builds from drop_when",
+      "review.policies.1.drop_when.0: not blank",
+    ]);
   });
 
   it("defaults both steps to Claude Haiku 5.5 on the Anthropic API (F3.5)", () => {
     const config = ok({ review: { policies: [{ id: "p", decision: { api_key: "sk-test" } }] } });
     const policy = config.review.policies[0] as ReviewPolicy;
-    expect(policy.max_input_chars).toBe(DEFAULT_MAX_INPUT_CHARS);
+    expect(maxInputCharsOf(policy)).toBe(DEFAULT_MAX_INPUT_CHARS);
     const { decision: d, redactor: r } = resolveSteps(policy);
     expect(d).toMatchObject({
       provider: "anthropic",
@@ -644,6 +671,270 @@ describe("review", () => {
     expect(local.base_url).toBe("http://gpu.internal/v1");
     expect(local.api_key).toBeUndefined();
     expect(resolveSteps(q).redactor.api_key?.reveal()).toBe(decision.api_key);
+  });
+
+  it("takes typesafe as a decision model, with its own defaults", () => {
+    const config = ok({
+      review: {
+        policies: [
+          {
+            id: "jev",
+            decision: { provider: "typesafe", api_key: "ts-key" },
+            redactor: { provider: "anthropic", api_key: "sk-ant" },
+          },
+          {
+            id: "long",
+            decision: {
+              provider: "typesafe",
+              api_key: "ts-key",
+              long_context: true,
+              thresholds: { redact: 0.3 },
+            },
+            redactor: { provider: "anthropic", api_key: "sk-ant" },
+          },
+        ],
+      },
+    });
+    const [jev, long] = config.review.policies as [ReviewPolicy, ReviewPolicy];
+    const { decision: d, redactor: r } = resolveSteps(jev);
+    expect(d).toMatchObject({
+      provider: "typesafe",
+      model: "jev-latest",
+      base_url: "https://api.typesafe.ai",
+      timeout_ms: 10_000,
+      long_context: false,
+      thresholds: { drop: 0.85, redact: 0.5 },
+    });
+    expect(r).toMatchObject({ provider: "anthropic", model: DEFAULT_REVIEW_MODEL });
+    expect(r.api_key?.reveal()).toBe("sk-ant");
+    expect(maxInputCharsOf(jev)).toBe(40_000);
+    expect(resolveSteps(long).decision).toMatchObject({
+      timeout_ms: 30_000,
+      long_context: true,
+      thresholds: { drop: 0.85, redact: 0.3 },
+    });
+    expect(maxInputCharsOf(long)).toBe(DEFAULT_MAX_INPUT_CHARS);
+    // An LLM decision step has no thresholds or long context.
+    const llm = ok({ review: { policies: [{ id: "p", decision }] } }).review
+      .policies[0] as ReviewPolicy;
+    expect(resolveSteps(llm).decision.thresholds).toBeUndefined();
+    expect(resolveSteps(llm).decision.long_context).toBeUndefined();
+  });
+
+  it("takes openai-decisions as a decision model, with its own defaults", () => {
+    const luna = { provider: "openai-decisions", api_key: "sk-openai" };
+    const config = ok({
+      review: {
+        policies: [
+          { id: "luna", decision: luna, redactor: { provider: "anthropic", api_key: "sk-ant" } },
+        ],
+      },
+    });
+    const { decision: d, redactor: r } = resolveSteps(config.review.policies[0] as ReviewPolicy);
+    expect(d).toMatchObject({
+      provider: "openai-decisions",
+      model: "gpt-6-luna",
+      base_url: "https://api.openai.com/v1",
+      timeout_ms: 10_000,
+      thresholds: { drop: 0.91, redact: 0.9 },
+    });
+    expect(d.long_context).toBeUndefined();
+    // Lowering only drop below the default redact brings redact down with it.
+    const lower = ok({
+      review: {
+        policies: [
+          {
+            id: "low",
+            decision: { ...luna, thresholds: { drop: 0.8 } },
+            redactor: { provider: "anthropic", api_key: "sk-ant" },
+          },
+        ],
+      },
+    });
+    expect(resolveSteps(lower.review.policies[0] as ReviewPolicy).decision.thresholds).toEqual({
+      drop: 0.8,
+      redact: 0.8,
+    });
+    expect(r).toMatchObject({ provider: "anthropic", model: DEFAULT_REVIEW_MODEL });
+    expect(maxInputCharsOf(config.review.policies[0] as ReviewPolicy)).toBe(
+      DEFAULT_MAX_INPUT_CHARS,
+    );
+    expect(
+      messages({
+        review: {
+          policies: [
+            { id: "a", decision: luna },
+            {
+              id: "b",
+              decision: { ...luna, long_context: true },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            {
+              id: "c",
+              decision: { provider: "openai-decisions" },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            {
+              id: "d",
+              decision: { provider: "anthropic", api_key: "k" },
+              redactor: luna,
+            },
+          ],
+        },
+      }),
+    ).toEqual([
+      "review.policies.0.redactor: openai-decisions makes decisions only; name the redactor's provider",
+      "review.policies.1.decision: long_context applies to typesafe only",
+      "review.policies.2.decision: openai-decisions needs an api_key (review is off until a provider key is given)",
+      "review.policies.3.redactor: openai-decisions makes decisions only; name the redactor's provider",
+    ]);
+  });
+
+  it("takes gemini-decisions as a decision model, with its own defaults", () => {
+    const gemini = { provider: "gemini-decisions", api_key: "gm-key" };
+    const config = ok({
+      review: {
+        policies: [
+          { id: "g", decision: gemini, redactor: { provider: "anthropic", api_key: "sk-ant" } },
+        ],
+      },
+    });
+    const { decision: d } = resolveSteps(config.review.policies[0] as ReviewPolicy);
+    expect(d).toMatchObject({
+      provider: "gemini-decisions",
+      model: "gemini-decision-2",
+      base_url: "https://generativelanguage.googleapis.com/v1beta",
+      timeout_ms: 10_000,
+      thresholds: { drop: 0.75, redact: 0.5 },
+    });
+    expect(d.long_context).toBeUndefined();
+    expect(maxInputCharsOf(config.review.policies[0] as ReviewPolicy)).toBe(
+      DEFAULT_MAX_INPUT_CHARS,
+    );
+    expect(
+      messages({
+        review: {
+          policies: [
+            { id: "a", decision: gemini },
+            {
+              id: "b",
+              decision: { ...gemini, max_tokens: 10 },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            {
+              id: "c",
+              decision: { provider: "gemini-decisions" },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+          ],
+        },
+      }),
+    ).toEqual([
+      "review.policies.0.redactor: gemini-decisions makes decisions only; name the redactor's provider",
+      "review.policies.1.decision: gemini-decisions writes no text, so max_tokens does not apply",
+      "review.policies.2.decision: gemini-decisions needs an api_key (review is off until a provider key is given)",
+    ]);
+  });
+
+  it("takes openrouter-decisions as a decision model, with its own defaults", () => {
+    const raven = { provider: "openrouter-decisions", api_key: "or-key" };
+    const config = ok({
+      review: {
+        policies: [
+          { id: "r", decision: raven, redactor: { provider: "anthropic", api_key: "sk-ant" } },
+        ],
+      },
+    });
+    const policy = config.review.policies[0] as ReviewPolicy;
+    expect(resolveSteps(policy).decision).toMatchObject({
+      provider: "openrouter-decisions",
+      model: "langchain/raven-1",
+      base_url: "https://openrouter.ai/api/v1",
+      timeout_ms: 10_000,
+      thresholds: { drop: 0.7, redact: 0.5 },
+    });
+    expect(maxInputCharsOf(policy)).toBe(OPENROUTER_PART_CHARS);
+    expect(maxInputCharsOf({ ...policy, max_input_chars: 50_000 })).toBe(50_000);
+    // Only raven-1 was evaluated at 400k-character parts; another model gets the usual default.
+    const other = { ...policy, decision: { ...policy.decision, model: "typesafe/jev-router" } };
+    expect(maxInputCharsOf(other)).toBe(DEFAULT_MAX_INPUT_CHARS);
+    expect(maxInputCharsOf({ ...other, max_input_chars: 30_000 })).toBe(30_000);
+    expect(
+      maxInputCharsOf({ ...policy, decision: { ...policy.decision, model: "langchain/raven-1" } }),
+    ).toBe(OPENROUTER_PART_CHARS);
+    expect(
+      messages({
+        review: {
+          policies: [
+            { id: "a", decision: raven },
+            {
+              id: "b",
+              decision: { provider: "openrouter-decisions" },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+          ],
+        },
+      }),
+    ).toEqual([
+      "review.policies.0.redactor: openrouter-decisions makes decisions only; name the redactor's provider",
+      "review.policies.1.decision: openrouter-decisions needs an api_key (review is off until a provider key is given)",
+    ]);
+  });
+
+  it("refuses typesafe as a redactor, and decision-model keys on an LLM", () => {
+    const ts = { provider: "typesafe", api_key: "ts-key" };
+    expect(
+      messages({
+        review: {
+          policies: [
+            { id: "a", decision: ts },
+            {
+              id: "b",
+              decision: { provider: "typesafe" },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            {
+              id: "c",
+              decision: { ...ts, max_tokens: 10 },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            { id: "d", decision: { ...decision, thresholds: { drop: 0.8 } } },
+            { id: "e", decision: { ...decision, long_context: false } },
+            {
+              id: "f",
+              decision: { ...ts, thresholds: { redact: 0 } },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            {
+              id: "g",
+              decision: { ...ts, thresholds: { redact: 0.95 } },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            {
+              id: "h",
+              max_input_chars: 100_000,
+              decision: { ...ts, long_context: false },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+            {
+              id: "i",
+              decision: { ...ts, max_input_tokens: 50_000 },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+          ],
+        },
+      }),
+    ).toEqual([
+      "review.policies.0.redactor: typesafe makes decisions only; name the redactor's provider",
+      "review.policies.1.decision: typesafe needs an api_key (review is off until a provider key is given)",
+      "review.policies.2.decision: typesafe writes no text, so max_tokens does not apply",
+      "review.policies.3.decision: thresholds apply to decision models only (typesafe, openai-decisions, gemini-decisions, openrouter-decisions): an LLM answers with its own label",
+      "review.policies.4.decision: long_context applies to typesafe only",
+      "review.policies.5.decision.thresholds.redact: Too small: expected number to be >0",
+      "review.policies.6.decision: thresholds.redact (0.95) is above thresholds.drop (0.85): a likely drop would be allowed",
+      "review.policies.7.max_input_chars: typesafe without long_context reads at most 40000 characters a call: lower max_input_chars, or set long_context = true",
+      "review.policies.8.decision: max_input_tokens applies to anthropic only: seshi counts tokens with Anthropic's API",
+    ]);
   });
 
   it("refuses a policy that could not send, or would be refused on every call (F3.5)", () => {

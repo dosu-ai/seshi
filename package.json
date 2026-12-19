@@ -63,6 +63,8 @@
     "@seshi/config": "workspace:*",
     "@seshi/formats": "workspace:*",
     "@seshi/instance": "workspace:*",
+    "@seshi/integration-claude-code": "workspace:*",
+    "@seshi/integration-devin": "workspace:*",
     "@seshi/integration-opencode": "workspace:*",
     "@seshi/kit": "workspace:*",
     "@seshi/lance": "workspace:*",

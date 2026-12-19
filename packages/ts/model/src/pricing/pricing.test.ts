@@ -147,8 +147,10 @@ describe("usageCost", () => {
 describe("inputHoldsCache", () => {
   const usage = { input_tokens: 21_000, cache_read_input_tokens: 20_000, output_tokens: 10 };
 
-  it("goes by the format: Claude Code's usage is Anthropic's, the others count cache in input", () => {
+  it("goes by the format: Claude Code's and pi's usage is Anthropic's, the others count cache in input", () => {
     expect(inputHoldsCache(usage, "claude-code")).toBe(false);
+    // pi takes cached tokens out of every provider's input, OpenAI's included.
+    expect(inputHoldsCache(usage, "pi", "gpt-5.5")).toBe(false);
     for (const format of ["codex", "datadog-trajectory", "claude-platform", "otlp"]) {
       expect(inputHoldsCache(usage, format)).toBe(true);
     }
@@ -213,6 +215,13 @@ describe("callCost", () => {
     const cost = callCost({ id: "c", model: claude.model, usage, started_at });
     expect(cost).toBeGreaterThan(0);
     expect(cost).toBe(usageCost(usage, findPrices(claude.model) as never, Date.parse(started_at)));
+  });
+
+  it("takes the cost the source reported over the price table's", () => {
+    const usage = { input_tokens: 1_000, output_tokens: 100 };
+    expect(callCost({ id: "c", model: claude.model, usage, cost_usd: 0.5 })).toBe(0.5);
+    expect(callCost({ id: "c", model: "unknown-model", cost_usd: 0 })).toBe(0);
+    expect(callCost({ id: "c", cost_usd: 0.125 })).toBe(0.125);
   });
 
   it("leaves a call with no model, no usage or an unknown model unpriced", () => {

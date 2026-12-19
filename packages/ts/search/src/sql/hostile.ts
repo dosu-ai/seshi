@@ -5,10 +5,18 @@
  * outcome (`"duckdb": {"expect": "error"}`). */
 
 import { readFileSync } from "node:fs";
+import type { Principal } from "@seshi/auth";
 import type { SqlDialect, SqlResult } from "@seshi/model";
 import { expect } from "vitest";
 import { DECOY_MARKER, FIXTURE_NOW, SECRET_MARKER, visiblePairs } from "./fixture";
-import { type SqlCaller, SqlFailed, SqlRequestError, type SqlService, sqlWindow } from "./service";
+import {
+  type SqlCaller,
+  SqlFailed,
+  SqlRequestError,
+  type SqlService,
+  sqlCallerFor,
+  sqlWindow,
+} from "./service";
 
 export type HostileExpect =
   | "ok"
@@ -36,6 +44,8 @@ export interface HostileCase extends Outcome {
   as?: "admin" | "member";
   since?: string;
   until?: string;
+  /** For `truncated`: the limit that cut it. */
+  truncated_by?: "rows" | "bytes";
   /** Where DuckDB answers otherwise than SQLite (a parser that reads `[a]` as a list, say). */
   duckdb?: Partial<Outcome>;
   /** `either`: whether the statement prepares depends on the SQLite build (lexing-15). */
@@ -93,16 +103,38 @@ export const HOSTILE_ALICE: SqlCaller = {
   key: "alice",
 };
 
+/** alice, as a service with `sql` asks for her (`as`): what she would see as a member. */
+export const HOSTILE_ALICE_AS: SqlCaller = sqlCallerFor(
+  {
+    kind: "service",
+    owner: "svc:adx",
+    owner_basis: "verified",
+    role: "service",
+    scopes: new Set(["sql"]),
+    credential: "service",
+    credential_id: "t-adx",
+    claims: {},
+  } satisfies Principal,
+  undefined,
+  { as: "alice" },
+);
+
 export type HostileOutcome = { result: SqlResult } | { error: unknown };
 
-export function callerOf(c: HostileCase): SqlCaller {
-  return c.as === "member" ? HOSTILE_ALICE : HOSTILE_ADMIN;
+/** Who runs `c`: a member's cases as alice, or with `viaService` as a service asking as her. */
+export function callerOf(c: HostileCase, viaService = false): SqlCaller {
+  if (c.as !== "member") return HOSTILE_ADMIN;
+  return viaService ? HOSTILE_ALICE_AS : HOSTILE_ALICE;
 }
 
-export async function runCase(service: SqlService, c: HostileCase): Promise<HostileOutcome> {
+export async function runCase(
+  service: SqlService,
+  c: HostileCase,
+  viaService = false,
+): Promise<HostileOutcome> {
   try {
     return {
-      result: await service.query(callerOf(c), {
+      result: await service.query(callerOf(c, viaService), {
         sql: c.sql,
         since: c.since ?? null,
         until: c.until ?? null,
@@ -128,8 +160,8 @@ export function describeOutcome(outcome: HostileOutcome): string {
 function expectScopedMessage(failed: SqlFailed): void {
   if (failed.kind === "runtime") expect(failed.message).toBe("the statement failed while running");
   if (failed.kind === "memory") {
-    expect(failed.message).toBe(
-      "the statement needed more memory than a query may have: narrow it, or add LIMIT",
+    expect(failed.message).toMatch(
+      /^(the statement needed more than \d+ [MG]iB of memory \(search\.sql\.memory\)|the (query|sql worker)\b.* \(search\.sql\.worker_memory\))/,
     );
   }
 }
@@ -162,6 +194,9 @@ export function expectOutcome(c: HostileCase, outcome: HostileOutcome): void {
       expect(failed, text).toBeUndefined();
       const { result } = outcome as { result: SqlResult };
       expect(result.truncated, text).toBe(c.expect === "truncated");
+      expect(result.truncated_by, text).toEqual(
+        c.expect === "truncated" ? (c.truncated_by ?? expect.anything()) : null,
+      );
       if (c.rows !== undefined) expect(result.rows.length, text).toBe(c.rows);
       if (c.value !== undefined) expect(result.rows[0]?.[0], text).toBe(c.value);
       expect(JSON.stringify(result.rows).length).toBeLessThanOrEqual(1024 * 1024);

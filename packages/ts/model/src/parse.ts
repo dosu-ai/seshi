@@ -86,6 +86,17 @@ function checkLlmCall(value: unknown, index: number): LlmCall {
     }
     out.duration_ms = ms as number;
   }
+  if (call.cost_usd !== undefined && call.cost_usd !== null) {
+    const usd = call.cost_usd;
+    if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) {
+      bad("cost_usd must be a number ≥ 0");
+    }
+    out.cost_usd = usd as number;
+  }
+  if (call.truncated !== undefined && call.truncated !== null) {
+    if (call.truncated !== true) bad("truncated must be true");
+    out.truncated = true;
+  }
   if (call.usage !== undefined && call.usage !== null) {
     if (typeof call.usage !== "object" || Array.isArray(call.usage)) bad("usage must be an object");
     const usage = call.usage as Record<string, unknown>;

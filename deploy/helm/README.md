@@ -29,8 +29,9 @@ SEARCH=lance deploy/helm/scripts/seshi-e2e.sh # with the shared LanceDB index in
 ```
 
 `seshi-check.ts` runs the chart's own seshi release (`ghcr.io/dosu-ai/seshi:<appVersion>`) on
-every config the chart renders. To move the chart to a new seshi release, change `appVersion`,
-bump `version`, and run both.
+every config the chart renders. Each seshi release updates `Chart.yaml` via
+`scripts/release-version.ts` and calls `.github/workflows/helm.yml` after `image` pushes
+`ghcr.io/dosu-ai/seshi:<version>` to run the checks and publish the new chart version.
 
-The chart moved here from [dosu-ai/helm-charts](https://github.com/dosu-ai/helm-charts) at
-version 0.11.0; the published package and its address did not change.
+The chart moved here from `dosu-ai/helm-charts` at version 0.11.0; the published package and its
+address did not change.

@@ -21,9 +21,10 @@ import {
   parseDuration,
   RUNTIME_SECTIONS,
   SealingError,
+  STORED_KEY_NAME,
   sourceId,
 } from "@seshi/config";
-import { renderTrace } from "@seshi/formats";
+import { renderTraceWithSubagents } from "@seshi/formats";
 import { type Instance, RuntimeChangeError, type WriteCondition } from "@seshi/instance";
 import {
   CAPTURE_RULES_SCHEMA,
@@ -57,6 +58,7 @@ import {
   type Writer,
 } from "@seshi/model";
 import {
+  collectGarbage,
   DEFAULT_LIMITS,
   finishTombstone,
   getSession,
@@ -79,6 +81,7 @@ import {
   SqlBusy,
   SqlCancelled,
   SqlFailed,
+  type SqlOnBehalf,
   SqlRequestError,
   type SqlService,
   SqlUnavailable,
@@ -103,7 +106,7 @@ import {
 } from "@seshi/store";
 import { IngestBusy, IngestGate, type IngestTicket, ingestRetryAfter } from "./admission";
 import { inflateCapped, readCapped } from "./otlp/body";
-import { otlpTraces } from "./otlp/receiver";
+import { otlpReceiver, type ReceiverDeps } from "./otlp/receiver";
 import { eventsRequestOf, searchRequestOf, sessionListRequestOf } from "./search";
 
 export type { StorageView };
@@ -111,7 +114,30 @@ export type { StorageView };
 const SEARCH_RETRY_AFTER_S = 5;
 /** `POST /v1/sql`'s body: a 16 KiB statement, escaped, and the other fields. */
 const SQL_BODY_BYTES = 128 * 1024;
-const SQL_FIELDS = new Set(["sql", "since", "until", "max_rows"]);
+const SQL_SCHEMA_PARAMS = new Set(["since", "until", "as", "own_only"]);
+const SQL_FIELDS = new Set(["sql", "since", "until", "max_rows", "as", "own_only"]);
+
+/** `as` and `own_only`, from a body or the schema's query string: only a service with `sql` may
+ * ask as someone (403 otherwise), and `own_only` means nothing without `as`. */
+function sqlOnBehalf(
+  principal: Principal,
+  as: unknown,
+  ownOnly: boolean,
+  code: string,
+): SqlOnBehalf | undefined {
+  if (as === undefined || as === null) {
+    if (ownOnly) throw new HttpError(400, code, "own_only needs as");
+    return undefined;
+  }
+  // Who may ask before what they asked: anyone else is refused whatever `as` holds.
+  if (principal.role !== "service") {
+    throw new Forbidden("only a service token may send as");
+  }
+  if (typeof as !== "string" || !isOwner(as)) {
+    throw new HttpError(400, code, "as is not an owner id");
+  }
+  return { as, ownOnly };
+}
 
 type Handler = (ctx: Context) => Promise<Response> | Response;
 
@@ -227,6 +253,113 @@ async function readJson(
     throw new HttpError(400, "bad_json", "body must be a JSON object");
   }
   return parsed as Record<string, unknown>;
+}
+
+/** The media type of an upload sent as NDJSON: a first line with the upload's fields as JSON
+ * object (all but `transcript`), then the transcript itself, as it is on disk. */
+export const NDJSON_UPLOAD = "application/x-ndjson";
+
+/** The ways `POST /v1/sessions` takes an upload, as `GET /v1/auth/config` names them. */
+export const UPLOAD_BODIES = ["json", "ndjson"] as const;
+
+/** The largest NDJSON upload that `max_upload_bytes` of transcript can make: the transcript is
+ * not escaped, so only the first line comes on top. */
+export function maxNdjsonBytes(maxUploadBytes: number): number {
+  return maxUploadBytes + ENVELOPE_FIELDS_ALLOWANCE;
+}
+
+function isNdjson(request: Request): boolean {
+  const type = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+  return type === NDJSON_UPLOAD;
+}
+
+/** An NDJSON body of more bytes than this (inflated) is followed by a garbage collection. */
+const NDJSON_COLLECT_FROM = 32 * 1024 * 1024;
+
+/** An NDJSON upload's fields, with the rest of the body as its `transcript`. The body is never
+ * held as JSON: its bytes become the transcript's text as they arrive (decoded chunk by chunk,
+ * so a raw upload's bytes are not kept beside the text), and the first line alone is parsed. */
+
+async function readNdjsonUpload(
+  request: Request,
+  max: number,
+  onBytes?: (total: number) => void,
+): Promise<Record<string, unknown>> {
+  const declared = Number(request.headers.get("content-length") ?? Number.NaN);
+  if (Number.isFinite(declared) && declared > max) throw tooLarge(max);
+  const encoding = request.headers.get("content-encoding")?.toLowerCase();
+  if (encoding && encoding !== "identity" && encoding !== "gzip") {
+    throw new HttpError(415, "unsupported_encoding", `Content-Encoding ${encoding} not supported`);
+  }
+  // Decoded as it arrives (inflated first, when gzipped), never held as bytes and text at once.
+  const parts: string[] = [];
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  const take = (chunk: Uint8Array) => {
+    bytes += chunk.byteLength;
+    parts.push(decoder.decode(chunk, { stream: true }));
+  };
+  const stream = request.body;
+  if (stream && encoding === "gzip") {
+    await inflateCapped(
+      stream,
+      { wire: max, inflated: max },
+      {
+        wire: () => tooLarge(max),
+        inflated: () => tooLarge(max),
+        invalid: () => new HttpError(400, "bad_encoding", "body is not valid gzip"),
+      },
+      onBytes,
+      take,
+    );
+  } else if (stream) {
+    const reader = stream.getReader();
+    let length = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      try {
+        if (length > max) throw tooLarge(max);
+        onBytes?.(length);
+      } catch (err) {
+        await reader.cancel().catch(() => {});
+        throw err;
+      }
+      take(value);
+    }
+  }
+  parts.push(decoder.decode());
+  const text = parts.join("");
+  parts.length = 0;
+  // The decoded parts, now joined into one string, are garbage the runtime would keep until its
+  // heap grew: for a long body, as much again as the log.
+  if (bytes > NDJSON_COLLECT_FROM) collectGarbage();
+  const newline = text.indexOf("\n");
+  if (newline < 0) {
+    throw new HttpError(400, "bad_json", "an NDJSON upload starts with a line of its fields");
+  }
+  let fields: unknown;
+  try {
+    fields = JSON.parse(text.slice(0, newline));
+  } catch {
+    throw new HttpError(400, "bad_json", "the first line of an NDJSON upload is not valid JSON");
+  }
+  if (typeof fields !== "object" || fields === null || Array.isArray(fields)) {
+    throw new HttpError(
+      400,
+      "bad_json",
+      "the first line of an NDJSON upload must be a JSON object",
+    );
+  }
+  if ("transcript" in fields) {
+    throw new HttpError(
+      400,
+      "bad_field",
+      "an NDJSON upload's transcript is the body after its first line, not a field",
+    );
+  }
+  return { ...(fields as Record<string, unknown>), transcript: text.slice(newline + 1) };
 }
 
 function optionalStrings<K extends string>(
@@ -367,6 +500,7 @@ export function createApp(instance: Instance) {
   const aliases = auth.aliases;
   const routes: Route[] = [];
   const bodyLimit = maxBodyBytes(instance.limits.max_upload_bytes);
+  const ndjsonLimit = maxNdjsonBytes(instance.limits.max_upload_bytes);
   const ingest = new IngestGate(
     instance.limits.max_concurrent_ingest ?? (DEFAULT_LIMITS.max_concurrent_ingest as number),
     instance.limits.max_ingest_bytes ?? (DEFAULT_LIMITS.max_ingest_bytes as number),
@@ -513,7 +647,9 @@ export function createApp(instance: Instance) {
 
   if (!instance.api) return { fetch: dispatch(routes), auth, pipeline };
 
-  route("GET", "/v1/auth/config", () => json({ version: VERSION, ...auth.modes() }));
+  route("GET", "/v1/auth/config", () =>
+    json({ version: VERSION, ...auth.modes(), uploads: UPLOAD_BODIES }),
+  );
 
   route("POST", "/v1/auth/exchange", async ({ request }) => {
     const body = await readJson(request, 64 * 1024);
@@ -612,7 +748,9 @@ export function createApp(instance: Instance) {
     principal: Principal,
     ticket: IngestTicket,
   ): Promise<Response> {
-    const body = await readJson(request, bodyLimit, ticket.reach);
+    const body = isNdjson(request)
+      ? await readNdjsonUpload(request, ndjsonLimit, ticket.reach)
+      : await readJson(request, bodyLimit, ticket.reach);
     // Before seshi 0.16 the format was sent as `agent` and the encoding as `format`: a body
     // with `agent` is read that way, so uploaders installed before keep working.
     const legacy = body.agent !== undefined;
@@ -786,7 +924,7 @@ export function createApp(instance: Instance) {
   }
 
   async function renderedTrace(request: Request, params: Record<string, string>, url: URL) {
-    const { folder, metadata } = await located(request, params, url);
+    const { principal, folder, metadata } = await located(request, params, url);
     if (metadata.status === "redacted") {
       throw new HttpError(410, "redacted", "session was redacted; no trace");
     }
@@ -802,7 +940,17 @@ export function createApp(instance: Instance) {
     }
     const trace = await getTrace(store, folder, metadata.archive_id, hash);
     if (!trace) throw new HttpError(404, "not_found", "no such trace");
-    return { metadata, render: render as RenderFormat, hash, body: renderTrace(trace, render) };
+    // An ATIF rendering embeds the subagent sessions its tool results name: in the same folder
+    // and format, each one the caller may read, at its head.
+    const subagent = async (sessionId: string) => {
+      const sub = await getSession(store, folder, metadata.format, sessionId);
+      if (!sub || isStub(sub) || sub.status === "redacted" || !sub.head) return null;
+      if (!canRead(principal, sub, aliases)) return null;
+      const subTrace = await getTrace(store, folder, sub.archive_id, sub.head);
+      return subTrace && { trace: subTrace, parent_session_id: sub.parent_session_id };
+    };
+    const body = await renderTraceWithSubagents(trace, render, subagent);
+    return { metadata, render: render as RenderFormat, hash, body };
   }
 
   async function traceOf({ request, params, url }: Context): Promise<Response> {
@@ -1128,9 +1276,10 @@ export function createApp(instance: Instance) {
       if (!SQL_FIELDS.has(key)) throw new HttpError(400, "bad_field", `unknown field ${key}`);
     }
     const sql = str(body, "sql", true) as string;
+    const onBehalf = sqlOnBehalf(principal, body.as, bool(body, "own_only"), "bad_field");
     return fromSql((service) =>
       service.query(
-        sqlCallerFor(principal, aliases),
+        sqlCallerFor(principal, aliases, onBehalf),
         {
           sql,
           since: str(body, "since") ?? null,
@@ -1146,13 +1295,23 @@ export function createApp(instance: Instance) {
   route("GET", "/v1/sql/schema", async ({ request, url }) => {
     const principal = await caller(request, "sql");
     for (const name of url.searchParams.keys()) {
-      if (name !== "since" && name !== "until") {
+      if (!SQL_SCHEMA_PARAMS.has(name)) {
         throw new HttpError(400, "bad_query", `unknown parameter ${name}`);
       }
     }
+    const ownOnly = url.searchParams.get("own_only");
+    if (ownOnly !== null && ownOnly !== "true" && ownOnly !== "false") {
+      throw new HttpError(400, "bad_query", "own_only must be true or false");
+    }
+    const onBehalf = sqlOnBehalf(
+      principal,
+      url.searchParams.get("as") ?? undefined,
+      ownOnly === "true",
+      "bad_query",
+    );
     return fromSql(
       (service) =>
-        service.schema(sqlCallerFor(principal, aliases), {
+        service.schema(sqlCallerFor(principal, aliases, onBehalf), {
           since: url.searchParams.get("since"),
           until: url.searchParams.get("until"),
         }),
@@ -1311,7 +1470,7 @@ export function createApp(instance: Instance) {
     return json(document, 200, { etag, "cache-control": "private, no-cache" });
   });
 
-  const traces = otlpTraces(instance, {
+  const otlpDeps: ReceiverDeps = {
     bearer,
     admit: (request) => ingest.enter(declaredBytes(request)),
     retryAfterS: ingestRetryAfter,
@@ -1321,8 +1480,11 @@ export function createApp(instance: Instance) {
         instance.limits.max_otlp_inflated_bytes ??
         (DEFAULT_LIMITS.max_otlp_inflated_bytes as number),
     },
-  });
-  route("POST", "/otlp/v1/traces", ({ request }) => traces(request));
+  };
+  for (const signal of ["traces", "logs", "metrics"] as const) {
+    const receive = otlpReceiver(instance, otlpDeps, signal);
+    route("POST", `/otlp/v1/${signal}`, ({ request }) => receive(request));
+  }
 
   async function knownSource(id: string, withRecords: boolean): Promise<boolean> {
     if (id === UPLOAD_SOURCE || instance.source(id) !== undefined) return true;
@@ -1450,6 +1612,7 @@ export function createApp(instance: Instance) {
     file_owned: 409,
     unknown_source: 404,
     no_such_file: 404,
+    no_such_key: 404,
     in_use: 409,
   };
 
@@ -1633,6 +1796,52 @@ export function createApp(instance: Instance) {
     const condition = conditionOf(request);
     await change(() => runtime.deleteSource(id, condition));
     return json({ id, deleted: true, version: runtime.version });
+  });
+
+  // Review keys: stored sealed for policies to name (`api_key = { stored = "<name>" }`), so a
+  // deployment whose seshi runs apart from its admin can set a provider key without a deploy.
+  function reviewKeyName(raw: string): string {
+    const name = decodeURIComponent(raw);
+    if (!STORED_KEY_NAME.test(name)) {
+      throw new HttpError(
+        400,
+        "bad_id",
+        "a review key's name is lowercase letters, digits and dashes, up to 63 characters",
+      );
+    }
+    return name;
+  }
+
+  route("GET", "/v1/admin/review/keys", async ({ request }) => {
+    await caller(request, "sources:admin");
+    const runtime = runtimeOf();
+    await instance.refreshConfig();
+    return json({ keys: runtime.reviewKeys(instance.config), version: runtime.version });
+  });
+
+  route("PUT", "/v1/admin/review/keys/:name", async ({ request, params }) => {
+    const principal = await caller(request, "sources:admin");
+    const runtime = runtimeOf();
+    const name = reviewKeyName(params.name as string);
+    const condition = conditionOf(request);
+    const body = await readJson(request, 64 * 1024);
+    const value = (body as { value?: unknown }).value;
+    if (typeof value !== "string") {
+      throw new HttpError(400, "bad_body", 'send { "value": "<the key>" }');
+    }
+    const { etag, created, view } = await change(() =>
+      runtime.putReviewKey(name, value, condition, check, principal.owner),
+    );
+    return json({ key: view, version: runtime.version }, created ? 201 : 200, quoted(etag));
+  });
+
+  route("DELETE", "/v1/admin/review/keys/:name", async ({ request, params }) => {
+    await caller(request, "sources:admin");
+    const runtime = runtimeOf();
+    const name = reviewKeyName(params.name as string);
+    const condition = conditionOf(request);
+    await change(() => runtime.deleteReviewKey(name, condition));
+    return json({ name, deleted: true, version: runtime.version });
   });
 
   route("POST", "/v1/admin/secrets/reseal", async ({ request }) => {

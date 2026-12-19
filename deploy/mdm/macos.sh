@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install seshi on a managed Mac and set it up for every user (docs/fleet.md).
-# For Jamf Pro, Kandji, Intune and Workspace ONE: runs as root, and is safe to run again.
+# For Jamf Pro, Iru (formerly Kandji), Intune and Workspace ONE: runs as root, and is safe to run again.
 #
 # Jamf parameters: $4 the seshi version (latest when empty), $5 the org key (only without an IdP).
 # Jamf passes parameters on the command line, where any local user can see them while the script

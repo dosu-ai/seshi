@@ -471,6 +471,16 @@ def test_runtime_config(admin: SeshiClient, alice: SeshiClient) -> None:
     assert admin.delete_config_file("packs/py.json") is not None
     assert admin.delete_config_file("packs/py.json") is None
 
+    # A review key, stored sealed for a policy to name.
+    key = admin.put_review_key("py-review", "py_review_secret", create=True)
+    assert key.key.name == "py-review" and key.key.used_by == []
+    assert "py_review_secret" not in admin.review_keys().model_dump_json()
+    assert [k.name for k in admin.review_keys().keys] == ["py-review"]
+    with pytest.raises(PreconditionFailed):
+        admin.delete_review_key("py-review", if_match="stale")
+    assert admin.delete_review_key("py-review", if_match=key.key.etag) is not None
+    assert admin.delete_review_key("py-review") is None
+
     assert admin.reseal_secrets().current == ["cursor-py"]
     assert admin.runtime_config(wait="5s").converged
     deleted = admin.delete_source("cursor-py")

@@ -46,6 +46,7 @@ A Bun workspace, laid out as in the design decisions (X3,
 | `deploy/compose/` | The Docker kit: Compose files that run the published image, with its `.env.example` and README. `scripts/docker-kit-smoke.sh` boots it |
 | `deploy/sandbox/` | The Docker Sandboxes kit: a mixin that installs seshi beside the `claude` and `codex` agents in `sbx`, with example environment files and a demo. `scripts/sandbox-kit-smoke.sh` runs it against the Docker kit |
 | `docs/` | The user docs; [`docs/README.md`](docs/README.md) is the index. `docs/seshi/` holds the design decisions and the build notes |
+| `site/` | The documentation site at https://docs.dosu.dev/seshi/ (deployed from `site/` by Vercel, `site/vercel.json`; also published to GitHub Pages): Astro and Starlight, built from `docs/`, `spec/openapi.yaml` and `brand/`. The home page is `site/src/home.mdx`; every other page comes from `docs/`. It has its own `package.json` and lockfile, outside the workspace. `cd site && bun install && bun run dev` serves it |
 | `brand/` | The brand files and colour tokens ([`brand/README.md`](brand/README.md)) |
 
 Packages are layered, and `bun run check` runs the layer check (`scripts/check-layers.ts`)
@@ -72,10 +73,13 @@ fails when one is stale, so run the generator in the same change as its source:
 ## Tests
 
 Tests sit beside the code (`*.test.ts`). They never call external services: use recorded
-fixtures or local fakes. The S3 store test is the exception CI runs against a live
-S3-compatible endpoint ([RustFS](https://github.com/rustfs/rustfs)); to run it locally, point
-`SESHI_TEST_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY` and `_SECRET_KEY` at any S3-compatible
-service. Without them it skips.
+fixtures or local fakes. The S3 store, LanceDB, and SQL conformance/deploy tests are the exception
+CI runs against a live S3-compatible endpoint ([RustFS](https://github.com/rustfs/rustfs)); to run
+them locally with static keys, point `SESHI_TEST_S3_BUCKET`, `_ACCESS_KEY`, `_SECRET_KEY` (and
+optionally `_ENDPOINT` / `_REGION` / `_SESSION_TOKEN`) at any S3-compatible service or AWS bucket.
+To run them against a live AWS S3 bucket using an EC2 instance profile, ECS task role, or EKS Pod
+Identity without static keys, set `SESHI_TEST_S3_BUCKET`, `SESHI_TEST_S3_REGION`, and
+`SESHI_TEST_S3_USE_ROLE=1`. Without `SESHI_TEST_S3_BUCKET` they skip.
 
 ## Benchmarks
 
@@ -97,6 +101,17 @@ bun scripts/bench/ingest.ts --backlog --sessions 60 --turns 1500 --result-chars 
 `--backlog` uploads every session to an API-only server first, then starts the worker on them,
 so the samples are the worker catching up alone. `--result-chars` adds that many characters to
 each tool result. The summary counts the LanceDB compactions the server logged, by trigger.
+
+`--session-mb` sends one session of about that many MB instead, to find the size of session a
+change lets the server take and what it costs: whole, as a backfill or a first upload sends it,
+or with `--chunk-mb` in pieces as the uploader sends a live session. The summary says whether
+the server stored it (`refused` names the error and the offset it stopped at), each piece's
+latency (`piece_ms`) and the server's peak memory:
+
+```sh
+bun scripts/bench/ingest.ts --session-mb 128 --result-chars 8000              # whole
+bun scripts/bench/ingest.ts --session-mb 600 --chunk-mb 8 --result-chars 8000 # in pieces
+```
 
 ## Scenarios
 
@@ -150,7 +165,9 @@ for each user-facing feature; keep it up to date when a feature's behaviour chan
   `seshi.example.toml` or `.env.example` where it is one most people set); a command or flag in
   `docs/cli.md` and the command's usage text; a route in `docs/server.md` and
   `spec/openapi.yaml`; the object layout in `spec/layout.md`. A change to any of those is
-  incomplete without the matching doc edit. New pages go in the index, `docs/README.md`.
+  incomplete without the matching doc edit. New pages go in the index, `docs/README.md`: its
+  tables are the site's sidebar, and the site's build (the `docs` workflow) fails on a page
+  they leave out, a page without a `# Title`, or a link to a page or heading that does not exist.
 - A route change is a `spec/openapi.yaml` change. `tests/api/openapi.test.ts` validates every
   response the server gives against the document and fails on a documented status it never
   observed, so a new status, field or route needs the document and a request in that test.
@@ -190,7 +207,7 @@ One change per pull request, described in terms of what a user or a reader of th
 A commit message says what changed and why; the diff already says how.
 
 Releases are cut by [semantic-release](https://github.com/semantic-release/semantic-release)
-from the commits that land on `main` (`release.config.js`, [docs/releasing.md](docs/releasing.md)),
+from the commits that land on `main` (`release.config.js`, [RELEASING.md](RELEASING.md)),
 so the subject line follows [Conventional Commits](https://www.conventionalcommits.org/):
 `fix(redact): …` releases a patch, `feat(capture): …` a minor, a `BREAKING CHANGE:` footer a
 major. A commit with another shape is not seen by the release pipeline at all; it ships with the

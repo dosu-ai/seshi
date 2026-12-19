@@ -58,6 +58,8 @@ export {
   cliConfigPath,
   DROP_IN_DIR_NAME,
   findServerConfig,
+  MANAGED_CONFIG_ENV,
+  NO_SYSTEM_CONFIG_ENV,
   NOT_SETTINGS_ENV,
   SERVER_CONFIG_NAME,
   SYSTEM_CONFIG_PATH,
@@ -66,6 +68,7 @@ export {
 export {
   RUNTIME_INSTANCES_PREFIX,
   RUNTIME_LISTS,
+  RUNTIME_REVIEW_KEYS_PREFIX,
   RUNTIME_SOURCES_PREFIX,
   type RuntimeLayer,
   runtimeLoadOptions,
@@ -81,7 +84,14 @@ export {
   secretFields,
   setField,
 } from "./sealed";
-export { describeSecret, Secret, type SecretRef, type SecretSources, secret } from "./secret";
+export {
+  describeSecret,
+  Secret,
+  type SecretRef,
+  type SecretSources,
+  STORED_KEY_NAME,
+  secret,
+} from "./secret";
 export * from "./server/index";
 export type { JsonSchema } from "./shape";
 export { baseLayerIn, baseLayerOf, SHARED_CONFIG, SHARED_PREFIX, safeSharedName } from "./shared";

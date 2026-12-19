@@ -36,7 +36,7 @@ variable "members" {
     The people who write sessions, by owner name: the name `seshi whoami` prints, lowercase, which
     becomes their IAM user name and their folder owners/<name>/. `access` is "org" (read everyone's
     sessions, write their own: the default), "own" (read and write only their own) or "admin"
-    (everything under the prefix: `seshi store check`, `seshi redact backfill`, shared settings).
+    (everything under the prefix: `seshi store check`, `seshi redact backfill`, `seshi sessions rm --purge`, shared settings).
   EOT
   type = map(object({
     access = optional(string, "org")

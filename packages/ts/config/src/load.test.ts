@@ -107,6 +107,7 @@ describe("precedence (F1.1)", () => {
       max_otlp_inflated_bytes: 256 * 1024 * 1024,
       max_concurrent_ingest: 8,
       max_ingest_bytes: 512 * 1024 * 1024,
+      max_tool_chars: 1_048_576,
     });
     expect(config.records).toEqual({
       dropped_retention: 30 * 86_400_000,
@@ -155,9 +156,11 @@ describe("precedence (F1.1)", () => {
       sql: {
         timeout: 15_000,
         memory: 1024 ** 3,
-        worker_memory: 2 * 1024 ** 3,
+        queries_per_worker: 1,
         max_rows: 1000,
         threads: 2,
+        per_caller: 2,
+        callers: {},
         members: false,
       },
     });
@@ -470,6 +473,7 @@ describe("the strict schema (F1.4)", () => {
             SESHI_FILTER__MIN_CHARS: "many",
             SESHI_RECORDS__DROPPED_RETENTION: "a month",
             SESHI_LIMITS__MAX_RECORDS_BYTES: "big",
+            SESHI_LIMITS__MAX_TOOL_CHARS: "10",
           },
         },
       ),
@@ -481,6 +485,9 @@ describe("the strict schema (F1.4)", () => {
       'limits.max_records_bytes: expected a size such as "512KiB", "32MiB", "1GiB", or bytes (from env SESHI_LIMITS__MAX_RECORDS_BYTES)',
     );
     expect(found.some((i) => i.startsWith("filter.min_chars:"))).toBe(true);
+    expect(
+      found.some((i) => i.startsWith("limits.max_tool_chars: 0 for no cap, or at least 1024")),
+    ).toBe(true);
   });
 
   it("names a bad secret and a bad source type", () => {

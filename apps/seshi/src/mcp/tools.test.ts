@@ -15,6 +15,7 @@ import { SQL_DIALECT_HINT, SQL_EXAMPLES, SqlFailed, sqlSchema } from "@seshi/sea
 import { describe, expect, it } from "vitest";
 import { NotSignedIn } from "../account/credential";
 import type { Backend, SessionRef } from "../backend";
+import { SQL_CELL_CHARS, sqlCell } from "./sql";
 import { capped, MAX_RESULT_CHARS, TOOLS, type ToolHost, Tools } from "./tools";
 
 const NOW = new Date("2026-11-25T12:00:00.000Z");
@@ -364,7 +365,7 @@ describe("seshi mcp's tools", () => {
       "as alice (member: own sessions only) · warning: reading with this machine's device token",
     );
     expect(await as({ owner: "carol" }, "serverless")).toContain(
-      "as carol (this machine's bucket key: own + org)",
+      "as carol (this machine's index: own + org)",
     );
   });
 
@@ -462,6 +463,8 @@ const ANSWER: SqlResult = {
     ["bob", null],
   ],
   truncated: false,
+  truncated_by: null,
+  limits: { max_rows: 200, max_bytes: 1_048_576, timeout_ms: 15_000 },
   elapsed_ms: 231,
 };
 
@@ -534,12 +537,28 @@ describe("seshi mcp's sql tool", () => {
       columns: ANSWER.columns,
       rows: ANSWER.rows,
       truncated: false,
+      truncated_by: null,
     });
     expect(requests).toEqual([
       { sql: "SELECT 1", max_rows: 200, since: "2026-11-18T12:00:00.000Z" },
     ]);
     await tools.call("sql", { sql: "SELECT 1", max_rows: 5 });
     expect(requests[1]).toEqual({ sql: "SELECT 1", max_rows: 5 });
+  });
+
+  it("says which of the server's limits cut the rows, and what to do about it", async () => {
+    const limits = { max_rows: 2, max_bytes: 1024 * 1024, timeout_ms: 15_000 };
+    for (const [truncated_by, note] of [
+      ["rows", "2 rows, cut at max_rows = 2: add LIMIT or aggregate · 231 ms"],
+      ["bytes", "2 rows, cut at 1 MB of rows: select fewer columns, or aggregate · 231 ms"],
+    ] as const) {
+      const { tools } = sqlHost({
+        sql: async () => ({ ...ANSWER, truncated: true, truncated_by, limits }),
+      });
+      const result = await tools.call("sql", { sql: "SELECT 1" });
+      expect(textOf(result).split("\n").at(-1)).toBe(note);
+      expect(result.structuredContent).toMatchObject({ truncated: true, truncated_by });
+    }
   });
 
   it("gives structured content only the rows that fit in the text", async () => {
@@ -549,8 +568,12 @@ describe("seshi mcp's sql tool", () => {
     const out = textOf(result);
     expect(out.length).toBeLessThanOrEqual(MAX_RESULT_CHARS);
     expect(out).toMatch(/… cut at 30,000 characters/);
-    const structured = result.structuredContent as { rows: unknown[][]; truncated: boolean };
-    expect(structured.truncated).toBe(true);
+    const structured = result.structuredContent as {
+      rows: unknown[][];
+      truncated: boolean;
+      truncated_by: string;
+    };
+    expect(structured).toMatchObject({ truncated: true, truncated_by: "characters" });
     expect(structured.rows.length).toBeGreaterThan(100);
     expect(structured.rows.length).toBeLessThan(1000);
     expect(out).toContain(`| ${structured.rows.length - 1} | `);
@@ -678,5 +701,14 @@ describe("seshi mcp's sql tool", () => {
     const tools = new Tools({ backend: async () => ({ backend }), now: () => NOW }, ["search"]);
     expect((await tools.list()).map((t) => t.name)).toEqual(["search"]);
     expect(textOf(await tools.call("sql", { sql: "SELECT 1" }))).toContain("no tool sql");
+  });
+
+  it("escapes pipes and newlines in sql cells and reports truncation length", () => {
+    expect(sqlCell("a|b\nc")).toBe("a\\|b\\nc");
+    expect(sqlCell(["x", 1])).toBe('["x",1]');
+    expect(sqlCell(false)).toBe("false");
+    expect(sqlCell("x".repeat(SQL_CELL_CHARS + 1234))).toBe(
+      `${"x".repeat(SQL_CELL_CHARS)}…[+1,234]`,
+    );
   });
 });

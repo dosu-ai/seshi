@@ -104,7 +104,7 @@ CHANGE = {
 RULES = {
     "schema": "seshi/redaction-rules/1",
     "rule_set": SHA,
-    "builtin": "seshi/rules/3",
+    "builtin": "seshi/rules/4",
     "packs": [],
 }
 RELOAD = {
@@ -437,6 +437,8 @@ class TestRequests:
             "columns": [{"name": "owner", "type": "TEXT"}, {"name": "n", "type": "INTEGER"}],
             "rows": [["alice", 3]],
             "truncated": False,
+            "truncated_by": None,
+            "limits": {"max_rows": 10, "max_bytes": 1048576, "timeout_ms": 15000},
             "elapsed_ms": 4,
         }
         fake = Fake({"POST /v1/sql": (200, answer)})
@@ -482,6 +484,60 @@ class TestRequests:
         got = fake.client().sql_schema(since="7d")
         assert param(fake.last, "since") == "7d"
         assert got.dialect == "sqlite" and got.limits.max_rows == 1000
+
+    def test_a_service_runs_sql_as_an_owner(self) -> None:
+        answer = {
+            "now": "2026-11-25T12:00:00.000Z",
+            "scope": {
+                "as": "alice",
+                "role": "member",
+                "by": "svc:adx",
+                "own_only": True,
+                "since": "a",
+                "until": "b",
+            },
+            "index": {"backend": "lance", "dialect": "duckdb"},
+            "columns": [{"name": "n", "type": "BIGINT"}],
+            "rows": [[1], [2]],
+            "truncated": True,
+            "truncated_by": "rows",
+            "limits": {"max_rows": 2, "max_bytes": 1048576, "timeout_ms": 15000},
+            "elapsed_ms": 4,
+        }
+        fake = Fake({"POST /v1/sql": (200, answer)})
+        result = fake.client().sql("SELECT 1 AS n", max_rows=2, as_="alice", own_only=True)
+        assert sent(fake.last) == {
+            "sql": "SELECT 1 AS n",
+            "max_rows": 2,
+            "as": "alice",
+            "own_only": True,
+        }
+        assert (result.scope.as_, result.scope.by, result.scope.own_only) == (
+            "alice",
+            "svc:adx",
+            True,
+        )
+        assert result.limits is not None
+        assert (result.truncated_by, result.limits.max_rows) == ("rows", 2)
+
+    def test_reads_the_sql_schema_as_an_owner(self) -> None:
+        schema = {
+            "dialect": "duckdb",
+            "hint": "DuckDB: …",
+            "ddl": "CREATE VIEW sessions (…);",
+            "examples": ["SELECT 1"],
+            "scope": {"as": "alice", "role": "member", "by": "svc:adx", "since": "a", "until": "b"},
+            "index": {"backend": "lance", "dialect": "duckdb"},
+            "limits": {
+                "max_rows": 1000,
+                "max_bytes": 1048576,
+                "timeout_ms": 15000,
+                "max_sql_bytes": 16384,
+            },
+        }
+        fake = Fake({"GET /v1/sql/schema": (200, schema)})
+        fake.client().sql_schema(as_="alice", own_only=True)
+        assert (param(fake.last, "as"), param(fake.last, "own_only")) == ("alice", "true")
 
     def test_searches_by_labels_each_as_key_value(self) -> None:
         results = {
@@ -757,7 +813,7 @@ class TestTokensAndAdmin:
 
         fake = Fake({"GET /v1/redaction/rules": rules})
         db = fake.client()
-        assert db.redaction_rules().builtin == "seshi/rules/3"
+        assert db.redaction_rules().builtin == "seshi/rules/4"
         first = db.redaction_rules_since()
         assert first is not None and first.etag == '"v1"'
         assert db.redaction_rules_since(first.etag) is None

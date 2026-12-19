@@ -125,7 +125,7 @@ describe("the views (SQL_VIEWS)", () => {
       { since: 1000, until: 2000 },
       tables,
     );
-    expect(sessions).toContain("CREATE VIEW sessions AS");
+    expect(sessions).toContain("CREATE TEMP VIEW sessions AS");
     expect(sessions).toContain("FROM 'gs://b/search/d/g1/sessions.lance' s");
     expect(sessions).toContain("NOT s.removed");
     expect(sessions).toContain("(s.visibility = 'org' OR s.owner IN ('alice'))");

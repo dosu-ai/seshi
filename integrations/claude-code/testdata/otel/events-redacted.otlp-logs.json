@@ -1,0 +1,821 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "claude-code"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "2.1.340"
+      }
+     },
+     {
+      "key": "os.type",
+      "value": {
+       "stringValue": "darwin"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "com.anthropic.claude_code.events",
+      "version": "2.1.340"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1793527200000000000",
+       "observedTimeUnixNano": "1793527200000000000",
+       "body": {
+        "stringValue": "claude_code.user_prompt"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "3f6c2a1e-8b4d-4c2f-9a7e-5d1b0c9e8f7a"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "b1c2d3e4-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "a1b2c3d4-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "dev@example.com"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "9f8e7d6c5b4a"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "iTerm.app"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "user_prompt"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "x"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "1"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "prompt-1"
+         }
+        },
+        {
+         "key": "prompt_length",
+         "value": {
+          "intValue": "44"
+         }
+        },
+        {
+         "key": "prompt",
+         "value": {
+          "stringValue": "<REDACTED>"
+         }
+        },
+        {
+         "key": "message.uuid",
+         "value": {
+          "stringValue": "m-u1"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1793527202400000000",
+       "observedTimeUnixNano": "1793527202400000000",
+       "body": {
+        "stringValue": "claude_code.api_request"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "3f6c2a1e-8b4d-4c2f-9a7e-5d1b0c9e8f7a"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "b1c2d3e4-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "a1b2c3d4-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "dev@example.com"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "9f8e7d6c5b4a"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "iTerm.app"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "x"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "2"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "prompt-1"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "cost_usd",
+         "value": {
+          "doubleValue": 0.0123
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": "2300"
+         }
+        },
+        {
+         "key": "ttft_ms",
+         "value": {
+          "intValue": "800"
+         }
+        },
+        {
+         "key": "input_tokens",
+         "value": {
+          "intValue": "1200"
+         }
+        },
+        {
+         "key": "output_tokens",
+         "value": {
+          "intValue": "85"
+         }
+        },
+        {
+         "key": "cache_read_tokens",
+         "value": {
+          "intValue": "9000"
+         }
+        },
+        {
+         "key": "cache_creation_tokens",
+         "value": {
+          "intValue": "400"
+         }
+        },
+        {
+         "key": "request_id",
+         "value": {
+          "stringValue": "req_011A"
+         }
+        },
+        {
+         "key": "speed",
+         "value": {
+          "stringValue": "normal"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "repl_main_thread"
+         }
+        },
+        {
+         "key": "effort",
+         "value": {
+          "stringValue": "high"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1793527202410000000",
+       "observedTimeUnixNano": "1793527202410000000",
+       "body": {
+        "stringValue": "claude_code.assistant_response"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "3f6c2a1e-8b4d-4c2f-9a7e-5d1b0c9e8f7a"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "b1c2d3e4-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "a1b2c3d4-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "dev@example.com"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "9f8e7d6c5b4a"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "iTerm.app"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "assistant_response"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "x"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "3"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "prompt-1"
+         }
+        },
+        {
+         "key": "response_length",
+         "value": {
+          "intValue": "31"
+         }
+        },
+        {
+         "key": "response",
+         "value": {
+          "stringValue": "<REDACTED>"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "request_id",
+         "value": {
+          "stringValue": "req_011A"
+         }
+        },
+        {
+         "key": "message.uuid",
+         "value": {
+          "stringValue": "m-a1"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "repl_main_thread"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1793527202420000000",
+       "observedTimeUnixNano": "1793527202420000000",
+       "body": {
+        "stringValue": "claude_code.tool_decision"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "3f6c2a1e-8b4d-4c2f-9a7e-5d1b0c9e8f7a"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "b1c2d3e4-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "a1b2c3d4-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "dev@example.com"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "9f8e7d6c5b4a"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "iTerm.app"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "tool_decision"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "x"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "4"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "prompt-1"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "Bash"
+         }
+        },
+        {
+         "key": "tool_use_id",
+         "value": {
+          "stringValue": "toolu_01Bash"
+         }
+        },
+        {
+         "key": "decision",
+         "value": {
+          "stringValue": "accept"
+         }
+        },
+        {
+         "key": "source",
+         "value": {
+          "stringValue": "config"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1793527206900000000",
+       "observedTimeUnixNano": "1793527206900000000",
+       "body": {
+        "stringValue": "claude_code.tool_result"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "3f6c2a1e-8b4d-4c2f-9a7e-5d1b0c9e8f7a"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "b1c2d3e4-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "a1b2c3d4-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "dev@example.com"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "9f8e7d6c5b4a"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "iTerm.app"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "tool_result"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "x"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "5"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "prompt-1"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "Bash"
+         }
+        },
+        {
+         "key": "tool_use_id",
+         "value": {
+          "stringValue": "toolu_01Bash"
+         }
+        },
+        {
+         "key": "request_id",
+         "value": {
+          "stringValue": "req_011A"
+         }
+        },
+        {
+         "key": "success",
+         "value": {
+          "stringValue": "true"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": "4400"
+         }
+        },
+        {
+         "key": "decision_type",
+         "value": {
+          "stringValue": "accept"
+         }
+        },
+        {
+         "key": "decision_source",
+         "value": {
+          "stringValue": "config"
+         }
+        },
+        {
+         "key": "tool_input_size_bytes",
+         "value": {
+          "intValue": "40"
+         }
+        },
+        {
+         "key": "tool_result_size_bytes",
+         "value": {
+          "intValue": "312"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1793527209100000000",
+       "observedTimeUnixNano": "1793527209100000000",
+       "body": {
+        "stringValue": "claude_code.api_request"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "3f6c2a1e-8b4d-4c2f-9a7e-5d1b0c9e8f7a"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "b1c2d3e4-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "a1b2c3d4-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "dev@example.com"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "9f8e7d6c5b4a"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "iTerm.app"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "x"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "6"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "prompt-1"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "cost_usd",
+         "value": {
+          "doubleValue": 0.0101
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": "2100"
+         }
+        },
+        {
+         "key": "input_tokens",
+         "value": {
+          "intValue": "400"
+         }
+        },
+        {
+         "key": "output_tokens",
+         "value": {
+          "intValue": "60"
+         }
+        },
+        {
+         "key": "cache_read_tokens",
+         "value": {
+          "intValue": "10200"
+         }
+        },
+        {
+         "key": "cache_creation_tokens",
+         "value": {
+          "intValue": "0"
+         }
+        },
+        {
+         "key": "request_id",
+         "value": {
+          "stringValue": "req_011B"
+         }
+        },
+        {
+         "key": "speed",
+         "value": {
+          "stringValue": "normal"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "repl_main_thread"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1793527209110000000",
+       "observedTimeUnixNano": "1793527209110000000",
+       "body": {
+        "stringValue": "claude_code.assistant_response"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "3f6c2a1e-8b4d-4c2f-9a7e-5d1b0c9e8f7a"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "b1c2d3e4-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "a1b2c3d4-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "dev@example.com"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "9f8e7d6c5b4a"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "iTerm.app"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "assistant_response"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "x"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "7"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "prompt-1"
+         }
+        },
+        {
+         "key": "response_length",
+         "value": {
+          "intValue": "48"
+         }
+        },
+        {
+         "key": "response",
+         "value": {
+          "stringValue": "<REDACTED>"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "request_id",
+         "value": {
+          "stringValue": "req_011B"
+         }
+        },
+        {
+         "key": "message.uuid",
+         "value": {
+          "stringValue": "m-a2"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "repl_main_thread"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

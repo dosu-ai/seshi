@@ -8,6 +8,11 @@
             "type": "command",
             "command": "seshi hook claude-code SessionStart",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh\"",
+            "timeout": 180
           }
         ]
       }

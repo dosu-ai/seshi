@@ -1,0 +1,72 @@
+---
+import { SITE } from "../../site.config.ts";
+import Glyph from "./Glyph.astro";
+---
+
+<div class="site-brand-group">
+  <a class="brand" href={Astro.locals.starlightRoute.siteTitleHref} translate="no">
+    <Glyph class="seshi-title-glyph" size={26} />
+    <span class="brand-name">seshi</span>
+  </a>
+  <span class="divider" aria-hidden="true"></span>
+  <a href={SITE.parent.href} class="parent">{SITE.parent.name}</a>
+</div>
+
+<style>
+  .site-brand-group {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-width: 0;
+  }
+
+  .brand,
+  .parent {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--seshi-header-control);
+    line-height: 1;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .brand {
+    gap: 0.5rem;
+    color: var(--sl-color-white);
+  }
+
+  .brand :global(.seshi-title-glyph) {
+    flex-shrink: 0;
+    color: var(--seshi-thread);
+  }
+
+  .brand-name {
+    font-size: 1.125rem;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+  }
+
+  .divider {
+    width: 1px;
+    height: 1.25rem;
+    background: var(--seshi-border-strong);
+    flex-shrink: 0;
+  }
+
+  .parent {
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--sl-color-gray-3);
+  }
+
+  .parent:hover {
+    color: var(--sl-color-white);
+  }
+
+  @media (max-width: 30rem) {
+    .divider,
+    .parent {
+      display: none;
+    }
+  }
+</style>

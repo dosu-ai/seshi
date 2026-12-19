@@ -227,4 +227,11 @@ describe("deploy/compose compose files", () => {
     expect(backup.length).toBeGreaterThan(0);
     for (const image of backup) expect(image).toMatch(/@sha256:[0-9a-f]{64}$/);
   });
+
+  it("pin the seshi image tag to the workspace release version", () => {
+    const model = JSON.parse(
+      readFileSync(join(import.meta.dirname, "..", "..", "packages/ts/model/package.json"), "utf8"),
+    );
+    expect(read("compose.yaml")).toContain(`:\${KIT_IMAGE_TAG:-${model.version}}`);
+  });
 });

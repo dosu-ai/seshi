@@ -33,9 +33,40 @@ const ROOT = resolve(import.meta.dirname, "../..");
 const s3 = {
   endpoint: process.env.SESHI_TEST_S3_ENDPOINT,
   bucket: process.env.SESHI_TEST_S3_BUCKET,
+  region: process.env.SESHI_TEST_S3_REGION ?? "us-east-1",
   key: process.env.SESHI_TEST_S3_ACCESS_KEY,
   secret: process.env.SESHI_TEST_S3_SECRET_KEY,
+  sessionToken: process.env.SESHI_TEST_S3_SESSION_TOKEN,
+  useRole: process.env.SESHI_TEST_S3_USE_ROLE === "1",
 };
+if (s3.useRole && (s3.key || s3.secret)) {
+  throw new Error(
+    "SESHI_TEST_S3_USE_ROLE=1 cannot be combined with SESHI_TEST_S3_ACCESS_KEY / SESHI_TEST_S3_SECRET_KEY",
+  );
+}
+const s3StaticConfigured = Boolean(!s3.useRole && s3.bucket && s3.key && s3.secret);
+const s3RoleConfigured = Boolean(s3.bucket && s3.useRole);
+
+const AWS_ROLE_ENV_KEYS = [
+  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+  "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+  "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+  "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+  "AWS_EC2_METADATA_SERVICE_ENDPOINT",
+  "AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE",
+  "AWS_EC2_METADATA_DISABLED",
+  "AWS_REGION",
+  "AWS_DEFAULT_REGION",
+] as const;
+
+function awsRoleEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of AWS_ROLE_ENV_KEYS) {
+    const v = process.env[k];
+    if (v) out[k] = v;
+  }
+  return out;
+}
 const azure = {
   endpoint: process.env.SESHI_TEST_AZURE_ENDPOINT,
   account: process.env.SESHI_TEST_AZURE_ACCOUNT,
@@ -65,18 +96,26 @@ const VARIANTS: Variant[] = [
   },
   {
     name: "S3",
-    skip: !(s3.endpoint && s3.bucket && s3.key && s3.secret),
+    skip: !(s3StaticConfigured || s3RoleConfigured),
     store: () =>
       [
         "[store]",
         `url = "s3://${s3.bucket}/${unique()}"`,
-        `endpoint = "${s3.endpoint}"`,
-        'region = "us-east-1"',
-        `credentials = { access_key_id = "${s3.key}", secret_access_key = "${s3.secret}" }`,
+        ...(s3.endpoint ? [`endpoint = "${s3.endpoint}"`] : []),
+        `region = "${s3.region}"`,
+        ...(s3StaticConfigured
+          ? [
+              `credentials = { access_key_id = "${s3.key}", secret_access_key = "${s3.secret}"${s3.sessionToken ? `, session_token = "${s3.sessionToken}"` : ""} }`,
+            ]
+          : []),
         "",
       ].join("\n"),
-    storage: (right) =>
-      `access_key_id = "${right ? s3.key : "nobody"}"\nsecret_access_key = "${right ? s3.secret : "wrong"}"\n`,
+    ...(s3StaticConfigured
+      ? {
+          storage: (right: boolean) =>
+            `access_key_id = "${right ? s3.key : "nobody"}"\nsecret_access_key = "${right ? s3.secret : "wrong"}"${right && s3.sessionToken ? `\nsession_token = "${s3.sessionToken}"` : ""}\n`,
+        }
+      : {}),
   },
   {
     name: "Azure Blob Storage",
@@ -233,6 +272,9 @@ describe.each(VARIANTS)("sql on a LanceDB index served from $name", (variant) =>
     env = {
       HOME: dir,
       PATH: process.env.PATH ?? "",
+      // Ambient AWS role env vars (ECS task role, EKS Pod Identity, custom IMDS endpoint) when
+      // running the S3 variant in role mode; static AWS_* / S3_* keys are intentionally excluded.
+      ...(variant.name === "S3" && s3RoleConfigured ? awsRoleEnv() : {}),
     };
     extensions = await lanceExtensions();
     if (variant.name === "Azure Blob Storage") {
@@ -410,11 +452,18 @@ describe.each(VARIANTS)("sql on a LanceDB index served from $name", (variant) =>
         status: "ok",
         summary: expect.stringMatching(/^DuckDB read the LanceDB index in \d+ ms \(2 sessions\)$/),
       });
-      // CI's rustfs and Azurite have one key, which can write: the doctor says so. A folder has
-      // no credential to narrow.
+      // CI's rustfs and Azurite have one key, which can write: the doctor says so. An ambient-role
+      // bucket without [search.sql.storage] warns that sql workers use the index's own credential.
+      // A folder has no credential to narrow.
+      const isFolder = variant.name === "a folder";
       const credential = checks.find((c) => c.id === "sql-credential");
-      if (variant.storage === undefined) expect(credential).toBeUndefined();
-      else {
+      if (isFolder) expect(credential).toBeUndefined();
+      else if (variant.storage === undefined) {
+        expect(credential).toMatchObject({
+          status: "warn",
+          summary: expect.stringContaining("[search.sql.storage]"),
+        });
+      } else {
         expect(credential).toMatchObject({
           status: "fail",
           summary: expect.stringContaining("can write where the index lives"),
@@ -426,7 +475,7 @@ describe.each(VARIANTS)("sql on a LanceDB index served from $name", (variant) =>
       });
       expect(sqlStatus(api)).toMatchObject({
         engine: "duckdb",
-        ...(variant.storage ? { credential: "read-only" } : {}),
+        ...(isFolder ? {} : { credential: variant.storage ? "read-only" : "index" }),
       });
       // The api process's own workers, as its GET /v1/admin/jobs reports them.
       expect((await api.status()).sql).toMatchObject({ workers: 1, restarts: 0 });
@@ -537,6 +586,82 @@ describe.each(VARIANTS)("sql on a LanceDB index served from $name", (variant) =>
       // The doctor agrees with the start-up check.
       const checks = await sqlServerChecks(members, members.config, { env });
       expect(checks.find((c) => c.id === "sql-credential")).toMatchObject({ status: "ok" });
+    },
+    120_000,
+  );
+
+  it.skipIf(variant.skip)(
+    "answers a service as an owner: their own sessions and the org's, or with own_only theirs only",
+    async () => {
+      const admin = as(api, adminToken);
+      // Only bob may read this one: a service asking as alice may never show it. (Last: the
+      // tests before count the sessions.)
+      await as(api, orgKey, "bob").ingest({
+        format: "trajectory",
+        session_id: "plans",
+        transcript: log("plan the reorg"),
+        visibility: "owner",
+      });
+      await until(async () => {
+        const r = await sql(admin, "SELECT count(*) FROM sessions WHERE session_id = 'plans'");
+        return r?.rows[0]?.[0] === 1 ? r : undefined;
+      }, "the worker to index bob's owner-only session");
+
+      const adx = await api.auth.issue(
+        { kind: "service", service: "adx", scopes: ["sql"] },
+        await api.auth.authenticate(adminToken),
+      );
+      const service = as(api, adx.token);
+      const statement = "SELECT owner, session_id FROM sessions ORDER BY owner, session_id";
+      const isFolder = variant.name === "a folder";
+      if (!isFolder && variant.storage === undefined) {
+        // Without [search.sql.storage], sql workers hold the bucket's own ambient role, so
+        // service impersonation (`as`) must be refused with 501.
+        await expect(service.sql({ sql: statement, as: "alice" })).rejects.toMatchObject({
+          status: 501,
+          code: "sql_unavailable",
+        });
+        await expect(service.sqlSchema({ as: "alice", own_only: true })).rejects.toMatchObject({
+          status: 501,
+          code: "sql_unavailable",
+        });
+      } else {
+        // On a bucket, `api` holds [search.sql.storage]; a folder has no credential to narrow.
+        const alice = await service.sql({ sql: statement, as: "alice" });
+        expect(alice.scope).toMatchObject({ as: "alice", role: "member", by: "svc:adx" });
+        expect(alice.rows).toEqual([
+          ["alice", "pay"],
+          ["bob", "docs"],
+        ]);
+        const text = await service.sql({
+          sql: "SELECT count(*) FILTER (WHERE text LIKE '%reorg%') FROM events",
+          as: "alice",
+        });
+        expect(text.rows).toEqual([[0]]);
+        const own = await service.sql({ sql: statement, as: "alice", own_only: true });
+        expect(own.scope).toMatchObject({ as: "alice", own_only: true });
+        expect(own.rows).toEqual([["alice", "pay"]]);
+        const bob = await service.sql({ sql: statement, as: "bob", own_only: true });
+        expect(bob.rows.map((r) => r[1])).toContain("plans");
+        const schema = await service.sqlSchema({ as: "alice", own_only: true });
+        expect(schema.scope).toMatchObject({ as: "alice", by: "svc:adx", own_only: true });
+      }
+
+      // Only a service may ask as someone.
+      await expect(admin.sql({ sql: statement, as: "alice" })).rejects.toMatchObject({
+        code: "forbidden",
+        message: "only a service token may send as",
+      });
+      if (variant.storage !== undefined) {
+        // A bucket whose sql workers hold the index's own credential, which can write: refused.
+        const writable = await instance(config());
+        const refused = as(writable, adx.token).sql({ sql: statement, as: "alice" });
+        await expect(refused).rejects.toMatchObject({
+          status: 501,
+          code: "sql_unavailable",
+          message: expect.stringContaining("[search.sql.storage]"),
+        });
+      }
     },
     120_000,
   );

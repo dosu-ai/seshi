@@ -24,18 +24,30 @@ export interface ReadSpans {
   reason?: string;
 }
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
-const isObject = (value: unknown): value is Json =>
+export const isObject = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-function field(value: Json, camel: string): unknown {
+/** A field of OTLP JSON by its camelCase name, else its snake_case one. */
+export function field(value: Json, camel: string): unknown {
   if (camel in value) return value[camel];
   const snake = camel.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
   return value[snake];
 }
 
-const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+export const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+/** A scope (`InstrumentationScope`, or the legacy `instrumentationLibrary`) of a
+ * `scopeSpans` / `scopeLogs` entry: its name and version, or undefined when it names none. */
+export function scopeOf(entry: Json): { name?: string; version?: string } | undefined {
+  const raw = isObject(entry.scope) ? entry.scope : field(entry, "instrumentationLibrary");
+  if (!isObject(raw)) return undefined;
+  const out: { name?: string; version?: string } = {};
+  if (typeof raw.name === "string" && raw.name !== "") out.name = raw.name;
+  if (typeof raw.version === "string" && raw.version !== "") out.version = raw.version;
+  return out.name || out.version ? out : undefined;
+}
 
 export function hexId(value: unknown, bytes: number): string | null {
   if (typeof value !== "string" || value === "") return null;
@@ -208,21 +220,7 @@ export function readExportRequest(value: unknown): ReadSpans {
       ...list(field(rs, "instrumentationLibrarySpans")),
     ].filter(isObject);
     for (const ss of scopes) {
-      const rawScope = isObject(ss.scope)
-        ? ss.scope
-        : isObject(field(ss, "instrumentationLibrary"))
-          ? (field(ss, "instrumentationLibrary") as Json)
-          : undefined;
-      const scope = rawScope
-        ? {
-            ...(typeof rawScope.name === "string" && rawScope.name !== ""
-              ? { name: rawScope.name }
-              : {}),
-            ...(typeof rawScope.version === "string" && rawScope.version !== ""
-              ? { version: rawScope.version }
-              : {}),
-          }
-        : undefined;
+      const scope = scopeOf(ss);
       for (const raw of list(ss.spans)) {
         const span = readSpan(raw, scope);
         if (typeof span === "string") {

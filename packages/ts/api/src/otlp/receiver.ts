@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { type Principal, pickClaims, requireScope, serviceSourceId } from "@seshi/auth";
-import { OTLP_GENAI, readExportRequest, type SpanGroup } from "@seshi/formats";
+import {
+  OTLP_GENAI,
+  type ReadSpans,
+  readExportRequest,
+  readLogsExportRequest,
+  type SpanGroup,
+} from "@seshi/formats";
 import type { Instance } from "@seshi/instance";
 import {
   type Claims,
@@ -9,15 +15,53 @@ import {
   Forbidden,
   type ReceivedSpan,
   SessionRejected,
+  type SpanContent,
   StoreError,
   Unauthorized,
 } from "@seshi/model";
 import { IngestBusy, type IngestTicket } from "../admission";
 import { type OtlpBodyCaps, readOtlpBody } from "./body";
-import { decodeExportRequest, encodeExportResponse, encodeStatus } from "./protobuf";
+import {
+  decodeExportRequest,
+  decodeLogsExportRequest,
+  encodeExportResponse,
+  encodeStatus,
+} from "./protobuf";
 
 export const METADATA_ONLY_MESSAGE =
-  "seshi stores conversations, and no span in this batch carries prompt or response content: set this destination's content mode to Full content (spans were not stored)";
+  "seshi stores conversations, and nothing in this batch carries prompt or response content: set this destination's content mode to Full content, or for Claude Code set OTEL_LOG_USER_PROMPTS=1 (nothing was stored)";
+
+/** The OTLP signals the receiver answers: traces and logs are read into sessions; metrics are
+ * acknowledged and dropped (counters say nothing a session holds that events do not). */
+export type OtlpSignal = "traces" | "logs" | "metrics";
+
+interface SignalShape {
+  /** The request message, for errors. */
+  message: string;
+  /** `partialSuccess`'s count field in the JSON mapping. */
+  rejectedKey: string;
+  read?(body: Uint8Array, encoding: Encoding): ReadSpans;
+}
+
+const parseJson = (body: Uint8Array): unknown => JSON.parse(new TextDecoder().decode(body));
+
+const SIGNALS: Record<OtlpSignal, SignalShape> = {
+  traces: {
+    message: "ExportTraceServiceRequest",
+    rejectedKey: "rejectedSpans",
+    read: (body, encoding) =>
+      readExportRequest(encoding === "protobuf" ? decodeExportRequest(body) : parseJson(body)),
+  },
+  logs: {
+    message: "ExportLogsServiceRequest",
+    rejectedKey: "rejectedLogRecords",
+    read: (body, encoding) =>
+      readLogsExportRequest(
+        encoding === "protobuf" ? decodeLogsExportRequest(body) : parseJson(body),
+      ),
+  },
+  metrics: { message: "ExportMetricsServiceRequest", rejectedKey: "rejectedDataPoints" },
+};
 
 const GRPC = {
   INVALID_ARGUMENT: 3,
@@ -80,7 +124,12 @@ function failure(
   );
 }
 
-function success(encoding: Encoding, rejected: number, message: string | undefined): Response {
+function success(
+  encoding: Encoding,
+  rejected: number,
+  message: string | undefined,
+  rejectedKey: string,
+): Response {
   const partial =
     rejected > 0 || message ? { rejected_spans: rejected, error_message: message } : undefined;
   if (encoding === "protobuf") return respond(encoding, 200, encodeExportResponse(partial));
@@ -90,7 +139,7 @@ function success(encoding: Encoding, rejected: number, message: string | undefin
     partial
       ? {
           partialSuccess: {
-            rejectedSpans: String(partial.rejected_spans),
+            [rejectedKey]: String(partial.rejected_spans),
             ...(partial.error_message ? { errorMessage: partial.error_message } : {}),
           },
         }
@@ -121,6 +170,14 @@ interface SessionBatch {
 }
 
 export function otlpTraces(instance: Instance, deps: ReceiverDeps) {
+  return otlpReceiver(instance, deps, "traces");
+}
+
+/** `POST /otlp/v1/<signal>`: the same credential, source and body rules for each signal. */
+export function otlpReceiver(instance: Instance, deps: ReceiverDeps, signal: OtlpSignal) {
+  const shape = SIGNALS[signal];
+  const done = (encoding: Encoding, rejected: number, message: string | undefined) =>
+    success(encoding, rejected, message, shape.rejectedKey);
   return async (request: Request): Promise<Response> => {
     const accept = encodingOf(request.headers.get("content-type"));
     const encoding: Encoding = accept ?? "json";
@@ -166,11 +223,15 @@ export function otlpTraces(instance: Instance, deps: ReceiverDeps) {
         "Content-Type must be application/x-protobuf or application/json",
       );
     }
+    // Metrics are acknowledged unread, so an exporter sending every signal to one endpoint
+    // (Claude Code's OTEL_EXPORTER_OTLP_ENDPOINT) does not retry them or log failures.
+    const read = shape.read;
+    if (!read) return done(accept, 0, undefined);
     // Before the body is read: a refused exporter retries after Retry-After (OTLP/HTTP's 429).
     const ticket = deps.admit ? deps.admit(request) : undefined;
     if (deps.admit && !ticket) return busy(encoding);
     try {
-      return await receive(request, encoding, principal, sourceId, ticket);
+      return await receive(read, request, encoding, principal, sourceId, ticket);
     } finally {
       ticket?.leave();
     }
@@ -188,6 +249,7 @@ export function otlpTraces(instance: Instance, deps: ReceiverDeps) {
   }
 
   async function receive(
+    read: NonNullable<SignalShape["read"]>,
     request: Request,
     encoding: Encoding,
     principal: Principal,
@@ -199,11 +261,7 @@ export function otlpTraces(instance: Instance, deps: ReceiverDeps) {
     let reason: string | undefined;
     try {
       const body = await readOtlpBody(request, deps.caps, ticket?.reach);
-      const value =
-        encoding === "protobuf"
-          ? decodeExportRequest(body)
-          : JSON.parse(new TextDecoder().decode(body));
-      ({ groups, rejected, reason } = readExportRequest(value));
+      ({ groups, rejected, reason } = read(body, encoding));
     } catch (err) {
       if (err instanceof IngestBusy) return busy(encoding);
       const http = err as { status?: unknown; code?: unknown; message?: string };
@@ -215,7 +273,7 @@ export function otlpTraces(instance: Instance, deps: ReceiverDeps) {
           encoding,
           400,
           GRPC.INVALID_ARGUMENT,
-          `not an ExportTraceServiceRequest: ${err.message}`,
+          `not an ${shape.message}: ${err.message}`,
         );
       }
       throw err;
@@ -226,12 +284,19 @@ export function otlpTraces(instance: Instance, deps: ReceiverDeps) {
       return failure(encoding, 503, GRPC.UNAVAILABLE, `this binary has no ${OTLP_GENAI} format`);
     }
     const total = groups.reduce((n, g) => n + g.spans.length, 0);
-    if (total === 0) return success(encoding, rejected, reason);
+    if (total === 0) return done(encoding, rejected, reason);
 
-    const hasContent = groups.some((g) => g.spans.some((s) => adapter.hasContent(s, g.resource)));
-    if (!hasContent) {
+    // A batch with no content is from a metadata-only sender (F4.5), unless its producer puts
+    // content on a few spans only and none of them says it was withheld.
+    const said = new Set<SpanContent>();
+    for (const group of groups) {
+      for (const span of group.spans) said.add(adapter.content(span, group.resource));
+      if (said.has("present")) break;
+    }
+    const metadataOnly = !said.has("present") && (said.has("withheld") || !said.has("unknown"));
+    if (metadataOnly) {
       instance.pipeline.health.count(sourceId, "rejected");
-      return success(encoding, rejected + total, METADATA_ONLY_MESSAGE);
+      return done(encoding, rejected + total, METADATA_ONLY_MESSAGE);
     }
 
     const batches = new Map<string, SessionBatch>();
@@ -300,9 +365,9 @@ export function otlpTraces(instance: Instance, deps: ReceiverDeps) {
       if (err instanceof Forbidden)
         return failure(encoding, 403, GRPC.PERMISSION_DENIED, err.message);
       const text = err instanceof Error ? err.message : String(err);
-      console.error(`[seshi] POST /otlp/v1/traces: ${text}`);
+      console.error(`[seshi] POST /otlp/v1/${signal}: ${text}`);
       return failure(encoding, 500, GRPC.INTERNAL, "internal error");
     }
-    return success(encoding, rejected, rejected > 0 ? message : undefined);
+    return done(encoding, rejected, rejected > 0 ? message : undefined);
   }
 }

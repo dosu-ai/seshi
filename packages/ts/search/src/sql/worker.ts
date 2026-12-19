@@ -8,10 +8,12 @@ import {
   SqlRefused,
 } from "./check-sqlite";
 import {
+  capRows,
   SQL_ENGINE_ENV,
   type SqlColumnInfo,
   type SqlErrorKind,
   type SqliteRequest,
+  type SqlWorkerCancel,
   type SqlWorkerReady,
   type SqlWorkerRequest,
   type SqlWorkerResponse,
@@ -115,18 +117,7 @@ export function runSqliteQuery(request: SqliteRequest): SqlWorkerResponse {
       // SQLITE_NOMEM's whole message: a message that merely holds the words is another error's.
       throw new QueryFailed(/^out of memory$/i.test(message) ? "memory" : "runtime", message);
     }
-    let truncated = raw.length > limits.max_rows;
-    const rows: unknown[][] = [];
-    let bytes = 2;
-    for (const row of raw.slice(0, limits.max_rows)) {
-      const values = row.map(jsonValue);
-      bytes += Buffer.byteLength(JSON.stringify(values), "utf8") + 1;
-      if (bytes > limits.max_bytes) {
-        truncated = true;
-        break;
-      }
-      rows.push(values);
-    }
+    const { rows, truncated_by } = capRows(raw, limits, jsonValue);
     const info: SqlColumnInfo[] = columns.map((name, i) => ({
       name,
       type: typeOf(declared[i], raw, i),
@@ -136,7 +127,7 @@ export function runSqliteQuery(request: SqliteRequest): SqlWorkerResponse {
       ok: true,
       columns: info,
       rows,
-      truncated,
+      truncated_by,
       elapsed_ms: Math.round(performance.now() - started),
     };
   } catch (err) {
@@ -160,7 +151,7 @@ export function runSqliteQuery(request: SqliteRequest): SqlWorkerResponse {
 }
 
 /** One request, whatever arrives: a line that is not a request is answered `internal`, a
- * DuckDB request in a build without DuckDB `unavailable`. */
+ * DuckDB request in a build without DuckDB `unavailable`. Never rejects. */
 export async function handleLine(line: string): Promise<SqlWorkerResponse> {
   let request: SqlWorkerRequest;
   try {
@@ -183,7 +174,11 @@ export async function handleLine(line: string): Promise<SqlWorkerResponse> {
         },
       };
     }
-    return duckdb.run(request);
+    try {
+      return await duckdb.run(request);
+    } catch (err) {
+      return { id, ok: false, error: { kind: "internal", message: messageOf(err) } };
+    }
   }
   return {
     id,
@@ -219,11 +214,14 @@ export function protocolLine(value: unknown): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
-/** `seshi sql-worker`: answer requests on stdin, one at a time, until stdin closes. The parser
- * is loaded, and in a DuckDB pool (`SESHI_SQL_ENGINE=duckdb`, a build with DuckDB) the first
- * database warmed, before it says it is ready, so the first query does not pay for them. A
- * DuckDB database serves one query (a caller's statement could change its catalog), so after
- * each the next is warmed while the worker waits. A SQLite pool's workers never load DuckDB. */
+/** `seshi sql-worker`: answer requests on stdin until stdin closes. The parser is loaded, and
+ * in a DuckDB pool (`SESHI_SQL_ENGINE=duckdb`, a build with DuckDB) the first database warmed,
+ * before it says it is ready, so the first query does not pay for them. A DuckDB database
+ * serves one query (a caller's statement could change its catalog), so after each the next is
+ * warmed while the worker waits. A DuckDB worker takes the requests as they come and answers
+ * each when it is done, in any order (the pool sends at most `SESHI_SQL_QUERIES` at once, and
+ * matches answers by `id`), and stops a statement on a `{"cancel": id}` line. A SQLite worker
+ * answers one at a time, and its pool's workers never load DuckDB. */
 export async function runSqlWorker(
   input: AsyncIterable<Uint8Array | string> = process.stdin,
   write: (line: string) => void = (line) => process.stdout.write(`${line}\n`),
@@ -238,11 +236,36 @@ export async function runSqlWorker(
   await duckdb?.warm();
   const ready: SqlWorkerReady = { ready: true, pid: process.pid };
   write(protocolLine(ready));
+  if (duckdb === undefined) {
+    for await (const line of linesOf(input)) {
+      if (line.trim() === "") continue;
+      write(protocolLine(await handleLine(line)));
+    }
+    return;
+  }
+  const answering = new Set<Promise<void>>();
   for await (const line of linesOf(input)) {
     if (line.trim() === "") continue;
-    const response = await handleLine(line);
-    write(protocolLine(response));
-    // Nothing when the database is still warm (a refused line).
-    await duckdb?.warm();
+    const cancel = cancelOf(line);
+    if (cancel !== undefined) {
+      duckdb.cancel?.(cancel);
+      continue;
+    }
+    const answer: Promise<void> = handleLine(line)
+      .then((response) => write(protocolLine(response)))
+      .finally(() => answering.delete(answer));
+    answering.add(answer);
+  }
+  await Promise.all(answering);
+}
+
+/** The id of a `{"cancel": id}` line, else undefined (a request, or not JSON). */
+function cancelOf(line: string): string | undefined {
+  if (!line.includes('"cancel"')) return undefined;
+  try {
+    const message = JSON.parse(line) as Partial<SqlWorkerCancel> | null;
+    return typeof message?.cancel === "string" ? message.cancel : undefined;
+  } catch {
+    return undefined;
   }
 }

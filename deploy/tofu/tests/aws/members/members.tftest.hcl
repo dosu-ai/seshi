@@ -45,6 +45,26 @@ run "groups_and_users" {
     condition     = length(aws_iam_access_key.member) == 0
     error_message = "no access keys unless asked"
   }
+  assert {
+    condition     = toset(jsondecode(aws_iam_group_policy.this["admin"].policy).Statement[0].Action) == toset(["s3:ListBucket", "s3:ListBucketVersions"])
+    error_message = "admin lists buckets and object versions under the prefix"
+  }
+  assert {
+    condition     = jsondecode(aws_iam_group_policy.this["admin"].policy).Statement[0].Condition.StringLike["s3:prefix"] == ["seshi/*"]
+    error_message = "admin version listing keeps the same prefix scoping"
+  }
+  assert {
+    condition     = contains(jsondecode(aws_iam_group_policy.this["admin"].policy).Statement[1].Action, "s3:DeleteObjectVersion")
+    error_message = "admin can permanently delete object versions for --purge"
+  }
+  assert {
+    condition     = !strcontains(aws_iam_group_policy.this["org"].policy, "ListBucketVersions") && !strcontains(aws_iam_group_policy.this["org"].policy, "DeleteObjectVersion")
+    error_message = "org members cannot list or delete object versions"
+  }
+  assert {
+    condition     = !strcontains(aws_iam_group_policy.this["own"].policy, "ListBucketVersions") && !strcontains(aws_iam_group_policy.this["own"].policy, "DeleteObjectVersion")
+    error_message = "own members cannot list or delete object versions"
+  }
 }
 
 run "bad_owner" {

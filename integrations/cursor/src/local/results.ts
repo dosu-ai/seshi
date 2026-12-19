@@ -5,7 +5,7 @@
  * result beside the session as the hook sees it, and at upload builds the file it sends: the
  * transcript's lines with each result added after the call it answers.
  *
- * What Cursor sends (recorded with Cursor 2026.11, docs/capture.md#tool-results-in-cursor):
+ * What Cursor sends (recorded with Cursor 2026.11, docs/capture.md#tool-results-in-grok-build):
  * every tool hook carries a `tool_use_id`, but the transcript's calls carry no id, and the hook's
  * tool name and input often differ from the transcript's (a StrReplace is a Read and a Write
  * under one id; an MCP call is `MCP:<tool>` there and `CallDynamicTool` here). Cursor runs a
@@ -35,9 +35,9 @@ import {
 import { join } from "node:path";
 import { type CaptureHost, keptSessionDir, type TranscriptComposer } from "@seshi/kit";
 
-/** The most of one result kept, in characters: the head and the tail, with the cut marked. The
- * normalizer keeps less of each result in the stored session (2,500 characters); this bounds what
- * waits on the machine and what is redacted before upload. */
+/** The most of one result kept, in characters: the head and the tail, with the cut marked. This
+ * bounds what waits on the machine and what is redacted before upload; the normalizer keeps what
+ * arrives whole, up to `limits.max_tool_chars`. */
 export const RESULT_MAX_CHARS = 32_000;
 
 /** The hook events that keep a result. */

@@ -17,6 +17,7 @@ import {
   keys,
   LAYOUT_KEY,
   parseChangeKey,
+  redactedSessionId,
 } from "./layout";
 import { TOKEN_KINDS, TOKEN_SCHEMA } from "./objects";
 import { listOwners } from "./owners";
@@ -603,9 +604,14 @@ class Check {
     }
     const metadata = value as SessionMetadata;
     const wrong: string[] = [];
+    const purgedTombstone =
+      metadata.status === "redacted" && metadata.session_id === redactedSessionId(archive);
     if (metadata.owner !== owner) wrong.push(`owner ${JSON.stringify(metadata.owner)}`);
     if (metadata.archive_id !== archive) wrong.push(`archive_id ${short(metadata.archive_id)}`);
-    else if (archiveId(metadata.owner, metadata.format, metadata.session_id) !== archive) {
+    else if (
+      !purgedTombstone &&
+      archiveId(metadata.owner, metadata.format, metadata.session_id) !== archive
+    ) {
       wrong.push("an archive_id that is not sha256(owner, format, session_id)");
     }
     if (wrong.length > 0) {
@@ -917,8 +923,10 @@ class Check {
       return;
     }
     const metadata = state.metadata;
+    const purgedTombstone =
+      metadata.status === "redacted" && metadata.session_id === redactedSessionId(archive);
     for (const e of entries) {
-      if (e.entry && e.entry.session_id !== metadata.session_id) {
+      if (!purgedTombstone && e.entry && e.entry.session_id !== metadata.session_id) {
         this.add(
           "change_mismatch",
           `the entry names session ${JSON.stringify(e.entry.session_id)}; the metadata ${JSON.stringify(metadata.session_id)}`,

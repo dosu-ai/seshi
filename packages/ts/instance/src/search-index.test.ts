@@ -11,7 +11,7 @@ import {
 import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
 import { provideLance } from "@seshi/search";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildInstance, InstanceError } from "./instance";
+import { buildInstance, InstanceError, sqlSettings } from "./instance";
 import {
   LanceMissing,
   lanceLocation,
@@ -248,6 +248,80 @@ describe("the sql workers' environment (sqlWorkerEnv)", () => {
       ),
     ).toEqual({ result: "read-only" });
   });
+
+  it("resolves ambient AWS roles (ECS task role, EKS Pod Identity, EC2 IMDSv2) in the parent when [search.sql.storage] is unset", async () => {
+    const c = config(`[store]\nurl = "s3://acme-sessions"\nregion = "us-west-2"\n${LANCE}`);
+    const ecsFetch = async (input: string) => {
+      expect(input).toBe("http://169.254.170.2/v2/credentials/task");
+      return new Response(
+        JSON.stringify({
+          AccessKeyId: "ASIAECS",
+          SecretAccessKey: "ecs-secret",
+          Token: "ecs-tok",
+          Expiration: "2099-01-01T00:00:00Z",
+        }),
+      );
+    };
+    const ecsWorker = sqlWorkerEnv(
+      c,
+      "dep-1",
+      { AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/task" },
+      { fetch: ecsFetch },
+    );
+    expect(ecsWorker?.ownCredential).toBe(true);
+    expect(ecsWorker?.env).toEqual({});
+    expect(await ecsWorker?.storageOptions?.()).toEqual({
+      aws_region: "us-west-2",
+      aws_access_key_id: "ASIAECS",
+      aws_secret_access_key: "ecs-secret",
+      aws_session_token: "ecs-tok",
+    });
+
+    const imdsFetch = async (input: string, init?: RequestInit) => {
+      if (init?.method === "PUT") return new Response("imds-session");
+      if (input.endsWith("/security-credentials/")) return new Response("ec2-role\n");
+      return new Response(
+        JSON.stringify({
+          Code: "Success",
+          AccessKeyId: "ASIAEC2",
+          SecretAccessKey: "ec2-secret",
+          Token: "ec2-tok",
+          Expiration: "2099-01-01T00:00:00Z",
+        }),
+      );
+    };
+    const imdsWorker = sqlWorkerEnv(c, "dep-1", {}, { fetch: imdsFetch });
+    expect(imdsWorker?.ownCredential).toBe(true);
+    expect(imdsWorker?.env).toEqual({});
+    expect(await imdsWorker?.storageOptions?.()).toEqual({
+      aws_region: "us-west-2",
+      aws_access_key_id: "ASIAEC2",
+      aws_secret_access_key: "ec2-secret",
+      aws_session_token: "ec2-tok",
+    });
+
+    // Non-AWS S3 endpoint does not call roleCredentials.
+    const custom = config(
+      `[store]\nurl = "s3://acme-sessions"\nendpoint = "http://127.0.0.1:9000"\n${LANCE}`,
+    );
+    const customWorker = sqlWorkerEnv(custom, "dep-1", {});
+    expect(customWorker?.storageOptions).toBeUndefined();
+    expect(customWorker?.ownCredential).toBe(true);
+
+    // Unsupported IRSA env defers failure into storageOptions() so non-SQL commands still start
+    // on a split store+index while SQL workers never fall back to an unrestricted credential_chain.
+    const irsaWorker = sqlWorkerEnv(c, "dep-1", {
+      AWS_WEB_IDENTITY_TOKEN_FILE: "/var/run/token",
+    });
+    await expect(irsaWorker?.storageOptions?.()).rejects.toThrow(/AWS_WEB_IDENTITY_TOKEN_FILE/);
+
+    // Disabling IMDS without static keys or container URI also fails on query rather than leaking
+    // an unrestricted credential_chain into a worker whose AWS_EC2_METADATA_DISABLED was stripped.
+    const disabledWorker = sqlWorkerEnv(c, "dep-1", { AWS_EC2_METADATA_DISABLED: "true" });
+    await expect(disabledWorker?.storageOptions?.()).rejects.toThrow(
+      /needs AWS credentials for sql workers/,
+    );
+  });
 });
 
 describe("lanceLocation (F10.9)", () => {
@@ -280,8 +354,9 @@ describe("lanceLocation (F10.9)", () => {
     expect(
       lanceLocation(s3, "d", {
         S3_ACCESS_KEY_ID: "k",
-        AWS_SECRET_ACCESS_KEY: "s",
-        AWS_SESSION_TOKEN: "t",
+        S3_SECRET_ACCESS_KEY: "s",
+        S3_SESSION_TOKEN: "t",
+        AWS_SESSION_TOKEN: "unrelated",
         AWS_REGION: "us-west-2",
       }).storageOptions,
     ).toEqual({
@@ -290,8 +365,30 @@ describe("lanceLocation (F10.9)", () => {
       aws_session_token: "t",
       aws_region: "us-west-2",
     });
+    expect(
+      lanceLocation(s3, "d", {
+        AWS_ACCESS_KEY_ID: "ak",
+        AWS_SECRET_ACCESS_KEY: "as",
+        AWS_SESSION_TOKEN: "at",
+        AWS_REGION: "us-west-2",
+      }).storageOptions,
+    ).toEqual({
+      aws_access_key_id: "ak",
+      aws_secret_access_key: "as",
+      aws_session_token: "at",
+      aws_region: "us-west-2",
+    });
+    expect(() => lanceLocation(s3, "d", { AWS_ACCESS_KEY_ID: "half" })).toThrow(
+      /AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY/,
+    );
     const r2 = config(`[store]\nurl = "r2://acme/p"\naccount_id = "abc"\n${LANCE}`);
-    expect(lanceLocation(r2, "d", { R2_ACCESS_KEY_ID: "rk", R2_SECRET_ACCESS_KEY: "rs" })).toEqual({
+    expect(
+      lanceLocation(r2, "d", {
+        R2_ACCESS_KEY_ID: "rk",
+        R2_SECRET_ACCESS_KEY: "rs",
+        AWS_SESSION_TOKEN: "unrelated",
+      }),
+    ).toEqual({
       uri: "s3://acme/p/search/d",
       storageOptions: {
         aws_access_key_id: "rk",
@@ -475,5 +572,23 @@ describe("searchOpener and the search job's placement (F10.8)", () => {
     const api = await buildInstance(sqlite, { formats, env: {}, id: "t", roles: ["worker"] });
     expect(api.jobs.list().some((j) => j.name === SEARCH_JOB)).toBe(false);
     await api.close();
+  });
+});
+
+describe("[search.sql] callers (sqlSettings)", () => {
+  const config = (callers: Record<string, number>) =>
+    serverConfigSchema.parse({
+      store: { url: "s3://seshi/prod" },
+      search: { sql: { per_caller: 3, callers } },
+    });
+
+  it("takes owner ids, and refuses a key that could never match a caller", () => {
+    expect(sqlSettings(config({ "svc:dashboards": 8, "alice@example.com": 4 }), 2)).toMatchObject({
+      perCaller: 3,
+      callers: { "svc:dashboards": 8, "alice@example.com": 4 },
+    });
+    expect(() => sqlSettings(config({ "svc:Dashboards": 8 }), 2)).toThrow(
+      /search.sql.callers: 'svc:Dashboards' is not an owner id/,
+    );
   });
 });

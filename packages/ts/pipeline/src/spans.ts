@@ -12,6 +12,7 @@ import { SessionRejected } from "@seshi/model";
 import { type Redactor, redactLlmCalls } from "@seshi/redact";
 import {
   clearPending,
+  deleteSpanParts,
   deleteSpans,
   isPreconditionFailed,
   listPending,
@@ -174,6 +175,8 @@ export interface AssembleOptions {
   limit?: number;
   /** Reports a session that could not be assembled this pass (kept for the next). */
   onError?: (archive: string, err: unknown) => void;
+  /** Reports an OTLP session dropped for having no content (F4.5), by its source. */
+  onNoContent?: (sourceId: string) => void;
 }
 
 export interface AssembleReport {
@@ -189,6 +192,8 @@ export interface AssembleReport {
   errors: number;
   /** Markers removed without publishing (session deleted, or nothing to say who wrote it). */
   dropped: number;
+  /** OTLP sessions dropped, spans and all, because none of their spans carried content. */
+  empty: number;
   /** The pass stopped at `limit`: run again. */
   more: boolean;
   outcomes: Record<string, number>;
@@ -217,6 +222,7 @@ export async function assemblePending(options: AssembleOptions): Promise<Assembl
     retouched: 0,
     errors: 0,
     dropped: 0,
+    empty: 0,
     more: false,
     outcomes: {},
   };
@@ -292,6 +298,27 @@ export async function assemblePending(options: AssembleOptions): Promise<Assembl
     if (records.length === 0) {
       await clear();
       report.dropped++;
+      return "done";
+    }
+    // A session of a producer that spreads content over its records (Claude Code), none of
+    // whose spans carries a prompt or a response once it has gone quiet, is from a
+    // metadata-only sender (F4.5): the receiver could not tell batch by batch. It is not
+    // published, and the spans it was read from go (any stored since stay for the next pass).
+    // A session already published is assembled as before.
+    if (
+      !session &&
+      !records.some((r) => r.part.content) &&
+      records.some((r) => r.part.content_unknown)
+    ) {
+      if (!(await clear())) return "done";
+      await deleteSpanParts(
+        store,
+        marker.owner,
+        archive,
+        records.map((r) => r.part),
+      );
+      report.empty++;
+      options.onNoContent?.(marker.source_id ?? envelope.source_id);
       return "done";
     }
     const assembled = adapter.assemble(

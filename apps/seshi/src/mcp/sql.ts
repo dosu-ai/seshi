@@ -59,6 +59,26 @@ export function sqlCell(value: unknown): string {
   return cut.replaceAll("|", "\\|");
 }
 
+/** `count` (`2 rows`), then what cut the answer and what to do about it, if anything did. */
+export function sqlCountLine(result: SqlResult, count: string): string {
+  const cut = sqlTruncationNote(result);
+  return cut === undefined ? count : `${count}, ${cut}`;
+}
+
+/** What cut an answer, and what to do about it: its row limit (add LIMIT or aggregate) or its
+ * bytes (select fewer columns); undefined for a whole answer. */
+function sqlTruncationNote(result: SqlResult): string | undefined {
+  switch (result.truncated_by) {
+    case "rows":
+      return `cut at max_rows = ${result.limits.max_rows.toLocaleString("en-US")}: add LIMIT or aggregate`;
+    case "bytes":
+      return `cut at ${kib(result.limits.max_bytes)} of rows: select fewer columns, or aggregate`;
+    default:
+      // A server older than truncated_by says only that it was cut.
+      return result.truncated ? "truncated: add LIMIT or aggregate" : undefined;
+  }
+}
+
 /** The answer as a pipe table (column names, then one line a row), then the count and time, or
  * that it was truncated. */
 export function sqlResultLines(result: SqlResult): string[] {
@@ -73,10 +93,6 @@ export function sqlResultLines(result: SqlResult): string[] {
         ];
   const n = result.rows.length;
   const count = `${n.toLocaleString("en-US")} ${n === 1 ? "row" : "rows"}`;
-  lines.push(
-    result.truncated
-      ? `truncated at ${count}: add LIMIT or aggregate · ${result.elapsed_ms} ms`
-      : `${count} · ${result.elapsed_ms} ms`,
-  );
+  lines.push(`${sqlCountLine(result, count)} · ${result.elapsed_ms} ms`);
   return lines;
 }

@@ -37,13 +37,24 @@ export interface SweepOptions {
   known?(sessionId: string): boolean;
 }
 
-/** The first `HEAD_BYTES` of a file as text; empty when it cannot be read. */
+/** The most `readHead` reads to finish a file's first line. */
+export const FIRST_LINE_BYTES = 1024 * 1024;
+
+/** The first `bytes` of a file as text, or more, up to `FIRST_LINE_BYTES`, to finish its first
+ * line: a log's opening record (a Codex `session_meta`, a Copilot `session.start`) can be longer
+ * than `bytes`, and cut short it does not parse. Empty when it cannot be read. */
 export function readHead(path: string, bytes = HEAD_BYTES): string {
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
-    const buffer = Buffer.alloc(bytes);
-    const n = readSync(fd, buffer, 0, bytes, 0);
+    let buffer = Buffer.alloc(bytes);
+    let n = readSync(fd, buffer, 0, bytes, 0);
+    while (n === buffer.length && buffer.length < FIRST_LINE_BYTES && !buffer.includes(0x0a)) {
+      const longer = Buffer.alloc(Math.min(buffer.length * 2, FIRST_LINE_BYTES));
+      buffer.copy(longer);
+      buffer = longer;
+      n += readSync(fd, buffer, n, buffer.length - n, n);
+    }
     return buffer.subarray(0, n).toString("utf8");
   } catch {
     return "";
@@ -128,8 +139,12 @@ export async function sweepAgent(
     const path = handedTranscriptPath(host, agent, session.info.session_id);
     if (!path) continue;
     // seshi's copy is as new as the store: the files above found it, or left it out for its age.
+    // Dated the same, the store may say it changed since within the second.
     const copied = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
-    if (copied !== undefined && copied >= session.updatedMs) continue;
+    if (copied !== undefined && copied > session.updatedMs) continue;
+    if (copied === session.updatedMs && (session.current?.(startOf(path)) ?? true)) {
+      continue;
+    }
     const started = startedMs(session.info, 0, session.updatedMs);
     if (started < sinceMs && !options.known?.(session.info.session_id)) continue;
     const entry: FoundTranscript = {
@@ -146,6 +161,20 @@ export async function sweepAgent(
     else found[i] = entry;
   }
   return found;
+}
+
+/** The first `HEAD_BYTES` of a file, however long its first line: a one-line document's head. */
+function startOf(path: string): string {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(HEAD_BYTES);
+    return buffer.subarray(0, readSync(fd, buffer, 0, HEAD_BYTES, 0)).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 /** Write a stored session's transcript to seshi's copy, dated when the session last changed: a

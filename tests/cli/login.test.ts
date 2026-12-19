@@ -86,7 +86,7 @@ describe("signing in through the IdP (X5.7)", () => {
     );
     // The device token was issued for this machine, and only writes.
     const devices = await server.auth.tokens.list({ owner: "alice@acme.com", kind: "device" });
-    expect(devices.map((d) => d.machine?.id)).toEqual([machine.logins.machineId()]);
+    expect(devices.map((d) => d.machine?.id)).toEqual([await machine.logins.machineId()]);
 
     const who = await machine.seshi(["whoami", "--json"]);
     expect(who.code, who.err).toBe(0);

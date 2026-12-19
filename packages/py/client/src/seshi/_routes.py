@@ -62,7 +62,7 @@ ROUTES: dict[str, Route] = {
     "changes": Route("GET", "/v1/changes", query=("owner", "after", "since", "limit")),
     "allChanges": Route("GET", "/v1/changes/all", query=("after", "since", "limit")),
     "sql": Route("POST", "/v1/sql"),
-    "sqlSchema": Route("GET", "/v1/sql/schema", query=("since", "until")),
+    "sqlSchema": Route("GET", "/v1/sql/schema", query=("since", "until", "as", "own_only")),
     "search": Route(
         "GET",
         "/v1/search",
@@ -129,6 +129,11 @@ ROUTES: dict[str, Route] = {
     ),
     "putAdminSource": Route("PUT", "/v1/admin/sources/{id}", headers=("If-Match", "If-None-Match")),
     "deleteAdminSource": Route("DELETE", "/v1/admin/sources/{id}", headers=("If-Match",)),
+    "adminReviewKeys": Route("GET", "/v1/admin/review/keys"),
+    "putAdminReviewKey": Route(
+        "PUT", "/v1/admin/review/keys/{name}", headers=("If-Match", "If-None-Match")
+    ),
+    "deleteAdminReviewKey": Route("DELETE", "/v1/admin/review/keys/{name}", headers=("If-Match",)),
     "resealSecrets": Route("POST", "/v1/admin/secrets/reseal"),
 }
 
@@ -142,6 +147,8 @@ UNCOVERED: dict[str, str] = {
         "the trace getTraceByArchive returns, for a browser download; use get_trace_by_archive"
     ),
     "otlpTraces": "where OTLP exporters (a Claude Console destination) push spans; not a client's",
+    "otlpLogs": "where OTLP exporters (Claude Code) push log records; not a client's",
+    "otlpMetrics": "acknowledges OTLP exporters' metrics and drops them; not a client's",
     "ready": "the readiness probe of a platform that routes traffic (Kubernetes); use health",
 }
 """Routes in the spec this client leaves out on purpose, and why."""

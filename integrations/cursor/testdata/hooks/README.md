@@ -25,4 +25,4 @@ changed; nothing else was, except where said below.
   session-1's `sessionEnd` with the fields Cursor's docs give `stop` (`status`, `loop_count`), and
   the first with the `null` transcript path the first prompt has.
 
-What surprised: see `docs/capture.md#tool-results-in-cursor`.
+What surprised: see `docs/capture.md#tool-results-in-grok-build`.

@@ -23,6 +23,8 @@ export const OMITTED_TEXT = "[omitted]";
  * no longer holds; `compaction` marks the summary an agent put in place of the conversation
  * before it. */
 export interface RecordLabels {
+  /** A harness notice carried in an assistant turn, including any reasoning text. */
+  assistantNotice?: true;
   synthetic?: true;
   omitted?: number;
   compaction?: true;

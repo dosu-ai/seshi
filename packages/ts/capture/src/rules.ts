@@ -63,10 +63,23 @@ export interface RepoConfig {
   invalid?: string;
 }
 
+/** A worktree folder as a session in its main checkout would have it: its path there and that
+ * path with the checkout's links resolved. A folder reached through a link has one per name;
+ * `worktree` groups them. */
+export interface CheckoutFolder {
+  checkout: string;
+  worktree: string;
+  cwd: string;
+  real?: string;
+}
+
 export interface Place {
   cwd?: string;
   /** `cwd` with symbolic links resolved, when it differs. */
   real?: string;
+  /** For a folder in a git worktree outside its main checkout (such as the GitHub Copilot app's),
+   * or in a submodule of one: the same folder in each main checkout, nearest first. */
+  checkoutFolders?: CheckoutFolder[];
   repo?: {
     root: string;
     /** The repository's name: its main checkout's folder, also for a worktree of it. */
@@ -218,16 +231,32 @@ export function toolCallsRedactedBy(
   return listedIn(rules.redactToolCalls ?? [], place, platform);
 }
 
+/** A worktree's folders in its main checkouts, grouped by worktree. They keep sessions out and give
+ * folder labels, but never turn capture on: a `.git` file can name any checkout. */
+export function inCheckouts(
+  place: Place,
+): { worktree: string; checkout: string; folders: Place[] }[] {
+  const byWorktree = new Map<string, { worktree: string; checkout: string; folders: Place[] }>();
+  for (const { worktree, checkout, cwd, real } of place.checkoutFolders ?? []) {
+    const group = byWorktree.get(worktree) ?? { worktree, checkout, folders: [] };
+    group.folders.push({ cwd, ...(real ? { real } : {}) });
+    byWorktree.set(worktree, group);
+  }
+  return [...byWorktree.values()];
+}
+
 function listedIn(
   entries: readonly ExcludeRule[],
   place: Place,
   platform: NodeJS.Platform,
 ): ExcludeRule | undefined {
   const remotes = place.repo?.remotes ?? [];
+  const mirrors = inCheckouts(place).flatMap((c) => c.folders);
   return entries.find((rule) => {
     const repo = rule.repo;
     if (repo !== undefined) return remotes.some((r) => repoExcluded(r, repo));
-    return longestBase(place, rule, (f, b) => folderExcluded(f, b, platform)) !== undefined;
+    const inside = (f: string, b: string) => folderExcluded(f, b, platform);
+    return [place, ...mirrors].some((p) => longestBase(p, rule, inside) !== undefined);
   });
 }
 
@@ -241,17 +270,55 @@ export function folderMatch(
   return longestBase(place, rule, (f, b) => within(f, b, platform))?.length;
 }
 
-/** The folder rule for `place`: the longest one it is in. */
+/** The folder rule for `place`: the longest one it is in. A worktree is also off where its main
+ * checkout's longest rule turns capture off, unless a rule in the worktree turns it on as deep
+ * below the worktree as that one is below the checkout, or deeper. */
 export function folderRule(
   rules: CaptureRules,
   place: Place,
   platform: NodeJS.Platform,
 ): PathRule | undefined {
+  const own = longestRule(rules, [place], platform);
+  if (own?.capture === false) return own;
+  for (const { worktree, checkout, folders } of inCheckouts(place)) {
+    const there = longestRule(rules, folders, platform);
+    if (there?.capture !== false) continue;
+    const depth = own ? ruleDepth(own, worktree, platform) : -1;
+    if (depth < 0 || depth < ruleDepth(there, checkout, platform)) return there;
+  }
+  return own;
+}
+
+/** How many folders below `root` `rule`'s folder (its path or real path) is, 0 at `root`; -1
+ * when it is not in `root`. */
+export function ruleDepth(
+  rule: { path?: string; real?: string },
+  root: string,
+  platform: NodeJS.Platform,
+): number {
+  const segments = (path: string) => path.split(/[\\/]+/).filter(Boolean).length;
+  let depth = -1;
+  for (const base of [rule.path, rule.real]) {
+    if (base !== undefined && within(base, root, platform)) {
+      depth = Math.max(depth, segments(base) - segments(root));
+    }
+  }
+  return depth;
+}
+
+/** The longest folder rule any of `places` is in. */
+function longestRule(
+  rules: CaptureRules,
+  places: readonly Place[],
+  platform: NodeJS.Platform,
+): PathRule | undefined {
   let best: { rule: PathRule; length: number } | undefined;
   for (const rule of rules.paths) {
-    const base = longestBase(place, rule, (f, b) => within(f, b, platform));
-    if (base !== undefined && (!best || base.length > best.length)) {
-      best = { rule, length: base.length };
+    for (const place of places) {
+      const base = longestBase(place, rule, (f, b) => within(f, b, platform));
+      if (base !== undefined && (!best || base.length > best.length)) {
+        best = { rule, length: base.length };
+      }
     }
   }
   return best?.rule;

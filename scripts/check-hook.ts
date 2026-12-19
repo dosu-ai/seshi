@@ -39,9 +39,13 @@ export const HOOK_ENTRIES = [
   "apps/seshi/src/main.ts",
   "apps/seshi/src/commands/hook.ts",
   "apps/seshi/src/commands/statusline.ts",
+  "integrations/antigravity/src/capture.ts",
   "integrations/claude-code/src/capture.ts",
   "integrations/codex/src/capture.ts",
+  "integrations/copilot-cli/src/capture.ts",
+  "integrations/droid/src/capture.ts",
   "integrations/cursor/src/local/capture.ts",
+  "integrations/devin/src/capture.ts",
   "integrations/opencode/src/capture.ts",
   "integrations/pi/src/capture.ts",
 ];

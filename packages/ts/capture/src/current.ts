@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tryReadJson, tryWritePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
@@ -60,6 +60,69 @@ export function readRecent(
     found.push(record as RecentPrompt);
   }
   return found.sort((a, b) => b.at.localeCompare(a.at));
+}
+
+/** A run's record (`HookResult.traced`): one file per run and session. */
+function tracedPrefix(paths: CapturePaths, agent: string, trace: string): string {
+  const key = createHash("sha256").update(trace).digest("hex").slice(0, 16);
+  return join(paths.traced, `${agent}-${key}-`);
+}
+
+/** How long a run's record is kept: longer than a run lasts. */
+const TRACED_KEEP_MS = 7 * 24 * 3600 * 1000;
+
+/** Records past which a hook prunes them itself: the uploader's sweep normally does. */
+const TRACED_MAX = 1000;
+
+export function writeTraced(
+  paths: CapturePaths,
+  record: { agent: string; trace: string; session_id: string; at: string },
+): boolean {
+  const session = createHash("sha256").update(record.session_id).digest("hex").slice(0, 16);
+  const file = `${tracedPrefix(paths, record.agent, record.trace)}${session}.json`;
+  const written = tryWritePrivateFile(file, JSON.stringify(record));
+  try {
+    if (readdirSync(paths.traced).length > TRACED_MAX) pruneTraced(paths, new Date(record.at));
+  } catch {}
+  return written;
+}
+
+/** Remove runs' records written more than a week before `now`: the uploader's, off the hooks'
+ * path. */
+export function pruneTraced(paths: CapturePaths, now: Date): void {
+  let names: string[];
+  try {
+    names = readdirSync(paths.traced);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const file = join(paths.traced, name);
+    const written = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+    if (written !== undefined && now.getTime() - written > TRACED_KEEP_MS) {
+      rmSync(file, { force: true });
+    }
+  }
+}
+
+/** More than one means the run's id does not tell its sessions apart. */
+export function readTraced(paths: CapturePaths, agent: string, trace: string): string[] {
+  const prefix = tracedPrefix(paths, agent, trace);
+  const dir = paths.traced;
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const found = new Set<string>();
+  for (const name of names) {
+    if (!join(dir, name).startsWith(prefix)) continue;
+    const record = tryReadJson(join(dir, name)) as { session_id?: unknown; trace?: unknown } | null;
+    if (typeof record?.session_id === "string" && record.trace === trace)
+      found.add(record.session_id);
+  }
+  return [...found];
 }
 
 export type CurrentBy = "focused" | "selected" | "prompt" | "recent";

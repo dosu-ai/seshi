@@ -182,6 +182,37 @@ describe("the credential for a purpose", () => {
     });
   });
 
+  it.each([200, 401])(
+    "discards an in-flight renewal after a new login, exchange status %i",
+    async (status) => {
+      const { oidc: _, ...base } = oidcProfile({
+        session: { issued_at: at(-70), expires_at: at(-10) },
+      });
+      const profile = { ...base, github: { url: "https://github.com", client_id: "Ov23li" } };
+      await logins.save(profile, { session: "expired", refresh: "alice-refresh" });
+      const fetch = async () => {
+        // Even two sign-ins stamped the same millisecond must be distinct generations.
+        await logins.save(
+          { ...profile, owner: "bob" },
+          { session: "bob-session", refresh: "bob-refresh", device: "bob-device" },
+        );
+        return status === 401
+          ? Response.json({ error: { code: "unauthorized" } }, { status })
+          : Response.json({
+              session_token: "alice-session",
+              expires_at: at(60),
+              owner: "alice",
+              role: "member",
+              scopes: ["sessions:read"],
+            });
+      };
+      await expect(credentialFor(options({ fetch }), SERVER, "read")).rejects.toThrow(NotSignedIn);
+      expect(logins.get(SERVER)?.owner).toBe("bob");
+      expect(await logins.secret(SERVER, "session")).toBe("bob-session");
+      expect(await logins.secret(SERVER, "refresh")).toBe("bob-refresh");
+    },
+  );
+
   it("renews a GitHub sign-in by exchanging the GitHub token again, and forgets one refused", async () => {
     const { oidc: _, ...base } = oidcProfile({
       session: { issued_at: at(-70), expires_at: at(-10) },
@@ -310,5 +341,27 @@ describe("the managed org key (fleet rollout)", () => {
     await expect(
       credentialFor(options({ ...managed(() => " \n"), ...user }), SERVER, "upload"),
     ).rejects.toThrow(/is empty/);
+  });
+
+  it("uses SESHI_TOKEN only when server matches normalized loopback SESHI_SERVER", async () => {
+    const loopbackEnv = {
+      SESHI_SERVER: "http://127.0.0.1:7300/",
+      SESHI_TOKEN: "seshi_local_tok",
+      SESHI_USER: "dev",
+    };
+    const matching = await credentialFor(
+      options({ env: loopbackEnv }),
+      "http://127.0.0.1:7300",
+      "read",
+    );
+    expect(matching.token).toBe("seshi_local_tok");
+    expect(matching.user).toBe("dev");
+
+    await expect(
+      credentialFor(options({ env: loopbackEnv }), "http://127.0.0.1:7301", "read"),
+    ).rejects.toBeInstanceOf(NotSignedIn);
+    await expect(
+      credentialFor(options({ env: loopbackEnv }), "https://seshi.example", "read"),
+    ).rejects.toBeInstanceOf(NotSignedIn);
   });
 });

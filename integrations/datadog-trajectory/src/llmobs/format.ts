@@ -583,7 +583,7 @@ export function datadogClaims(span: ReceivedSpan): Claims | undefined {
 
 export const DATADOG_SPANS: SpanAdapter = {
   sessionKey: (span: ReceivedSpan, _resource: SpanResource) => sessionOf(span) ?? span.traceId,
-  hasContent: (span) => hasContent(viewOf(span)),
+  content: (span) => (hasContent(viewOf(span)) ? "present" : "absent"),
   claims: (span) => datadogClaims(span),
   normalize: (span) => datadogPart(span),
   assemble: (parts, session) => assembleDatadogParts(parts, session),

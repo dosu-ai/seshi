@@ -85,6 +85,29 @@ describe("the tool-call pass over records (redact_tool_calls)", () => {
     expect(count).toBe(3);
   });
 
+  it("blanks the text an agent put in a user turn itself, keeping the person's", () => {
+    const turns = [
+      {
+        role: "user",
+        content: "<system-reminder>% git status\n## main</system-reminder>",
+        synthetic: true,
+      },
+      { role: "user", content: "Background task completed.\noutput: KEY=4", synthetic: true },
+      { role: "user", content: "a plain prompt" },
+      { role: "user", content: "", synthetic: true, omitted: 1 },
+    ] as unknown as NormalizedRecord[];
+    const { records: out, count } = redactToolCallRecords(turns);
+    expect(out.map((r) => (r as { content: string }).content)).toEqual([
+      TOOL_CALL_MARKER,
+      TOOL_CALL_MARKER,
+      "a plain prompt",
+      "",
+    ]);
+    expect(out[0]).toMatchObject({ synthetic: true });
+    expect(count).toBe(2);
+    expect(redactToolCallRecords(out).count).toBe(0);
+  });
+
   it("blanks everything a subagent's session said", () => {
     const { records: out } = redactToolCallRecords(records, { subagent: true });
     expect(out[1]).toMatchObject({ content: TOOL_CALL_MARKER });

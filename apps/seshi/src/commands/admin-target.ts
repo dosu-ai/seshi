@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { HttpSeshi } from "@seshi/client";
 import { findServerConfig } from "@seshi/config";
-import { accountCredential, openAccount, serverOf } from "../account/account";
+import { accountCredential, inspectAccount, openAccount, serverOf } from "../account/account";
 import { isServerless } from "../serverless/settings";
 import { USER_AGENT } from "../user-agent";
 import type { CommandContext } from "./index";
@@ -20,7 +20,7 @@ export interface AdminTargetArgs {
 }
 
 async function remote(ctx: CommandContext, server: string | undefined): Promise<AdminTarget> {
-  const account = openAccount(ctx);
+  const account = await openAccount(ctx);
   const url = serverOf(account, server) as string;
   const credential = await accountCredential(account, url, "read");
   return {
@@ -51,7 +51,7 @@ export async function adminTarget(
   const hint = () => {
     if (found.skipped !== undefined) ctx.stderr(SKIPPED_CONFIG_HINT);
   };
-  const account = openAccount(ctx);
+  const account = inspectAccount(ctx);
   if (isServerless(account.cli)) {
     hint();
     return { kind: "serverless" };

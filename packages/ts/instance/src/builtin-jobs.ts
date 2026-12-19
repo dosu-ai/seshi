@@ -200,6 +200,8 @@ export async function assembleOnce(
     onError: (archive, err) => {
       error ??= `session ${archive.slice(0, 12)}: ${err instanceof Error ? err.message : String(err)}`;
     },
+    // A metadata-only sender shows on its source's health as the receiver's refusals do.
+    onNoContent: (sourceId) => host.pipeline.health.count(sourceId, "rejected"),
   });
   return { report, ...(error ? { error } : {}) };
 }
@@ -222,6 +224,7 @@ export function assemblerJob(host: JobHost): Job {
           retouched: report.retouched,
           errors: report.errors,
           dropped: report.dropped,
+          empty: report.empty,
           ...report.outcomes,
         },
       };

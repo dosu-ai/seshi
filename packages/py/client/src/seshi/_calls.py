@@ -444,11 +444,20 @@ def search(request: m.SearchRequest) -> Call[m.SearchResults]:
 
 
 def sql(request: m.SqlRequest) -> Call[m.SqlResult]:
-    return Call("sql", _model(m.SqlResult), body=request.model_dump(exclude_none=True))
+    body = request.model_dump(by_alias=True, exclude_none=True)
+    return Call("sql", _model(m.SqlResult), body=body)
 
 
-def sql_schema(since: str | None, until: str | None) -> Call[m.SqlSchema]:
-    return Call("sqlSchema", _model(m.SqlSchema), query={"since": since, "until": until})
+def sql_schema(
+    since: str | None, until: str | None, as_: str | None = None, own_only: bool = False
+) -> Call[m.SqlSchema]:
+    query: dict[str, QueryValue] = {
+        "since": since,
+        "until": until,
+        "as": as_,
+        "own_only": own_only or None,
+    }
+    return Call("sqlSchema", _model(m.SqlSchema), query=query)
 
 
 def search_sessions(request: m.SessionListRequest) -> Call[m.SessionList]:
@@ -676,6 +685,36 @@ def delete_source(id: str, if_match: str | None) -> Call[m.SourceDeleted | None]
         "deleteAdminSource",
         read_answer,
         path_params={"id": id},
+        headers=_condition(if_match, False),
+    )
+
+
+def review_keys() -> Call[m.ReviewKeys]:
+    return Call("adminReviewKeys", _runtime_write(m.ReviewKeys))
+
+
+def put_review_key(
+    name: str, value: str, if_match: str | None, create: bool
+) -> Call[m.ReviewKeyWrite]:
+    return Call(
+        "putAdminReviewKey",
+        _runtime_write(m.ReviewKeyWrite, 200, 201),
+        path_params={"name": name},
+        body={"value": value},
+        headers=_condition(if_match, create),
+    )
+
+
+def delete_review_key(name: str, if_match: str | None) -> Call[m.ReviewKeyDeleted | None]:
+    def read_answer(answer: Answer) -> m.ReviewKeyDeleted | None:
+        if answer.status == 404 and error_code(answer.body) == "no_such_key":
+            return None
+        return _runtime_write(m.ReviewKeyDeleted)(answer)
+
+    return Call(
+        "deleteAdminReviewKey",
+        read_answer,
+        path_params={"name": name},
         headers=_condition(if_match, False),
     )
 

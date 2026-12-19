@@ -14,6 +14,7 @@ import {
   type Trace,
   type Visibility,
 } from "@seshi/model";
+import { redactedSessionId } from "@seshi/store";
 import { type Account, openAccount } from "../account/account";
 import {
   type Backend,
@@ -38,10 +39,11 @@ const USAGE = `usage: seshi sessions ls [--owner <id>] [--limit N] [--after <cur
                            (<session>: <format> <session-id>, format/session-id or owner/archive-id)
        seshi sessions show <format> <session-id> [--owner <id>] [--trace]
        seshi sessions export <format> <session-id> [--format seshi|letta|otlp|atif] [--hash <h>] [-o <file>] [--owner <id>]
-       seshi sessions rm <format> <session-id> [--owner <id>] [--yes]
+       seshi sessions rm <format> <session-id> [--owner <id>] [--purge] [--yes]
        seshi sessions visibility <format> <session-id> org|owner [--owner <id>]
-       (each also takes --server <url> and --json; in serverless mode, ls, show and export
-        take --include-private to read others' owner-only sessions too)`;
+       (each also takes --server <url> and --json)
+       In serverless mode, ls, read, show and export take --include-private.
+       For recent, --include-private requires search.scope = "all".`;
 
 const OPTIONS = {
   server: { type: "string" },
@@ -55,6 +57,7 @@ const OPTIONS = {
   hash: { type: "string" },
   output: { type: "string", short: "o" },
   yes: { type: "boolean", short: "y" },
+  purge: { type: "boolean" },
   "include-private": { type: "boolean" },
   agent: { type: "string" },
   repo: { type: "string" },
@@ -90,6 +93,7 @@ interface Values {
   hash?: string;
   output?: string;
   yes?: boolean;
+  purge?: boolean;
   agent?: string;
   repo?: string;
   branch?: string;
@@ -159,6 +163,12 @@ function when(iso: string): string {
 
 const activeAt = (m: SessionMetadata) => m.active_at ?? m.updated_at;
 const refOf = (format: string, id: string) => `${format}/${id}`;
+const displayRef = (m: SessionMetadata) =>
+  m.status === "redacted" &&
+  /^[0-9a-f]{64}$/.test(m.archive_id) &&
+  m.session_id === redactedSessionId(m.archive_id)
+    ? `${m.owner}/${m.archive_id}`
+    : refOf(m.format, m.session_id);
 
 function listLines(
   page: SessionsPage,
@@ -190,9 +200,7 @@ function listLines(
         rows.push({ m: c, child: true });
     }
   }
-  const refs = rows.map(
-    ({ m, child }) => `${child ? "  └ " : ""}${printable(refOf(m.format, m.session_id))}`,
-  );
+  const refs = rows.map(({ m, child }) => `${child ? "  └ " : ""}${printable(displayRef(m))}`);
   const width = Math.min(60, Math.max(...refs.map((r) => r.length)));
   const sessions = rows.filter((r) => !r.m.parent_session_id).length;
   const counted = [
@@ -416,10 +424,11 @@ async function recent(
       },
     },
   );
+  const prefix = ctx.env.SESHI_NO_SYSTEM_CONFIG === "1" ? "seshi local" : "seshi";
   emit(ctx, json, list, () => [
     `sessions overlapping ${list.window.since} → ${list.window.until ?? "now"}, newest first:`,
     ...summaryLines(list).map((l) =>
-      l.startsWith("after: ") ? `more: seshi sessions recent --after ${l.slice(7)}` : l,
+      l.startsWith("after: ") ? `more: ${prefix} sessions recent --after ${l.slice(7)}` : l,
     ),
   ]);
   return EXIT.ok;
@@ -615,9 +624,16 @@ async function confirmDelete(
   if (values.yes) return confirmation;
   const name = deleteName(ref, values);
   if (!ctx.terminal || !ctx.tty?.stdin) {
-    throw new UsageError(`deleting ${name} cannot be undone: add --yes`);
+    throw new UsageError(
+      values.purge
+        ? `purging ${name} deletes every version of its objects and cannot be undone: add --yes`
+        : `deleting ${name} tombstones the session and removes its traces; on a versioned bucket, old versions remain unless a lifecycle rule expires them: add --yes`,
+    );
   }
-  const yes = await confirm(ctx, `Delete ${name}? Its traces are removed and it cannot be undone.`);
+  const question = values.purge
+    ? `Purge ${name}? Every version and delete marker of its objects will be permanently deleted and cannot be undone.`
+    : `Delete ${name}? Its traces are tombstoned. On a versioned bucket, old versions remain unless a lifecycle rule expires them.`;
+  const yes = await confirm(ctx, question);
   return yes ? confirmation : null;
 }
 
@@ -630,16 +646,40 @@ async function rm(
   style: Style,
 ) {
   const name = deleteName(ref, values);
-  const result = await backend.tombstone(
-    ref.format,
-    ref.sessionId,
-    values.owner ? { owner: values.owner } : {},
-  );
+  const ownerOpt = values.owner ? { owner: values.owner } : {};
+  if (values.purge) {
+    const result = await backend.purge(ref.format, ref.sessionId, ownerOpt);
+    if (!result) throw new Refused(EXIT.notFound, "not_found", `no session ${name}`);
+    const advice = "If the session was still being uploaded, rerun --purge once uploads stop.";
+    emit(ctx, json, { format: ref.format, session_id: ref.sessionId, ...result, advice }, () => [
+      result.versions_removed > 0
+        ? `${style.status("Purged", "success")} ${name} (${result.removed} object(s), ${result.versions_removed} version(s) removed).`
+        : `${style.status("Purged", "success")} ${name} (${result.removed} object(s) removed).`,
+      style.muted(advice),
+    ]);
+    return EXIT.ok;
+  }
+  const result = await backend.tombstone(ref.format, ref.sessionId, ownerOpt);
   if (!result) throw new Refused(EXIT.notFound, "not_found", `no session ${name}`);
-  emit(ctx, json, { format: ref.format, session_id: ref.sessionId, ...result }, () => [
+  // --yes skips the prompt that mentions old versions, so the result says it too.
+  const advice = rmAdvice(backend);
+  const out = { format: ref.format, session_id: ref.sessionId, ...result };
+  emit(ctx, json, advice ? { ...out, advice } : out, () => [
     `${style.status("Deleted", "success")} ${name} (${result.removed} object(s) removed).`,
+    ...(advice ? [style.muted(advice)] : []),
   ]);
   return EXIT.ok;
+}
+
+/** What plain `rm` leaves behind, for its success output. A `file://` store keeps no old versions,
+ * and only `s3://` stores support `--purge`. */
+export function rmAdvice(backend: Pick<Backend, "mode" | "where">): string | undefined {
+  const remain = "On a versioned bucket, old versions remain unless a lifecycle rule expires them.";
+  if (backend.mode === "server") return remain;
+  if (backend.where.startsWith("file://")) return undefined;
+  if (backend.where.startsWith("s3://"))
+    return `${remain} An admin can erase them now with --purge.`;
+  return remain;
 }
 
 /** Who may read a session of `visibility`, said for the backend's mode. */
@@ -714,6 +754,7 @@ export async function run(ctx: CommandContext): Promise<number> {
   let account: Account | undefined;
   let backend: Backend | undefined;
   try {
+    if (values.purge && sub !== "rm") throw new UsageError("--purge is for sessions rm");
     let ref: { format: string; sessionId: string; rest: string[] } | undefined;
     let named: SessionRef | undefined;
     if (sub === "ls" || sub === "list" || sub === "recent") {
@@ -736,9 +777,10 @@ export async function run(ctx: CommandContext): Promise<number> {
       confirmed = await confirmDelete(ctx, ref as NonNullable<typeof ref>, values);
       if (confirmed === null) return fail(ctx, json, EXIT.failure, "cancelled", "nothing deleted");
     }
-    account = openAccount(ctx);
+    account = await openAccount(ctx);
     const style = await styleFor(ctx, { json, theme: account.cli.theme });
     const server = {
+      indexedQuery: sub === "recent",
       ...(values.server ? { server: values.server } : {}),
       ...(values["include-private"] ? { includePrivate: true } : {}),
     };
@@ -746,7 +788,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       ctx,
       account,
       confirmed
-        ? { ...server, purpose: "delete", confirmed }
+        ? { ...server, purpose: "delete", confirmed, ...(values.purge ? { purge: true } : {}) }
         : { ...server, purpose: values.owner ? "read_others" : "read" },
     );
     switch (sub) {

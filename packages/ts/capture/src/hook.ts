@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { appendFileSync, rmSync, utimesSync } from "node:fs";
+import { appendFileSync, closeSync, openSync, readSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import {
   type CaptureAgent,
@@ -10,7 +10,7 @@ import {
   hookHandler,
   keptSessionDir,
 } from "@seshi/kit";
-import { writeRecent } from "./current";
+import { writeRecent, writeTraced } from "./current";
 import { writePrivateFile } from "./files";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
@@ -34,6 +34,8 @@ export interface HookRun {
   host: CaptureHost;
   paths: CapturePaths;
   now?: Date;
+  /** Another copy of seshi's hooks just made the same call: answer, but capture nothing again. */
+  copy?: boolean;
 }
 
 export interface HookOutcome {
@@ -66,8 +68,9 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
   if (!handler) {
     return { spooled: [], skipped: [], ignored: `${run.agent.name} has no '${run.event}' hook` };
   }
-  const result = handler.parse(run.payload, run.host);
-  if (result.ignored) return { spooled: [], skipped: [], ignored: result.ignored };
+  const parsed = handler.parse(run.payload, run.host);
+  if (parsed.ignored) return { spooled: [], skipped: [], ignored: parsed.ignored };
+  const result = run.copy ? { ...parsed, captures: [], toolResult: undefined } : parsed;
   const outcome: HookOutcome = { spooled: [], skipped: [] };
   if (result.exportEnv) {
     const lines = Object.entries(result.exportEnv.vars)
@@ -81,6 +84,13 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       agent: run.agent.name,
       session_id: result.active.session_id,
       cwd: result.active.cwd,
+      at: (run.now ?? new Date()).toISOString(),
+    });
+  }
+  if (result.traced) {
+    writeTraced(run.paths, {
+      agent: run.agent.name,
+      ...result.traced,
       at: (run.now ?? new Date()).toISOString(),
     });
   }
@@ -103,9 +113,10 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
         ...(error !== undefined ? { rulesError: error } : {}),
         place,
         ...stateFacts(state, run.agent.name, known, now, capture.parent_session_id),
-        seen: otherFolders(state, run.agent.name, known, cwd, capture.parent_session_id).map(
-          placeOf,
-        ),
+        seen: [
+          ...otherFolders(state, run.agent.name, known, cwd, capture.parent_session_id),
+          ...(capture.folders ?? []).filter((f) => f !== cwd),
+        ].map(placeOf),
       },
       run.host.platform,
     );
@@ -147,8 +158,10 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
             agent: run.agent.name,
             session_id: capture.session_id,
             cwd: capture.cwd,
+            ...(capture.folders?.length ? { folders: capture.folders } : {}),
             ...(capture.transcript_path ? { transcript_path: capture.transcript_path } : {}),
             ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
+            ...(capture.parent_stand_in ? { parent_stand_in: true as const } : {}),
             ...(decision.excluded
               ? {
                   excluded: {
@@ -181,7 +194,9 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
         session_id: capture.session_id,
         ...(path ? { transcript_path: path } : {}),
         ...(capture.cwd ? { cwd: capture.cwd } : {}),
+        ...(capture.folders?.length ? { folders: capture.folders } : {}),
         ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
+        ...(capture.parent_stand_in ? { parent_stand_in: true as const } : {}),
         ...(capture.final ? { final: true } : {}),
         ...(commit ? { commit } : {}),
         ...(capture.harness_version ? { harness_version: capture.harness_version } : {}),
@@ -244,7 +259,7 @@ async function keep(
   }
   let read: Awaited<ReturnType<NonNullable<HookCapture["read"]>>>;
   try {
-    read = await (capture.read as NonNullable<HookCapture["read"]>)();
+    read = await (capture.read as NonNullable<HookCapture["read"]>)(() => keptHead(path));
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     outcome.problems = [
@@ -253,12 +268,27 @@ async function keep(
     ];
     return undefined;
   }
+  if (read === undefined) return path;
   writePrivateFile(path, read.transcript);
   if (read.changedMs !== undefined) {
     const changed = new Date(read.changedMs);
     utimesSync(path, changed, changed);
   }
   return path;
+}
+
+/** The start of seshi's copy, which tells what it was built from; undefined without one. */
+function keptHead(path: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(64 * 1024);
+    return buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 /** Remove seshi's copy of a session it was handed whole, and whatever its hooks kept beside it
@@ -297,8 +327,10 @@ function respoolPausedSession(
       agent: run.agent.name,
       session_id: capture.session_id,
       ...(capture.cwd ? { cwd: capture.cwd } : {}),
+      ...(capture.folders?.length ? { folders: capture.folders } : {}),
       ...(capture.transcript_path ? { transcript_path: capture.transcript_path } : {}),
       ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
+      ...(capture.parent_stand_in ? { parent_stand_in: true as const } : {}),
     },
     now,
   );

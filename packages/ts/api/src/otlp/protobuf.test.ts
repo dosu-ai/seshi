@@ -1,9 +1,11 @@
-import { readExportRequest } from "@seshi/formats";
+import { readExportRequest, readLogsExportRequest } from "@seshi/formats";
 import { describe, expect, it } from "vitest";
 import {
   decodeExportRequest,
+  decodeLogsExportRequest,
   encodeExportRequest,
   encodeExportResponse,
+  encodeLogsExportRequest,
   encodeStatus,
   MAX_DEPTH,
   ProtobufError,
@@ -176,5 +178,69 @@ describe("encoding answers", () => {
 
   it("writes a google.rpc.Status", () => {
     expect(encodeStatus(3, "bad")).toEqual(bytes(0x08, 0x03, 0x12, 0x03, 0x62, 0x61, 0x64));
+  });
+});
+
+describe("decodeLogsExportRequest", () => {
+  it("reads what an exporter encodes as the JSON mapping reads", () => {
+    const str = (key: string, value: string) => ({ key, value: { stringValue: value } });
+    const fixture = {
+      resourceLogs: [
+        {
+          resource: { attributes: [str("service.name", "claude-code")] },
+          scopeLogs: [
+            {
+              scope: { name: "com.anthropic.claude_code.events", version: "2.1.340" },
+              logRecords: [
+                {
+                  timeUnixNano: "1793527200000000000",
+                  observedTimeUnixNano: "1793527200000000001",
+                  body: { stringValue: "claude_code.api_request" },
+                  attributes: [
+                    str("session.id", "s-1"),
+                    { key: "input_tokens", value: { intValue: "1200" } },
+                    { key: "cost_usd", value: { doubleValue: 0.0123 } },
+                    { key: "nested", value: { kvlistValue: { values: [str("a", "b")] } } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const decoded = decodeLogsExportRequest(encodeLogsExportRequest(fixture));
+    expect(readLogsExportRequest(decoded)).toEqual(readLogsExportRequest(fixture));
+  });
+
+  it("reads a hand-encoded record with its event name, ids and an unknown field", () => {
+    const record = [
+      [0x09, 1, 0, 0, 0, 0, 0, 0, 0], // time_unix_nano (1, fixed64) = 1
+      [0x10, 17], // severity_number (2) = ERROR
+      [0x1a, 5, ...Buffer.from("ERROR")], // severity_text (3)
+      [0x4a, 16, ...TRACE], // trace_id (9)
+      [0x52, 8, ...SPAN], // span_id (10)
+      [0x98, 0x06, 0x01], // field 99 (unknown), varint 1: skipped
+      [0x62, 1, 0x65], // event_name (12) = "e"
+    ].flat();
+    const scopeLogs = [0x12, record.length, ...record]; // log_records (2)
+    const resourceLogs = [0x12, scopeLogs.length, ...scopeLogs]; // scope_logs (2)
+    const decoded = decodeLogsExportRequest(bytes(0x0a, resourceLogs.length, resourceLogs));
+    expect(decoded.resourceLogs[0]).toMatchObject({
+      scopeLogs: [
+        {
+          logRecords: [
+            {
+              timeUnixNano: "1",
+              severityNumber: 17,
+              severityText: "ERROR",
+              traceId: Buffer.from(TRACE).toString("hex"),
+              spanId: Buffer.from(SPAN).toString("hex"),
+              eventName: "e",
+            },
+          ],
+        },
+      ],
+    });
   });
 });

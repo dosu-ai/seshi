@@ -57,6 +57,7 @@ export type {
   RedeemResult,
   ReloadReport,
   ReviewDecision,
+  ReviewKeyView,
   RuntimeConfigStatus,
   RuntimeHere,
   RuntimeInstance,

@@ -162,9 +162,9 @@ function count(n: number | undefined): number {
 }
 
 /** The formats whose usage is Anthropic's own: `input_tokens` leaves out the tokens read from and
- * written to the cache. OpenAI's (Codex), the OpenTelemetry GenAI conventions' (OTLP sources, the
+ * written to the cache (pi counts every provider's calls that way). OpenAI's (Codex), the OpenTelemetry GenAI conventions' (OTLP sources, the
  * Claude Console) and Datadog's count them inside `input_tokens`. */
-const CACHE_APART_FORMATS: ReadonlySet<string> = new Set(["claude-code"]);
+const CACHE_APART_FORMATS: ReadonlySet<string> = new Set(["claude-code", "pi"]);
 
 /** Whether `usage`'s `input_tokens` counts its cache reads and writes, for a call recorded in
  * `format`. Input smaller than the cache tokens cannot hold them, whatever the format says; with
@@ -252,11 +252,14 @@ function epoch(value: string | undefined): number | undefined {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
-/** What `call` cost in USD, at the prices in effect when it started and the speed it ran at;
- * `undefined` when its model is not in the table, it records no tokens, or it ran at a speed
- * with no known price (`speedMultiplier`). `format` is the trace's: it says how its usage counts
- * cached tokens. */
+/** What `call` cost in USD: the cost its source reported (`cost_usd`) when there is one, else
+ * worked out at the prices in effect when it started and the speed it ran at; `undefined` when
+ * its model is not in the table, it records no tokens, or it ran at a speed with no known price
+ * (`speedMultiplier`). `format` is the trace's: it says how its usage counts cached tokens. */
 export function callCost(call: LlmCall, format?: string): number | undefined {
+  if (typeof call.cost_usd === "number" && Number.isFinite(call.cost_usd) && call.cost_usd >= 0) {
+    return call.cost_usd;
+  }
   if (typeof call.model !== "string" || call.model === "" || call.usage === undefined) {
     return undefined;
   }

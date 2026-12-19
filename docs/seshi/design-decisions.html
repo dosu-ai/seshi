@@ -725,8 +725,8 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
       <div class="body">
         <h3>How <code>seshi login</code> works</h3>
         <dl>
-          <dt>With an IdP</dt><dd>The CLI is registered in the IdP as a public client. It uses the device authorization flow (a code to enter in the browser), or the browser with PKCE and a local redirect where the device flow is not allowed. It keeps the IdP refresh token in the OS keychain and exchanges ID tokens for seshi tokens (<a href="#identity">X5.2</a>). Server config: <code>[auth.oidc] issuer</code>, <code>client_id</code>, <code>owner_claim</code>, <code>admin_group</code>.</dd>
-          <dt>Without one</dt><dd><code>seshi login --key &lt;org key&gt;</code> stores the org key in the keychain. The username is resolved as Trajectory does it: <code>SESHI_USER</code>, then <code>user</code> in the CLI config, then git <code>user.email</code>, then the OS user name (<a href="#identity">X5.12</a>).</dd>
+          <dt>With an IdP</dt><dd>The CLI is registered in the IdP as a public client. It uses the device authorization flow (a code to enter in the browser), or the browser with PKCE and a local redirect where the device flow is not allowed. It keeps the IdP refresh token with the CLI credentials and exchanges ID tokens for seshi tokens (<a href="#identity">X5.2</a>). Server config: <code>[auth.oidc] issuer</code>, <code>client_id</code>, <code>owner_claim</code>, <code>admin_group</code>.</dd>
+          <dt>Without one</dt><dd><code>seshi login --key &lt;org key&gt;</code> stores the org key with the CLI credentials. The username is resolved as Trajectory does it: <code>SESHI_USER</code>, then <code>user</code> in the CLI config, then git <code>user.email</code>, then the OS user name (<a href="#identity">X5.12</a>).</dd>
           <dt>Either way</dt><dd><code>GET /v1/auth/config</code> tells the CLI which mode the server uses, so <code>seshi login --server &lt;url&gt;</code> picks the right flow.</dd>
           <dt>To check</dt><dd>That Okta, Entra and Google each allow the device flow with the <code>openid email profile</code> scopes for this kind of client.</dd>
         </dl>
@@ -1424,8 +1424,8 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
         <h3>Which Cursor key</h3>
         <dl>
           <dt>Ownership</dt><dd>Settled by <a href="#identity">X5.4</a>: sessions belong to the source's service account, whichever key it uses. No Cursor endpoint names the user who started an agent, so there is no person claim to record.</dd>
-          <dt>Options</dt><dd><ul><li>A user API key: only that user's agents, so one source per user, which is also the only way to tell whose agents they are.</li><li>A service account key: possibly the whole team. Both key types work with the SDK; Team Admin keys do not.</li></ul></dd>
-          <dt>To check</dt><dd>Whether a service account key lists all team agents.</dd>
+          <dt>Options</dt><dd><ul><li>A user API key: only that user's agents, so one source per user, which is also the only way to tell whose agents they are.</li><li>A service account key: only the agents that service account started, not the team's. Both key types work with the SDK; Team Admin keys do not.</li></ul></dd>
+          <dt>Cursor's docs</dt><dd><code>GET /v1/agents</code> lists the authenticated user's agents (<a href="https://cursor.com/docs/cloud-agent/api/endpoints">API reference</a>), so a <a href="https://cursor.com/docs/account/enterprise/service-accounts">service account</a>'s key lists only its own agents. Not checked against the live API.</dd>
         </dl>
       </div>
     </div>
@@ -1484,7 +1484,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
       <div class="body">
         <h3>How the CLI signs in</h3>
         <dl>
-          <dt>Detail</dt><dd>With an IdP, <code>seshi login</code> runs the device flow (or browser with PKCE), keeps the IdP refresh token for interactive commands, and gets a device token for unattended uploads (it writes, and reads only its owner's sessions) (<a href="#identity">X5.7</a>). Without one, <code>seshi login --key</code> stores the org key and the uploader uses it with the resolved username (<a href="#identity">X5.12</a>). Credentials go in the OS keychain, falling back to a 0600 file in <code>~/.config/seshi/</code>.</dd>
+          <dt>Detail</dt><dd>With an IdP, <code>seshi login</code> runs the device flow (or browser with PKCE), keeps the IdP refresh token for interactive commands, and gets a device token for unattended uploads (it writes, and reads only its owner's sessions) (<a href="#identity">X5.7</a>). Without one, <code>seshi login --key</code> stores the org key and the uploader uses it with the resolved username (<a href="#identity">X5.12</a>). Credentials go in <code>~/.config/seshi/credentials.json</code> (plaintext, 0600). <code>keychain = true</code> opts in to the OS keychain with file fallback.</dd>
         </dl>
       </div>
     </div>
@@ -1882,6 +1882,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
 <section id="log">
   <h2>Change log</h2>
   <ul class="log">
+    <li><b>8 Dec 2026.</b> F7.3: per Cursor's docs, a key lists only its own account's agents, so a service account's key does not list the team's. Not checked against the live API.</li>
     <li><b>25 Nov 2026.</b> F10.6–F10.12 agreed: an optional shared search index on LanceDB for servers, written by the worker and read by every API instance, carried only by the server build (the image and the <code>seshi-server-linux-*</code> archives). SQLite stays the default and serverless always uses it.</li>
     <li><b>20 Nov 2026.</b> X5.10: being a session's owner is enough to read it, as to share it. A device token reads, lists, exports and searches its owner's own sessions without a read scope, and still nothing of anyone else's.</li>
     <li><b>15 Nov 2026.</b> After a security review: a repo&#39;s <code>.seshi/config.toml</code> can only narrow visibility, never widen it (X5.10, F9.5); a session&#39;s retraction hash is set only by the write that creates it (F9.7); only <code>seshi serve</code> reads <code>./seshi.toml</code> without <code>--config</code>.</li>

@@ -1,0 +1,1765 @@
+{
+ "session": {
+  "id": "sustaining-vanadium",
+  "working_directory": "/private/Users/dev/code/calc",
+  "backend_type": "windsurf",
+  "model": "swe-2-flash-medium",
+  "agent_mode": "autonomous",
+  "created_at": 1796776893,
+  "last_activity_at": 1796777070,
+  "title": "Session capture status",
+  "main_chain_id": 45,
+  "workspace_dirs": "[]",
+  "hidden": 0
+ },
+ "message_nodes": [
+  {
+   "node_id": 0,
+   "parent_node_id": null,
+   "chat_message": {
+    "message_id": "051fb31d-48d5-41d3-afae-d2959b5658a6",
+    "role": "system",
+    "content": "<system_info>\nThe following information is automatically generated context about your current environment.\nCurrent workspace directories:\n  /private/Users/dev/code/calc (cwd)\n\nPlatform: macos\nOS Version: Darwin 25.5.0\nToday's date: Tuesday, 2026-12-08\n</system_info>",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "affogato/cog-context": {
+       "key": "workspace/context"
+      }
+     },
+     "created_at": "2026-12-09T00:41:15.194280Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 1,
+   "parent_node_id": 0,
+   "chat_message": {
+    "message_id": "eb842c81-c903-4fd8-8709-b1f27fe5cd74",
+    "role": "user",
+    "content": "<!-- written by seshi capture install; seshi capture uninstall removes it -->\n\n# Session Capture\n\nseshi uploads this session to the team's session store as it happens. The user controls it.\nIn each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in\nCodex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,\n`devin` in Devin CLI.\n\n- Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is\n  uploaded, and what was already uploaded is retracted from the session store.\n- On: run `seshi capture on --session --agent <agent>`. The session is uploaded again from\n  its start.\n- Status, or no word after the command: run `seshi capture status --session --agent <agent>`\n  and tell the user what it says.\n- Share (or \"share this session\"): run `seshi share --session --agent <agent>`. Every\n  member of the team may then read the session, and its subagents'.\n- Unshare: run `seshi unshare --session --agent <agent>`. Only its owner (and admins) may\n  read it again.\n\n`--session` with no id means this session. seshi knows it in Claude Code (`SESHI_SESSION_ID`,\nwhich its SessionStart hook sets), in Codex (`CODEX_THREAD_ID`), in Copilot CLI\n(`COPILOT_AGENT_SESSION_ID`) and in Devin CLI (`DEVIN_TRACEPARENT`, which its SessionStart hook\nrecords). Elsewhere it is the one session of that agent seen in the\ncurrent folder in the past day, so in a session that has not finished a turn yet seshi may not\nknow it: say so. When seshi answers that more than one ran\nhere, show the user the sessions it lists and ask which, then run the command again with\n`--session <id>`.\n\nIn Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is `$session-capture` with `off`,\n`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build,\nAntigravity and Devin CLI),\nseshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.\nAfter off, on or status, run `seshi capture status --session --agent <agent>`, which only\nreads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's\nanswer (shared, or why not), so say in one sentence that seshi's hook took the request, without\nsaying whether it worked.\n\nShare and unshare change the session in the session store, so they need the network. Until its\nfirst turn has finished, seshi has not uploaded the session and says so: tell the user to ask\nagain after this turn. Off and on write seshi's state folder (`~/.local/state/seshi`, outside\nthe workspace). A sandbox blocks both. In a sandbox, run the command with escalated permissions,\nsaying it changes Session Capture for this session (or who may read it), and let the user\napprove it. If that is refused, tell the user to type the command as a message of its own\n(`$session-capture off`, `$session-capture share`, … in Codex; `/session-capture off`, `/session-capture share`, … in\nGrok Build), or to run it in a terminal.\n\nReport the command's output to the user in one or two sentences. Do not run any other seshi\ncommand unless the user asks for it. status",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": true,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "chisel/acp-content-blocks": [
+       {
+        "type": "text",
+        "text": "/session-capture status\n"
+       }
+      ],
+      "chisel/client-message-id": "5da26f66-8cf8-408e-a168-d5610c08f26a"
+     },
+     "created_at": "2026-12-09T00:41:33.212587Z",
+     "from_event_id": "d898f4f2-2607-4d51-826c-0b37173dbdea",
+     "telemetry": {
+      "source": "user",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 2,
+   "parent_node_id": null,
+   "chat_message": {
+    "message_id": "1be0f4f9-8d86-4e50-b8fc-ba7c5ab7e19f",
+    "role": "system",
+    "content": "(Devin's system prompt, part 513)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "barista/cross_session_stable": true,
+      "barista/shared_base": true
+     },
+     "created_at": "2026-12-09T00:41:15.193702Z",
+     "telemetry": {
+      "source": "sysprompt",
+      "operation": "normal"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 3,
+   "parent_node_id": 2,
+   "chat_message": {
+    "message_id": "838c95ae-aaa0-41ee-bbbc-85d5340b6462",
+    "role": "system",
+    "content": "(Devin's system prompt, part 1)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:41:15.156865Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 4,
+   "parent_node_id": 3,
+   "chat_message": {
+    "message_id": "7c31def1-211e-4faf-af99-daf989586132",
+    "role": "system",
+    "content": "(Devin's system prompt, part 647)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:41:15.193934Z",
+     "telemetry": {
+      "source": "sysprompt",
+      "operation": "subagent_profiles"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 5,
+   "parent_node_id": 4,
+   "chat_message": {
+    "message_id": "7522c019-7855-45a2-8d98-b04297afb97d",
+    "role": "system",
+    "content": "(Devin's system prompt, part 46)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:41:15.193912Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 6,
+   "parent_node_id": 5,
+   "chat_message": {
+    "message_id": "051fb31d-48d5-41d3-afae-d2959b5658a6",
+    "role": "system",
+    "content": "<system_info>\nThe following information is automatically generated context about your current environment.\nCurrent workspace directories:\n  /private/Users/dev/code/calc (cwd)\n\nPlatform: macos\nOS Version: Darwin 25.5.0\nToday's date: Tuesday, 2026-12-08\n</system_info>",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "affogato/cog-context": {
+       "key": "workspace/context"
+      }
+     },
+     "created_at": "2026-12-09T00:41:15.194280Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": null,
+    "extensions": {
+     "compact/prior_node_ids": [
+      0
+     ]
+    }
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 7,
+   "parent_node_id": 6,
+   "chat_message": {
+    "message_id": "eb842c81-c903-4fd8-8709-b1f27fe5cd74",
+    "role": "user",
+    "content": "<!-- written by seshi capture install; seshi capture uninstall removes it -->\n\n# Session Capture\n\nseshi uploads this session to the team's session store as it happens. The user controls it.\nIn each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in\nCodex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,\n`devin` in Devin CLI.\n\n- Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is\n  uploaded, and what was already uploaded is retracted from the session store.\n- On: run `seshi capture on --session --agent <agent>`. The session is uploaded again from\n  its start.\n- Status, or no word after the command: run `seshi capture status --session --agent <agent>`\n  and tell the user what it says.\n- Share (or \"share this session\"): run `seshi share --session --agent <agent>`. Every\n  member of the team may then read the session, and its subagents'.\n- Unshare: run `seshi unshare --session --agent <agent>`. Only its owner (and admins) may\n  read it again.\n\n`--session` with no id means this session. seshi knows it in Claude Code (`SESHI_SESSION_ID`,\nwhich its SessionStart hook sets), in Codex (`CODEX_THREAD_ID`), in Copilot CLI\n(`COPILOT_AGENT_SESSION_ID`) and in Devin CLI (`DEVIN_TRACEPARENT`, which its SessionStart hook\nrecords). Elsewhere it is the one session of that agent seen in the\ncurrent folder in the past day, so in a session that has not finished a turn yet seshi may not\nknow it: say so. When seshi answers that more than one ran\nhere, show the user the sessions it lists and ask which, then run the command again with\n`--session <id>`.\n\nIn Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is `$session-capture` with `off`,\n`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build,\nAntigravity and Devin CLI),\nseshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.\nAfter off, on or status, run `seshi capture status --session --agent <agent>`, which only\nreads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's\nanswer (shared, or why not), so say in one sentence that seshi's hook took the request, without\nsaying whether it worked.\n\nShare and unshare change the session in the session store, so they need the network. Until its\nfirst turn has finished, seshi has not uploaded the session and says so: tell the user to ask\nagain after this turn. Off and on write seshi's state folder (`~/.local/state/seshi`, outside\nthe workspace). A sandbox blocks both. In a sandbox, run the command with escalated permissions,\nsaying it changes Session Capture for this session (or who may read it), and let the user\napprove it. If that is refused, tell the user to type the command as a message of its own\n(`$session-capture off`, `$session-capture share`, … in Codex; `/session-capture off`, `/session-capture share`, … in\nGrok Build), or to run it in a terminal.\n\nReport the command's output to the user in one or two sentences. Do not run any other seshi\ncommand unless the user asks for it. status",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": true,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "chisel/acp-content-blocks": [
+       {
+        "type": "text",
+        "text": "/session-capture status\n"
+       }
+      ],
+      "chisel/client-message-id": "5da26f66-8cf8-408e-a168-d5610c08f26a"
+     },
+     "created_at": "2026-12-09T00:41:33.212587Z",
+     "from_event_id": "d898f4f2-2607-4d51-826c-0b37173dbdea",
+     "telemetry": {
+      "source": "user",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": null,
+    "extensions": {
+     "compact/prior_node_ids": [
+      1
+     ]
+    }
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 8,
+   "parent_node_id": null,
+   "chat_message": {
+    "message_id": "1be0f4f9-8d86-4e50-b8fc-ba7c5ab7e19f",
+    "role": "system",
+    "content": "(Devin's system prompt, part 513)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "barista/cross_session_stable": true,
+      "barista/shared_base": true
+     },
+     "created_at": "2026-12-09T00:41:15.193702Z",
+     "telemetry": {
+      "source": "sysprompt",
+      "operation": "normal"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 9,
+   "parent_node_id": 8,
+   "chat_message": {
+    "message_id": "838c95ae-aaa0-41ee-bbbc-85d5340b6462",
+    "role": "system",
+    "content": "(Devin's system prompt, part 1)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:41:15.156865Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 10,
+   "parent_node_id": 9,
+   "chat_message": {
+    "message_id": "7c31def1-211e-4faf-af99-daf989586132",
+    "role": "system",
+    "content": "(Devin's system prompt, part 647)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:41:15.193934Z",
+     "telemetry": {
+      "source": "sysprompt",
+      "operation": "subagent_profiles"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 11,
+   "parent_node_id": 10,
+   "chat_message": {
+    "message_id": "7522c019-7855-45a2-8d98-b04297afb97d",
+    "role": "system",
+    "content": "(Devin's system prompt, part 46)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:41:15.193912Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 12,
+   "parent_node_id": 11,
+   "chat_message": {
+    "message_id": "051fb31d-48d5-41d3-afae-d2959b5658a6",
+    "role": "system",
+    "content": "<system_info>\nThe following information is automatically generated context about your current environment.\nCurrent workspace directories:\n  /private/Users/dev/code/calc (cwd)\n\nPlatform: macos\nOS Version: Darwin 25.5.0\nToday's date: Tuesday, 2026-12-08\n</system_info>",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "affogato/cog-context": {
+       "key": "workspace/context"
+      }
+     },
+     "created_at": "2026-12-09T00:41:15.194280Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": null,
+    "extensions": {
+     "compact/prior_node_ids": [
+      0
+     ]
+    }
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 13,
+   "parent_node_id": 12,
+   "chat_message": {
+    "message_id": "eb842c81-c903-4fd8-8709-b1f27fe5cd74",
+    "role": "user",
+    "content": "<!-- written by seshi capture install; seshi capture uninstall removes it -->\n\n# Session Capture\n\nseshi uploads this session to the team's session store as it happens. The user controls it.\nIn each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in\nCodex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,\n`devin` in Devin CLI.\n\n- Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is\n  uploaded, and what was already uploaded is retracted from the session store.\n- On: run `seshi capture on --session --agent <agent>`. The session is uploaded again from\n  its start.\n- Status, or no word after the command: run `seshi capture status --session --agent <agent>`\n  and tell the user what it says.\n- Share (or \"share this session\"): run `seshi share --session --agent <agent>`. Every\n  member of the team may then read the session, and its subagents'.\n- Unshare: run `seshi unshare --session --agent <agent>`. Only its owner (and admins) may\n  read it again.\n\n`--session` with no id means this session. seshi knows it in Claude Code (`SESHI_SESSION_ID`,\nwhich its SessionStart hook sets), in Codex (`CODEX_THREAD_ID`), in Copilot CLI\n(`COPILOT_AGENT_SESSION_ID`) and in Devin CLI (`DEVIN_TRACEPARENT`, which its SessionStart hook\nrecords). Elsewhere it is the one session of that agent seen in the\ncurrent folder in the past day, so in a session that has not finished a turn yet seshi may not\nknow it: say so. When seshi answers that more than one ran\nhere, show the user the sessions it lists and ask which, then run the command again with\n`--session <id>`.\n\nIn Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is `$session-capture` with `off`,\n`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build,\nAntigravity and Devin CLI),\nseshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.\nAfter off, on or status, run `seshi capture status --session --agent <agent>`, which only\nreads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's\nanswer (shared, or why not), so say in one sentence that seshi's hook took the request, without\nsaying whether it worked.\n\nShare and unshare change the session in the session store, so they need the network. Until its\nfirst turn has finished, seshi has not uploaded the session and says so: tell the user to ask\nagain after this turn. Off and on write seshi's state folder (`~/.local/state/seshi`, outside\nthe workspace). A sandbox blocks both. In a sandbox, run the command with escalated permissions,\nsaying it changes Session Capture for this session (or who may read it), and let the user\napprove it. If that is refused, tell the user to type the command as a message of its own\n(`$session-capture off`, `$session-capture share`, … in Codex; `/session-capture off`, `/session-capture share`, … in\nGrok Build), or to run it in a terminal.\n\nReport the command's output to the user in one or two sentences. Do not run any other seshi\ncommand unless the user asks for it. status",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": true,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "chisel/acp-content-blocks": [
+       {
+        "type": "text",
+        "text": "/session-capture status\n"
+       }
+      ],
+      "chisel/client-message-id": "5da26f66-8cf8-408e-a168-d5610c08f26a"
+     },
+     "created_at": "2026-12-09T00:41:33.212587Z",
+     "from_event_id": "d898f4f2-2607-4d51-826c-0b37173dbdea",
+     "telemetry": {
+      "source": "user",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": null,
+    "extensions": {
+     "compact/prior_node_ids": [
+      1
+     ]
+    }
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 14,
+   "parent_node_id": 1,
+   "chat_message": {
+    "message_id": "6b848756-6f41-475b-b045-50c0c2247917",
+    "role": "system",
+    "content": "<available_skills>\n(the skills Devin lists for the model)\n</available_skills>",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "agent-ext/skills-loaded": {
+       "skills": [
+        {
+         "name": "session-capture",
+         "description": "Turn Session Capture off or on for this session, show whether it is being captured, or share it with the team (or unshare it). Use when the user runs /session-capture or $session-capture, or asks to stop, pause, resume or check session capture or seshi, or to share or unshare this session.",
+         "path": "/Users/dev/.config/devin/skills/session-capture/SKILL.md",
+         "model_invocable": true,
+         "provider": "devin",
+         "skill_id": "/Users/dev/.config/devin/skills/session-capture/SKILL.md",
+         "content_key": "363122a13d3bb8091920ef2b38565ccd48d3699fc170af0989426554f60043bc"
+        },
+        {
+         "name": "devin-cli",
+         "description": "Look up Devin CLI documentation (skills, extensibility, configuration, commands, models, troubleshooting)",
+         "path": "/Users/dev/.local/share/devin/cli/_versions/3000.16.16/share/devin/docs",
+         "model_invocable": true,
+         "provider": "builtin",
+         "skill_id": "builtin:devin-cli",
+         "content_key": "89017788ee761ca633108afd29be62bf06835b17b188822ab7bb60f25bdb8a45"
+        },
+        {
+         "name": "declarative-repo-setup",
+         "description": "Generate and verify a working environment.yaml (Devin snapshot-setup blueprint) for a repo",
+         "path": "builtin:drs",
+         "model_invocable": true,
+         "provider": "builtin",
+         "skill_id": "builtin:declarative-repo-setup",
+         "content_key": "91d0a4c9fcd77a4d5d5d64ebe65bc83db70779280617f552250cd34083e3e36d"
+        },
+        {
+         "name": "upload-secrets",
+         "description": "Securely upload local secrets (dotenv files, env vars, API keys) to the Devin Cloud secrets manager — values never enter the conversation",
+         "path": "builtin:upload-secrets",
+         "model_invocable": true,
+         "provider": "builtin",
+         "skill_id": "builtin:upload-secrets",
+         "content_key": "a181ce4aed0c7ea4502da3d8a661356f780a7a32f8800bce073cf16970d8d549"
+        }
+       ],
+       "is_initial_listing": true
+      }
+     },
+     "created_at": "2026-12-09T00:41:33.213164Z",
+     "telemetry": {
+      "source": "skills",
+      "operation": "available"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 15,
+   "parent_node_id": null,
+   "chat_message": {
+    "message_id": "1be0f4f9-8d86-4e50-b8fc-ba7c5ab7e19f",
+    "role": "system",
+    "content": "(Devin's system prompt, part 513)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "barista/cross_session_stable": true,
+      "barista/shared_base": true
+     },
+     "created_at": "2026-12-09T00:41:15.193702Z",
+     "telemetry": {
+      "source": "sysprompt",
+      "operation": "normal"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 16,
+   "parent_node_id": 15,
+   "chat_message": {
+    "message_id": "838c95ae-aaa0-41ee-bbbc-85d5340b6462",
+    "role": "system",
+    "content": "(Devin's system prompt, part 1)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:41:15.156865Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 17,
+   "parent_node_id": 16,
+   "chat_message": {
+    "message_id": "7c31def1-211e-4faf-af99-daf989586132",
+    "role": "system",
+    "content": "(Devin's system prompt, part 647)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:41:15.193934Z",
+     "telemetry": {
+      "source": "sysprompt",
+      "operation": "subagent_profiles"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 18,
+   "parent_node_id": 17,
+   "chat_message": {
+    "message_id": "7522c019-7855-45a2-8d98-b04297afb97d",
+    "role": "system",
+    "content": "(Devin's system prompt, part 46)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:41:15.193912Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 19,
+   "parent_node_id": 18,
+   "chat_message": {
+    "message_id": "051fb31d-48d5-41d3-afae-d2959b5658a6",
+    "role": "system",
+    "content": "<system_info>\nThe following information is automatically generated context about your current environment.\nCurrent workspace directories:\n  /private/Users/dev/code/calc (cwd)\n\nPlatform: macos\nOS Version: Darwin 25.5.0\nToday's date: Tuesday, 2026-12-08\n</system_info>",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "affogato/cog-context": {
+       "key": "workspace/context"
+      }
+     },
+     "created_at": "2026-12-09T00:41:15.194280Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": null,
+    "extensions": {
+     "compact/prior_node_ids": [
+      0
+     ]
+    }
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 20,
+   "parent_node_id": 19,
+   "chat_message": {
+    "message_id": "eb842c81-c903-4fd8-8709-b1f27fe5cd74",
+    "role": "user",
+    "content": "<!-- written by seshi capture install; seshi capture uninstall removes it -->\n\n# Session Capture\n\nseshi uploads this session to the team's session store as it happens. The user controls it.\nIn each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in\nCodex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,\n`devin` in Devin CLI.\n\n- Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is\n  uploaded, and what was already uploaded is retracted from the session store.\n- On: run `seshi capture on --session --agent <agent>`. The session is uploaded again from\n  its start.\n- Status, or no word after the command: run `seshi capture status --session --agent <agent>`\n  and tell the user what it says.\n- Share (or \"share this session\"): run `seshi share --session --agent <agent>`. Every\n  member of the team may then read the session, and its subagents'.\n- Unshare: run `seshi unshare --session --agent <agent>`. Only its owner (and admins) may\n  read it again.\n\n`--session` with no id means this session. seshi knows it in Claude Code (`SESHI_SESSION_ID`,\nwhich its SessionStart hook sets), in Codex (`CODEX_THREAD_ID`), in Copilot CLI\n(`COPILOT_AGENT_SESSION_ID`) and in Devin CLI (`DEVIN_TRACEPARENT`, which its SessionStart hook\nrecords). Elsewhere it is the one session of that agent seen in the\ncurrent folder in the past day, so in a session that has not finished a turn yet seshi may not\nknow it: say so. When seshi answers that more than one ran\nhere, show the user the sessions it lists and ask which, then run the command again with\n`--session <id>`.\n\nIn Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is `$session-capture` with `off`,\n`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build,\nAntigravity and Devin CLI),\nseshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.\nAfter off, on or status, run `seshi capture status --session --agent <agent>`, which only\nreads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's\nanswer (shared, or why not), so say in one sentence that seshi's hook took the request, without\nsaying whether it worked.\n\nShare and unshare change the session in the session store, so they need the network. Until its\nfirst turn has finished, seshi has not uploaded the session and says so: tell the user to ask\nagain after this turn. Off and on write seshi's state folder (`~/.local/state/seshi`, outside\nthe workspace). A sandbox blocks both. In a sandbox, run the command with escalated permissions,\nsaying it changes Session Capture for this session (or who may read it), and let the user\napprove it. If that is refused, tell the user to type the command as a message of its own\n(`$session-capture off`, `$session-capture share`, … in Codex; `/session-capture off`, `/session-capture share`, … in\nGrok Build), or to run it in a terminal.\n\nReport the command's output to the user in one or two sentences. Do not run any other seshi\ncommand unless the user asks for it. status",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": true,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "chisel/acp-content-blocks": [
+       {
+        "type": "text",
+        "text": "/session-capture status\n"
+       }
+      ],
+      "chisel/client-message-id": "5da26f66-8cf8-408e-a168-d5610c08f26a"
+     },
+     "created_at": "2026-12-09T00:41:33.212587Z",
+     "from_event_id": "d898f4f2-2607-4d51-826c-0b37173dbdea",
+     "telemetry": {
+      "source": "user",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": null,
+    "extensions": {
+     "compact/prior_node_ids": [
+      1
+     ]
+    }
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 21,
+   "parent_node_id": 20,
+   "chat_message": {
+    "message_id": "6b848756-6f41-475b-b045-50c0c2247917",
+    "role": "system",
+    "content": "<available_skills>\n(the skills Devin lists for the model)\n</available_skills>",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "agent-ext/skills-loaded": {
+       "skills": [
+        {
+         "name": "session-capture",
+         "description": "Turn Session Capture off or on for this session, show whether it is being captured, or share it with the team (or unshare it). Use when the user runs /session-capture or $session-capture, or asks to stop, pause, resume or check session capture or seshi, or to share or unshare this session.",
+         "path": "/Users/dev/.config/devin/skills/session-capture/SKILL.md",
+         "model_invocable": true,
+         "provider": "devin",
+         "skill_id": "/Users/dev/.config/devin/skills/session-capture/SKILL.md",
+         "content_key": "363122a13d3bb8091920ef2b38565ccd48d3699fc170af0989426554f60043bc"
+        },
+        {
+         "name": "devin-cli",
+         "description": "Look up Devin CLI documentation (skills, extensibility, configuration, commands, models, troubleshooting)",
+         "path": "/Users/dev/.local/share/devin/cli/_versions/3000.16.16/share/devin/docs",
+         "model_invocable": true,
+         "provider": "builtin",
+         "skill_id": "builtin:devin-cli",
+         "content_key": "89017788ee761ca633108afd29be62bf06835b17b188822ab7bb60f25bdb8a45"
+        },
+        {
+         "name": "declarative-repo-setup",
+         "description": "Generate and verify a working environment.yaml (Devin snapshot-setup blueprint) for a repo",
+         "path": "builtin:drs",
+         "model_invocable": true,
+         "provider": "builtin",
+         "skill_id": "builtin:declarative-repo-setup",
+         "content_key": "91d0a4c9fcd77a4d5d5d64ebe65bc83db70779280617f552250cd34083e3e36d"
+        },
+        {
+         "name": "upload-secrets",
+         "description": "Securely upload local secrets (dotenv files, env vars, API keys) to the Devin Cloud secrets manager — values never enter the conversation",
+         "path": "builtin:upload-secrets",
+         "model_invocable": true,
+         "provider": "builtin",
+         "skill_id": "builtin:upload-secrets",
+         "content_key": "a181ce4aed0c7ea4502da3d8a661356f780a7a32f8800bce073cf16970d8d549"
+        }
+       ],
+       "is_initial_listing": true
+      }
+     },
+     "created_at": "2026-12-09T00:41:33.213164Z",
+     "telemetry": {
+      "source": "skills",
+      "operation": "available"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": null,
+    "extensions": {
+     "compact/prior_node_ids": [
+      14
+     ]
+    }
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 22,
+   "parent_node_id": null,
+   "chat_message": {
+    "message_id": "1be0f4f9-8d86-4e50-b8fc-ba7c5ab7e19f",
+    "role": "system",
+    "content": "(Devin's system prompt, part 513)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "barista/cross_session_stable": true,
+      "barista/shared_base": true
+     },
+     "created_at": "2026-12-09T00:41:15.193702Z",
+     "telemetry": {
+      "source": "sysprompt",
+      "operation": "normal"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 23,
+   "parent_node_id": 22,
+   "chat_message": {
+    "message_id": "838c95ae-aaa0-41ee-bbbc-85d5340b6462",
+    "role": "system",
+    "content": "(Devin's system prompt, part 1)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:41:15.156865Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 24,
+   "parent_node_id": 23,
+   "chat_message": {
+    "message_id": "7c31def1-211e-4faf-af99-daf989586132",
+    "role": "system",
+    "content": "(Devin's system prompt, part 647)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:41:15.193934Z",
+     "telemetry": {
+      "source": "sysprompt",
+      "operation": "subagent_profiles"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 25,
+   "parent_node_id": 24,
+   "chat_message": {
+    "message_id": "7522c019-7855-45a2-8d98-b04297afb97d",
+    "role": "system",
+    "content": "(Devin's system prompt, part 46)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:41:15.193912Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 26,
+   "parent_node_id": 25,
+   "chat_message": {
+    "message_id": "051fb31d-48d5-41d3-afae-d2959b5658a6",
+    "role": "system",
+    "content": "<system_info>\nThe following information is automatically generated context about your current environment.\nCurrent workspace directories:\n  /private/Users/dev/code/calc (cwd)\n\nPlatform: macos\nOS Version: Darwin 25.5.0\nToday's date: Tuesday, 2026-12-08\n</system_info>",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "affogato/cog-context": {
+       "key": "workspace/context"
+      }
+     },
+     "created_at": "2026-12-09T00:41:15.194280Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": null,
+    "extensions": {
+     "compact/prior_node_ids": [
+      0
+     ]
+    }
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 27,
+   "parent_node_id": 26,
+   "chat_message": {
+    "message_id": "eb842c81-c903-4fd8-8709-b1f27fe5cd74",
+    "role": "user",
+    "content": "<!-- written by seshi capture install; seshi capture uninstall removes it -->\n\n# Session Capture\n\nseshi uploads this session to the team's session store as it happens. The user controls it.\nIn each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in\nCodex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,\n`devin` in Devin CLI.\n\n- Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is\n  uploaded, and what was already uploaded is retracted from the session store.\n- On: run `seshi capture on --session --agent <agent>`. The session is uploaded again from\n  its start.\n- Status, or no word after the command: run `seshi capture status --session --agent <agent>`\n  and tell the user what it says.\n- Share (or \"share this session\"): run `seshi share --session --agent <agent>`. Every\n  member of the team may then read the session, and its subagents'.\n- Unshare: run `seshi unshare --session --agent <agent>`. Only its owner (and admins) may\n  read it again.\n\n`--session` with no id means this session. seshi knows it in Claude Code (`SESHI_SESSION_ID`,\nwhich its SessionStart hook sets), in Codex (`CODEX_THREAD_ID`), in Copilot CLI\n(`COPILOT_AGENT_SESSION_ID`) and in Devin CLI (`DEVIN_TRACEPARENT`, which its SessionStart hook\nrecords). Elsewhere it is the one session of that agent seen in the\ncurrent folder in the past day, so in a session that has not finished a turn yet seshi may not\nknow it: say so. When seshi answers that more than one ran\nhere, show the user the sessions it lists and ask which, then run the command again with\n`--session <id>`.\n\nIn Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is `$session-capture` with `off`,\n`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build,\nAntigravity and Devin CLI),\nseshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.\nAfter off, on or status, run `seshi capture status --session --agent <agent>`, which only\nreads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's\nanswer (shared, or why not), so say in one sentence that seshi's hook took the request, without\nsaying whether it worked.\n\nShare and unshare change the session in the session store, so they need the network. Until its\nfirst turn has finished, seshi has not uploaded the session and says so: tell the user to ask\nagain after this turn. Off and on write seshi's state folder (`~/.local/state/seshi`, outside\nthe workspace). A sandbox blocks both. In a sandbox, run the command with escalated permissions,\nsaying it changes Session Capture for this session (or who may read it), and let the user\napprove it. If that is refused, tell the user to type the command as a message of its own\n(`$session-capture off`, `$session-capture share`, … in Codex; `/session-capture off`, `/session-capture share`, … in\nGrok Build), or to run it in a terminal.\n\nReport the command's output to the user in one or two sentences. Do not run any other seshi\ncommand unless the user asks for it. status",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": true,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "chisel/acp-content-blocks": [
+       {
+        "type": "text",
+        "text": "/session-capture status\n"
+       }
+      ],
+      "chisel/client-message-id": "5da26f66-8cf8-408e-a168-d5610c08f26a"
+     },
+     "created_at": "2026-12-09T00:41:33.212587Z",
+     "from_event_id": "d898f4f2-2607-4d51-826c-0b37173dbdea",
+     "telemetry": {
+      "source": "user",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": null,
+    "extensions": {
+     "compact/prior_node_ids": [
+      1
+     ]
+    }
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 28,
+   "parent_node_id": 27,
+   "chat_message": {
+    "message_id": "6b848756-6f41-475b-b045-50c0c2247917",
+    "role": "system",
+    "content": "<available_skills>\n(the skills Devin lists for the model)\n</available_skills>",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "agent-ext/skills-loaded": {
+       "skills": [
+        {
+         "name": "session-capture",
+         "description": "Turn Session Capture off or on for this session, show whether it is being captured, or share it with the team (or unshare it). Use when the user runs /session-capture or $session-capture, or asks to stop, pause, resume or check session capture or seshi, or to share or unshare this session.",
+         "path": "/Users/dev/.config/devin/skills/session-capture/SKILL.md",
+         "model_invocable": true,
+         "provider": "devin",
+         "skill_id": "/Users/dev/.config/devin/skills/session-capture/SKILL.md",
+         "content_key": "363122a13d3bb8091920ef2b38565ccd48d3699fc170af0989426554f60043bc"
+        },
+        {
+         "name": "devin-cli",
+         "description": "Look up Devin CLI documentation (skills, extensibility, configuration, commands, models, troubleshooting)",
+         "path": "/Users/dev/.local/share/devin/cli/_versions/3000.16.16/share/devin/docs",
+         "model_invocable": true,
+         "provider": "builtin",
+         "skill_id": "builtin:devin-cli",
+         "content_key": "89017788ee761ca633108afd29be62bf06835b17b188822ab7bb60f25bdb8a45"
+        },
+        {
+         "name": "declarative-repo-setup",
+         "description": "Generate and verify a working environment.yaml (Devin snapshot-setup blueprint) for a repo",
+         "path": "builtin:drs",
+         "model_invocable": true,
+         "provider": "builtin",
+         "skill_id": "builtin:declarative-repo-setup",
+         "content_key": "91d0a4c9fcd77a4d5d5d64ebe65bc83db70779280617f552250cd34083e3e36d"
+        },
+        {
+         "name": "upload-secrets",
+         "description": "Securely upload local secrets (dotenv files, env vars, API keys) to the Devin Cloud secrets manager — values never enter the conversation",
+         "path": "builtin:upload-secrets",
+         "model_invocable": true,
+         "provider": "builtin",
+         "skill_id": "builtin:upload-secrets",
+         "content_key": "a181ce4aed0c7ea4502da3d8a661356f780a7a32f8800bce073cf16970d8d549"
+        }
+       ],
+       "is_initial_listing": true
+      }
+     },
+     "created_at": "2026-12-09T00:41:33.213164Z",
+     "telemetry": {
+      "source": "skills",
+      "operation": "available"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": null,
+    "extensions": {
+     "compact/prior_node_ids": [
+      14
+     ]
+    }
+   },
+   "created_at": 1796776893
+  },
+  {
+   "node_id": 29,
+   "parent_node_id": 28,
+   "chat_message": {
+    "message_id": "4bbe7bbc-d113-4916-bf64-672e72397449",
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "call_a981f945e3bce691",
+      "name": "skill",
+      "arguments": {
+       "skill": "session-capture"
+      },
+      "index": 0,
+      "kind": "function"
+     }
+    ],
+    "thinking": {
+     "thinking": "The user's message is just \"status\" at the end of the session-capture instructions? Actually the trailing word is \"status\" — likely the user invoked /session-capture status. Per instructions, in Devin CLI the hook may have already handled it... but the message shows instructions and \"status\". I should invoke the session-capture skill and run status command.",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 93,
+     "is_user_input": null,
+     "request_id": "7335de50-3879-4ec5-83de-f0d841fd3984",
+     "metrics": {
+      "ttft_ms": 815,
+      "total_time_ms": 1162,
+      "input_tokens": 13798,
+      "output_tokens": 93,
+      "cache_read_tokens": null,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 13798,
+      "tpot_ms": 3.7311827956989245,
+      "tokens_per_sec": 268.0115273775216
+     },
+     "finish_reason": "tool_calls",
+     "started_generation_at": "2026-12-09T00:41:33.213661042Z",
+     "created_at": "2026-12-09T00:41:34.376623Z",
+     "generation_model": "swe-2-flash-medium",
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796776894
+  },
+  {
+   "node_id": 30,
+   "parent_node_id": 28,
+   "chat_message": {
+    "message_id": "4bbe7bbc-d113-4916-bf64-672e72397449",
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "call_a981f945e3bce691",
+      "name": "skill",
+      "arguments": {
+       "skill": "session-capture"
+      },
+      "index": 0,
+      "kind": "function"
+     }
+    ],
+    "thinking": {
+     "thinking": "The user's message is just \"status\" at the end of the session-capture instructions? Actually the trailing word is \"status\" — likely the user invoked /session-capture status. Per instructions, in Devin CLI the hook may have already handled it... but the message shows instructions and \"status\". I should invoke the session-capture skill and run status command.",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 93,
+     "is_user_input": null,
+     "request_id": "7335de50-3879-4ec5-83de-f0d841fd3984",
+     "metrics": {
+      "ttft_ms": 815,
+      "total_time_ms": 1162,
+      "input_tokens": 13798,
+      "output_tokens": 93,
+      "cache_read_tokens": null,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 13798,
+      "tpot_ms": 3.7311827956989245,
+      "tokens_per_sec": 268.0115273775216
+     },
+     "finish_reason": "tool_calls",
+     "extensions": {},
+     "started_generation_at": "2026-12-09T00:41:33.213661042Z",
+     "created_at": "2026-12-09T00:41:34.376623Z",
+     "generation_model": "swe-2-flash-medium",
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": 13798,
+    "is_system_prefix": null
+   },
+   "created_at": 1796776894
+  },
+  {
+   "node_id": 31,
+   "parent_node_id": 30,
+   "chat_message": {
+    "message_id": "29ec515d-a02c-4362-8481-f3cafa8abede",
+    "role": "tool",
+    "content": "Instructions for the \"session-capture\" skill:\n\n<skill name=\"session-capture\" status=\"running\">\nSource: /Users/dev/.config/devin/skills/session-capture/SKILL.md\nBase directory: /Users/dev/.config/devin/skills/session-capture\n\n<!-- written by seshi capture install; seshi capture uninstall removes it -->\n\n# Session Capture\n\nseshi uploads this session to the team's session store as it happens. The user controls it.\nIn each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in\nCodex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,\n`devin` in Devin CLI.\n\n- Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is\n  uploaded, and what was already uploaded is retracted from the session store.\n- On: run `seshi capture on --session --agent <agent>`. The session is uploaded again from\n  its start.\n- Status, or no word after the command: run `seshi capture status --session --agent <agent>`\n  and tell the user what it says.\n- Share (or \"share this session\"): run `seshi share --session --agent <agent>`. Every\n  member of the team may then read the session, and its subagents'.\n- Unshare: run `seshi unshare --session --agent <agent>`. Only its owner (and admins) may\n  read it again.\n\n`--session` with no id means this session. seshi knows it in Claude Code (`SESHI_SESSION_ID`,\nwhich its SessionStart hook sets), in Codex (`CODEX_THREAD_ID`), in Copilot CLI\n(`COPILOT_AGENT_SESSION_ID`) and in Devin CLI (`DEVIN_TRACEPARENT`, which its SessionStart hook\nrecords). Elsewhere it is the one session of that agent seen in the\ncurrent folder in the past day, so in a session that has not finished a turn yet seshi may not\nknow it: say so. When seshi answers that more than one ran\nhere, show the user the sessions it lists and ask which, then run the command again with\n`--session <id>`.\n\nIn Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is `$session-capture` with `off`,\n`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build,\nAntigravity and Devin CLI),\nseshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.\nAfter off, on or status, run `seshi capture status --session --agent <agent>`, which only\nreads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's\nanswer (shared, or why not), so say in one sentence that seshi's hook took the request, without\nsaying whether it worked.\n\nShare and unshare change the session in the session store, so they need the network. Until its\nfirst turn has finished, seshi has not uploaded the session and says so: tell the user to ask\nagain after this turn. Off and on write seshi's state folder (`~/.local/state/seshi`, outside\nthe workspace). A sandbox blocks both. In a sandbox, run the command with escalated permissions,\nsaying it changes Session Capture for this session (or who may read it), and let the user\napprove it. If that is refused, tell the user to type the command as a message of its own\n(`$session-capture off`, `$session-capture share`, … in Codex; `/session-capture off`, `/session-capture share`, … in\nGrok Build), or to run it in a terminal.\n\nReport the command's output to the user in one or two sentences. Do not run any other seshi\ncommand unless the user asks for it.\n</skill>",
+    "tool_call_id": "call_a981f945e3bce691",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "chisel/tool_call_timing": {
+       "started_at": "2026-12-09T00:41:34.383123Z",
+       "finished_at": "2026-12-09T00:41:34.416704Z",
+       "duration_ms": 33
+      },
+      "chisel/tool_result_meta": {
+       "success": true,
+       "kind": "other"
+      },
+      "chisel/undo": [
+       {
+        "kind": "irreversible",
+        "tool_name": "skill",
+        "description": "Used Skill"
+       }
+      ]
+     },
+     "created_at": "2026-12-09T00:41:34.418616Z",
+     "telemetry": {
+      "source": "tool_result",
+      "operation": "skill"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796776894
+  },
+  {
+   "node_id": 32,
+   "parent_node_id": 31,
+   "chat_message": {
+    "message_id": "133bf55a-0b4a-49ee-83bf-87e60a200226",
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "call_ba096a95b1d1d0cb",
+      "name": "exec",
+      "arguments": {
+       "command": "seshi capture status --session --agent devin"
+      },
+      "index": 0,
+      "kind": "function"
+     }
+    ],
+    "thinking": {
+     "thinking": "The user message ends with \"status\". The whole message isn't just \"/session-capture status\" — it's the hook instructions plus \"status\". Per Devin CLI rule: when user's whole message is the command, hook already did it — do not run again; after status, run status command and confirm. Ambiguous, but safest: run `seshi capture status --session --agent devin`.",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 106,
+     "is_user_input": null,
+     "request_id": "436b36d0-7165-413e-91aa-a4580cf8d420",
+     "metrics": {
+      "ttft_ms": 1009,
+      "total_time_ms": 1504,
+      "input_tokens": 1017,
+      "output_tokens": 106,
+      "cache_read_tokens": 13824,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 14841,
+      "tpot_ms": 4.669811320754717,
+      "tokens_per_sec": 214.14141414141415
+     },
+     "finish_reason": "tool_calls",
+     "started_generation_at": "2026-12-09T00:41:34.420235167Z",
+     "created_at": "2026-12-09T00:41:35.924291Z",
+     "generation_model": "swe-2-flash-medium",
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796776895
+  },
+  {
+   "node_id": 33,
+   "parent_node_id": 31,
+   "chat_message": {
+    "message_id": "133bf55a-0b4a-49ee-83bf-87e60a200226",
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "call_ba096a95b1d1d0cb",
+      "name": "exec",
+      "arguments": {
+       "command": "seshi capture status --session --agent devin"
+      },
+      "index": 0,
+      "kind": "function"
+     }
+    ],
+    "thinking": {
+     "thinking": "The user message ends with \"status\". The whole message isn't just \"/session-capture status\" — it's the hook instructions plus \"status\". Per Devin CLI rule: when user's whole message is the command, hook already did it — do not run again; after status, run status command and confirm. Ambiguous, but safest: run `seshi capture status --session --agent devin`.",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 106,
+     "is_user_input": null,
+     "request_id": "436b36d0-7165-413e-91aa-a4580cf8d420",
+     "metrics": {
+      "ttft_ms": 1009,
+      "total_time_ms": 1504,
+      "input_tokens": 1017,
+      "output_tokens": 106,
+      "cache_read_tokens": 13824,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 14841,
+      "tpot_ms": 4.669811320754717,
+      "tokens_per_sec": 214.14141414141415
+     },
+     "finish_reason": "tool_calls",
+     "extensions": {},
+     "started_generation_at": "2026-12-09T00:41:34.420235167Z",
+     "created_at": "2026-12-09T00:41:35.924291Z",
+     "generation_model": "swe-2-flash-medium",
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": 14841,
+    "is_system_prefix": null
+   },
+   "created_at": 1796776896
+  },
+  {
+   "node_id": 34,
+   "parent_node_id": 33,
+   "chat_message": {
+    "message_id": "951db49c-7f3d-4345-92b4-deb18f991442",
+    "role": "tool",
+    "content": "Output from command in shell 71f619:\nSession Capture: capturing\n  session devin sustaining-vanadium.0d5a4d48: capture is on (global)\n  uploads go to: serverless: file:///Users/dev/.local/state/seshi-run/bucket\n  uploader: not running · 3 queued · last ran 2026-12-09T00:31:30.295Z\n\n\nExit code: 0",
+    "tool_call_id": "call_ba096a95b1d1d0cb",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "chisel/approved_by": "rule",
+      "chisel/terminal_output": {
+       "text": "Session Capture: capturing\n  session devin sustaining-vanadium.0d5a4d48: capture is on (global)\n  uploads go to: serverless: file:///Users/dev/.local/state/seshi-run/bucket\n  uploader: not running · 3 queued · last ran 2026-12-09T00:31:30.295Z\n",
+       "cwd": "/private/Users/dev/code/calc",
+       "exit": {
+        "terminal_id": "71f619",
+        "exit_code": 0
+       }
+      },
+      "chisel/tool_call_timing": {
+       "started_at": "2026-12-09T00:41:35.932045Z",
+       "finished_at": "2026-12-09T00:41:36.134306Z",
+       "duration_ms": 202
+      },
+      "chisel/tool_result_meta": {
+       "success": true,
+       "kind": "execute"
+      },
+      "chisel/undo": [
+       {
+        "kind": "irreversible",
+        "tool_name": "exec",
+        "description": "seshi capture status --session --agent devin"
+       }
+      ]
+     },
+     "created_at": "2026-12-09T00:41:36.135149Z",
+     "telemetry": {
+      "source": "tool_result",
+      "operation": "exec"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796776896
+  },
+  {
+   "node_id": 35,
+   "parent_node_id": 34,
+   "chat_message": {
+    "message_id": "f83cc525-8caa-4159-9ef5-729f112af9f0",
+    "role": "assistant",
+    "content": "Session Capture is on — this session (`devin sustaining-vanadium.0d5a4d48`) is being captured, with 3 uploads queued and the uploader not currently running.",
+    "tool_calls": [],
+    "metadata": {
+     "num_tokens": 42,
+     "is_user_input": null,
+     "request_id": "857ee57d-e021-4008-87e2-6246a2eff398",
+     "metrics": {
+      "ttft_ms": 463,
+      "total_time_ms": 1020,
+      "input_tokens": 229,
+      "output_tokens": 42,
+      "cache_read_tokens": 14848,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 15077,
+      "tpot_ms": 13.261904761904763,
+      "tokens_per_sec": 75.40394973070018
+     },
+     "finish_reason": "stop",
+     "started_generation_at": "2026-12-09T00:41:36.135705959Z",
+     "created_at": "2026-12-09T00:41:37.155798Z",
+     "generation_model": "swe-2-flash-medium",
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796776897
+  },
+  {
+   "node_id": 36,
+   "parent_node_id": 34,
+   "chat_message": {
+    "message_id": "f83cc525-8caa-4159-9ef5-729f112af9f0",
+    "role": "assistant",
+    "content": "Session Capture is on — this session (`devin sustaining-vanadium.0d5a4d48`) is being captured, with 3 uploads queued and the uploader not currently running.",
+    "tool_calls": [],
+    "metadata": {
+     "num_tokens": 42,
+     "is_user_input": null,
+     "request_id": "857ee57d-e021-4008-87e2-6246a2eff398",
+     "metrics": {
+      "ttft_ms": 463,
+      "total_time_ms": 1020,
+      "input_tokens": 229,
+      "output_tokens": 42,
+      "cache_read_tokens": 14848,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 15077,
+      "tpot_ms": 13.261904761904763,
+      "tokens_per_sec": 75.40394973070018
+     },
+     "finish_reason": "stop",
+     "started_generation_at": "2026-12-09T00:41:36.135705959Z",
+     "created_at": "2026-12-09T00:41:37.155798Z",
+     "generation_model": "swe-2-flash-medium",
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": 15077,
+    "is_system_prefix": null
+   },
+   "created_at": 1796776897
+  },
+  {
+   "node_id": 37,
+   "parent_node_id": 36,
+   "chat_message": {
+    "message_id": "c5b7ada7-05db-4544-9899-184ab6e078e2",
+    "role": "user",
+    "content": "Reply with only the word ready.\n/compact",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": true,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "chisel/client-message-id": "bdcc6dfd-ddc9-430c-89c9-1a9d99b8f798"
+     },
+     "created_at": "2026-12-09T00:42:48.612610Z",
+     "from_event_id": "8945450b-11df-46fb-840b-b72a62ca0014",
+     "telemetry": {
+      "source": "user",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796776968
+  },
+  {
+   "node_id": 38,
+   "parent_node_id": 37,
+   "chat_message": {
+    "message_id": "f652a27b-f456-4fe6-89ed-aadcda4c8079",
+    "role": "assistant",
+    "content": "ready",
+    "tool_calls": [],
+    "thinking": {
+     "thinking": "User asks to reply with only the word \"ready\".",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 18,
+     "is_user_input": null,
+     "request_id": "ca17dabc-c73a-4898-a1b0-bf03acc8d478",
+     "metrics": {
+      "ttft_ms": 1046,
+      "total_time_ms": 1046,
+      "input_tokens": 6939,
+      "output_tokens": 18,
+      "cache_read_tokens": 8192,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 15131,
+      "tpot_ms": 0.0,
+      "tokens_per_sec": 17.208413001912046
+     },
+     "finish_reason": "stop",
+     "started_generation_at": "2026-12-09T00:42:48.613583458Z",
+     "created_at": "2026-12-09T00:42:49.660472Z",
+     "generation_model": "swe-2-flash-medium",
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796776969
+  },
+  {
+   "node_id": 39,
+   "parent_node_id": 37,
+   "chat_message": {
+    "message_id": "f652a27b-f456-4fe6-89ed-aadcda4c8079",
+    "role": "assistant",
+    "content": "ready",
+    "tool_calls": [],
+    "thinking": {
+     "thinking": "User asks to reply with only the word \"ready\".",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 18,
+     "is_user_input": null,
+     "request_id": "ca17dabc-c73a-4898-a1b0-bf03acc8d478",
+     "metrics": {
+      "ttft_ms": 1046,
+      "total_time_ms": 1046,
+      "input_tokens": 6939,
+      "output_tokens": 18,
+      "cache_read_tokens": 8192,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 15131,
+      "tpot_ms": 0.0,
+      "tokens_per_sec": 17.208413001912046
+     },
+     "finish_reason": "stop",
+     "started_generation_at": "2026-12-09T00:42:48.613583458Z",
+     "created_at": "2026-12-09T00:42:49.660472Z",
+     "generation_model": "swe-2-flash-medium",
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": 15131,
+    "is_system_prefix": null
+   },
+   "created_at": 1796776969
+  },
+  {
+   "node_id": 40,
+   "parent_node_id": null,
+   "chat_message": {
+    "message_id": "7f2915ef-ee91-4c1b-9ae7-15261178411b",
+    "role": "system",
+    "content": "(Devin's system prompt, part 349)",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:45:52.080169Z",
+     "telemetry": {
+      "source": "system",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": null,
+    "num_tokens_preceding": null,
+    "is_system_prefix": true
+   },
+   "created_at": 1796777152
+  },
+  {
+   "node_id": 41,
+   "parent_node_id": 40,
+   "chat_message": {
+    "message_id": "5d1cf074-c97b-44d3-963d-1091acd44076",
+    "role": "user",
+    "content": "\nConversation to summarize:\n=== MESSAGE 0 - System ===\n<system_info>\nThe following information is automatically generated context about your current environment.\nCurrent workspace directories:\n  /private/Users/dev/code/calc (cwd)\n\nPlatform: macos\nOS Version: Darwin 25.5.0\nToday's date: Tuesday, 2026-12-08\n</system_info>\n\n=== MESSAGE 1 - User ===\n<!-- written by seshi capture install; seshi capture uninstall removes it -->\n\n# Session Capture\n\nseshi uploads this session to the team's session store as it happens. The user controls it.\nIn each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in\nCodex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,\n`devin` in Devin CLI.\n\n- Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is\n  uploaded, and what was already uploaded is retracted from the session store.\n- On: run `seshi capture on --session --agent <agent>`. The session is uploaded again from\n  its start.\n- Status, or no word after the command: run `seshi capture status --session --agent <agent>`\n  and tell the user what it says.\n- Share (or \"share this session\"): run `seshi share --session --agent <agent>`. Every\n  member of the team may then read the session, and its subagents'.\n- Unshare: run `seshi unshare --session --agent <agent>`. Only its owner (and admins) may\n  read it again.\n\n`--session` with no id means this session. seshi knows it in Claude Code (`SESHI_SESSION_ID`,\nwhich its SessionStart hook sets), in Codex (`CODEX_THREAD_ID`), in Copilot CLI\n(`COPILOT_AGENT_SESSION_ID`) and in Devin CLI (`DEVIN_TRACEPARENT`, which its SessionStart hook\nrecords). Elsewhere it is the one session of that agent seen in the\ncurrent folder in the past day, so in a session that has not finished a turn yet seshi may not\nknow it: say so. When seshi answers that more than one ran\nhere, show the user the sessions it lists and ask which, then run the command again with\n`--session <id>`.\n\nIn Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is `$session-capture` with `off`,\n`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build,\nAntigravity and Devin CLI),\nseshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.\nAfter off, on or status, run `seshi capture status --session --agent <agent>`, which only\nreads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's\nanswer (shared, or why not), so say in one sentence that seshi's hook took the request, without\nsaying whether it worked.\n\nShare and unshare change the session in the session store, so they need the network. Until its\nfirst turn has finished, seshi has not uploaded the session and says so: tell the user to ask\nagain after this turn. Off and on write seshi's state folder (`~/.local/state/seshi`, outside\nthe workspace). A sandbox blocks both. In a sandbox, run the command with escalated permissions,\nsaying it changes Session Capture for this session (or who may read it), and let the user\napprove it. If that is refused, tell the user to type the command as a message of its own\n(`$session-capture off`, `$session-capture share`, … in Codex; `/session-capture off`, `/session-capture share`, … in\nGrok Build), or to run it in a terminal.\n\nReport the command's output to the user in one or two sentences. Do not run any other seshi\ncommand unless the user asks for it. status\n\n=== MESSAGE 2 - System ===\n<available_skills>\nThe following skills can be invoked using your skill tools. When ANY skill — built-in OR repository — clearly matches the user's request or the current task, invoke it immediately at the start of the session. If more than one skill matches, invoke ALL of them (issue the invocations in parallel) — do not stop at the single most obvious one.\n\n- **session-capture**: Turn Session Capture off or on for this session, show whether it is being captured, or share it with the team (or unshare it). Use when the user runs /session-capture or $session-capture, or asks to stop, pause, resume or check session capture or seshi, or to share or unshare this session. (source: /Users/dev/.config/devin/skills/session-capture/SKILL.md)\n- **devin-cli**: Look up Devin CLI documentation (skills, extensibility, configuration, commands, models, troubleshooting) (source: /Users/dev/.local/share/devin/cli/_versions/3000.16.16/share/devin/docs)\n- **declarative-repo-setup**: Generate and verify a working environment.yaml (Devin snapshot-setup blueprint) for a repo (source: builtin:drs)\n- **upload-secrets**: Securely upload local secrets (dotenv files, env vars, API keys) to the Devin Cloud secrets manager — values never enter the conversation (source: builtin:upload-secrets)\n</available_skills>\n\n=== MESSAGE 3 - Assistant ===\n\n\n=== MESSAGE 4 - Tool ===\nInstructions for the \"session-capture\" skill:\n\n<skill name=\"session-capture\" status=\"running\">\nSource: /Users/dev/.config/devin/skills/session-capture/SKILL.md\nBase directory: /Users/dev/.config/devin/skills/session-capture\n\n<!-- written by seshi capture install; seshi capture uninstall removes it -->\n\n# Session Capture\n\nseshi uploads this session to the team's session store as it happens. The user controls it.\nIn each command, `<agent>` is the agent you are: `claude-code` in Claude Code, `codex` in\nCodex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,\n`devin` in Devin CLI.\n\n- Off: run `seshi capture off --session --agent <agent>`. Nothing more of this session is\n  uploaded, and what was already uploaded is retracted from the session store.\n- On: run `seshi capture on --session --agent <agent>`. The session is uploaded again from\n  its start.\n- Status, or no word after the command: run `seshi capture status --session --agent <agent>`\n  and tell the user what it says.\n- Share (or \"share this session\"): run `seshi share --session --agent <agent>`. Every\n  member of the team may then read the session, and its subagents'.\n- Unshare: run `seshi unshare --session --agent <agent>`. Only its owner (and admins) may\n  read it again.\n\n`--session` with no id means this session. seshi knows it in Claude Code (`SESHI_SESSION_ID`,\nwhich its SessionStart hook sets), in Codex (`CODEX_THREAD_ID`), in Copilot CLI\n(`COPILOT_AGENT_SESSION_ID`) and in Devin CLI (`DEVIN_TRACEPARENT`, which its SessionStart hook\nrecords). Elsewhere it is the one session of that agent seen in the\ncurrent folder in the past day, so in a session that has not finished a turn yet seshi may not\nknow it: say so. When seshi answers that more than one ran\nhere, show the user the sessions it lists and ask which, then run the command again with\n`--session <id>`.\n\nIn Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is `$session-capture` with `off`,\n`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build,\nAntigravity and Devin CLI),\nseshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.\nAfter off, on or status, run `seshi capture status --session --agent <agent>`, which only\nreads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's\nanswer (shared, or why not), so say in one sentence that seshi's hook took the request, without\nsaying whether it worked.\n\nShare and unshare change the session in the session store, so they need the network. Until its\nfirst turn has finished, seshi has not uploaded the session and says so: tell the user to ask\nagain after this turn. Off and on write seshi's state folder (`~/.local/state/seshi`, outside\nthe workspace). A sandbox blocks both. In a sandbox, run the command with escalated permissions,\nsaying it changes Session Capture for this session (or who may read it), and let the user\napprove it. If that is refused, tell the user to type the command as a message of its own\n(`$session-capture off`, `$session-capture share`, … in Codex; `/session-capture off`, `/session-capture share`, … in\nGrok Build), or to run it in a terminal.\n\nReport the command's output to the user in one or two sentences. Do not run any other seshi\ncommand unless the user asks for it.\n</skill>\n\n=== MESSAGE 5 - Assistant ===\n\n\n=== MESSAGE 6 - Tool ===\nOutput from command in shell 71f619:\nSession Capture: capturing\n  session devin sustaining-vanadium.0d5a4d48: capture is on (global)\n  uploads go to: serverless: file:///Users/dev/.local/state/seshi-run/bucket\n  uploader: not running · 3 queued · last ran 2026-12-09T00:31:30.295Z\n\n\nExit code: 0\n\n=== MESSAGE 7 - Assistant ===\nSession Capture is on — this session (`devin sustaining-vanadium.0d5a4d48`) is being captured, with 3 uploads queued and the uploader not currently running.\n\n=== MESSAGE 8 - User ===\nReply with only the word ready.\n/compact\n\n=== MESSAGE 9 - Assistant ===\nready",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:45:52.080205Z",
+     "telemetry": {
+      "source": "user",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796777152
+  },
+  {
+   "node_id": 42,
+   "parent_node_id": 41,
+   "chat_message": {
+    "message_id": "f308025a-0d75-4c9f-9d3f-052e99051e48",
+    "role": "user",
+    "content": "Now summarize the conversation above as per the format given. Remember, do NOT take any actions. Just provide the summary in <summary> tags.",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-09T00:45:52.080206Z",
+     "telemetry": {
+      "source": "user",
+      "operation": "unknown"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796777152
+  },
+  {
+   "node_id": 43,
+   "parent_node_id": 42,
+   "chat_message": {
+    "message_id": "b9af9526-5e10-46f6-bba6-366a58624268",
+    "role": "assistant",
+    "content": "<summary>\n## Overview\nThe session was a brief verification of the Session Capture (seshi) tool in a Devin CLI agent. The user requested the capture status, which was reported back as on.\n\n## Key Details & Breadcrumbs\n- Agent identity: `devin` (commands run with `--session --agent devin` per the skill instructions).\n- `seshi capture status --session --agent devin` output: capture is ON (global); session `devin sustaining-vanadium.0d5a4d48`; uploads go to a local file-backed \"serverless\" bucket under `/Users/dev/bucket`; uploader not running with 3 queued uploads; last ran 2026-12-09T00:31:30Z.\n- The user was told capture is on with 3 uploads queued (Message 7).\n- Skill instructions (session-capture SKILL.md) govern when/how to run seshi commands; status is the only read-only command and may be run after off/on/status actions.\n\n## Current State\n- Task complete: status reported. The final user message asked to \"Reply with only the word ready.\" followed by `/compact`; assistant replied \"ready\". No pending work or blockers.\n</summary>",
+    "tool_calls": [],
+    "thinking": {
+     "thinking": "The user asks for a summary of the conversation. The conversation was about Session Capture status check and then a \"ready\" reply. Summarize accordingly.",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 302,
+     "is_user_input": null,
+     "request_id": "a6db2f14-5c0d-4606-8ef2-cd25c4fd7f78",
+     "metrics": {
+      "ttft_ms": 514,
+      "total_time_ms": 2012,
+      "input_tokens": 2869,
+      "output_tokens": 302,
+      "cache_read_tokens": null,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 2869,
+      "tpot_ms": 4.960264900662252,
+      "tokens_per_sec": 201.60213618157545
+     },
+     "finish_reason": "stop",
+     "started_generation_at": "2026-12-09T00:45:52.080859084Z",
+     "created_at": "2026-12-09T00:45:54.093387Z",
+     "generation_model": "swe-2-flash-medium",
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": 39,
+    "num_tokens_preceding": null,
+    "is_system_prefix": null
+   },
+   "created_at": 1796777154
+  },
+  {
+   "node_id": 44,
+   "parent_node_id": 25,
+   "chat_message": {
+    "message_id": "6b848756-6f41-475b-b045-50c0c2247917",
+    "role": "system",
+    "content": "<available_skills>\n(the skills Devin lists for the model)\n</available_skills>",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "agent-ext/skills-loaded": {
+       "skills": [
+        {
+         "name": "session-capture",
+         "description": "Turn Session Capture off or on for this session, show whether it is being captured, or share it with the team (or unshare it). Use when the user runs /session-capture or $session-capture, or asks to stop, pause, resume or check session capture or seshi, or to share or unshare this session.",
+         "path": "/Users/dev/.config/devin/skills/session-capture/SKILL.md",
+         "model_invocable": true,
+         "provider": "devin",
+         "skill_id": "/Users/dev/.config/devin/skills/session-capture/SKILL.md",
+         "content_key": "363122a13d3bb8091920ef2b38565ccd48d3699fc170af0989426554f60043bc"
+        },
+        {
+         "name": "devin-cli",
+         "description": "Look up Devin CLI documentation (skills, extensibility, configuration, commands, models, troubleshooting)",
+         "path": "/Users/dev/.local/share/devin/cli/_versions/3000.16.16/share/devin/docs",
+         "model_invocable": true,
+         "provider": "builtin",
+         "skill_id": "builtin:devin-cli",
+         "content_key": "89017788ee761ca633108afd29be62bf06835b17b188822ab7bb60f25bdb8a45"
+        },
+        {
+         "name": "declarative-repo-setup",
+         "description": "Generate and verify a working environment.yaml (Devin snapshot-setup blueprint) for a repo",
+         "path": "builtin:drs",
+         "model_invocable": true,
+         "provider": "builtin",
+         "skill_id": "builtin:declarative-repo-setup",
+         "content_key": "91d0a4c9fcd77a4d5d5d64ebe65bc83db70779280617f552250cd34083e3e36d"
+        },
+        {
+         "name": "upload-secrets",
+         "description": "Securely upload local secrets (dotenv files, env vars, API keys) to the Devin Cloud secrets manager — values never enter the conversation",
+         "path": "builtin:upload-secrets",
+         "model_invocable": true,
+         "provider": "builtin",
+         "skill_id": "builtin:upload-secrets",
+         "content_key": "a181ce4aed0c7ea4502da3d8a661356f780a7a32f8800bce073cf16970d8d549"
+        }
+       ],
+       "is_initial_listing": true
+      }
+     },
+     "created_at": "2026-12-09T00:41:33.213164Z",
+     "telemetry": {
+      "source": "skills",
+      "operation": "available"
+     }
+    }
+   },
+   "metadata": null,
+   "created_at": 1796777154
+  },
+  {
+   "node_id": 45,
+   "parent_node_id": 44,
+   "chat_message": {
+    "message_id": "08b09f3a-2292-435b-9e9a-e4b31ba65b21",
+    "role": "system",
+    "content": "You are continuing work from a previous conversation thread. Below is a summary of the previous conversation thread:\nFull conversation history saved at /Users/dev/.local/share/devin/cli/summaries/history_919dbda6f8ed4c62.md.\nSummary:\n<summary>\n## Overview\nThe session was a brief verification of the Session Capture (seshi) tool in a Devin CLI agent. The user requested the capture status, which was reported back as on.\n\n## Key Details & Breadcrumbs\n- Agent identity: `devin` (commands run with `--session --agent devin` per the skill instructions).\n- `seshi capture status --session --agent devin` output: capture is ON (global); session `devin sustaining-vanadium.0d5a4d48`; uploads go to a local file-backed \"serverless\" bucket under `/Users/dev/bucket`; uploader not running with 3 queued uploads; last ran 2026-12-09T00:31:30Z.\n- The user was told capture is on with 3 uploads queued (Message 7).\n- Skill instructions (session-capture SKILL.md) govern when/how to run seshi commands; status is the only read-only command and may be run after off/on/status actions.\n\n## Current State\n- Task complete: status reported. The final user message asked to \"Reply with only the word ready.\" followed by `/compact`; assistant replied \"ready\". No pending work or blockers.\n</summary>\n\nHere is the full conversation you had with the user so far:\n<conversation_history>\n<user>\n&lt;!-- written by seshi capture install; seshi capture uninstall removes it --&gt;\n\n# Session Capture\n\nseshi uploads this session to the team's session store as it happens. The user controls it.\nIn each command, `&lt;agent&gt;` is the agent you are: `claude-code` in Claude Code, `codex` in\nCodex, `cursor` in Grok Build, `copilot-cli` in Copilot CLI, `antigravity` in Antigravity,\n`devin` in Devin CLI.\n\n- Off: run `seshi capture off --session --agent &lt;agent&gt;`. Nothing more of this session is\n  uploaded, and what was already uploaded is retracted from the session store.\n- On: run `seshi capture on --session --agent &lt;agent&gt;`. The session is uploaded again from\n  its start.\n- Status, or no word after the command: run `seshi capture status --session --agent &lt;agent&gt;`\n  and tell the user what it says.\n- Share (or \"share this session\"): run `seshi share --session --agent &lt;agent&gt;`. Every\n  member of the team may then read the session, and its subagents'.\n- Unshare: run `seshi unshare --session --agent &lt;agent&gt;`. Only its owner (and admins) may\n  read it again.\n\n`--session` with no id means this session. seshi knows it in Claude Code (`SESHI_SESSION_ID`,\nwhich its SessionStart hook sets), in Codex (`CODEX_THREAD_ID`), in Copilot CLI\n(`COPILOT_AGENT_SESSION_ID`) and in Devin CLI (`DEVIN_TRACEPARENT`, which its SessionStart hook\nrecords). Elsewhere it is the one session of that agent seen in the\ncurrent folder in the past day, so in a session that has not finished a turn yet seshi may not\nknow it: say so. When seshi answers that more than one ran\nhere, show the user the sessions it lists and ask which, then run the command again with\n`--session &lt;id&gt;`.\n\nIn Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is `$session-capture` with `off`,\n`on`, `status`, `share` or `unshare` after it (`/session-capture …` in Grok Build,\nAntigravity and Devin CLI),\nseshi's own hook has already done it before you see the message, and shown the user the result: do not run it again.\nAfter off, on or status, run `seshi capture status --session --agent &lt;agent&gt;`, which only\nreads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's\nanswer (shared, or why not), so say in one sentence that seshi's hook took the request, without\nsaying whether it worked.\n\nShare and unshare change the session in the session store, so they need the network. Until its\nfirst turn has finished, seshi has not uploaded the session and says so: tell the user to ask\nagain after this turn. Off and on write seshi's state folder (`~/.local/state/seshi`, outside\nthe workspace). A sandbox blocks both. In a sandbox, run the command with escalated permissions,\nsaying it changes Session Capture for this session (or who may read it), and let the user\napprove it. If that is refused, tell the user to type the command as a message of its own\n(`$session-capture off`, `$session-capture share`, … in Codex; `/session-capture off`, `/session-capture share`, … in\nGrok Build), or to run it in a terminal.\n\nReport the command's output to the user in one or two sentences. Do not run any other seshi\ncommand unless the user asks for it. status\n</user>\n<assistant>\nSession Capture is on — this session (`devin sustaining-vanadium.0d5a4d48`) is being captured, with 3 uploads queued and the uploader not currently running.\n</assistant>\n<user>\nReply with only the word ready.\n/compact\n</user>\n<assistant>\nready\n</assistant>\n</conversation_history>",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "request_id": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "devin-rs/summary": {
+       "source": "file_compactor",
+       "kept_turns": 0
+      }
+     },
+     "created_at": "2026-12-09T00:45:54.095952Z",
+     "telemetry": {
+      "source": "compaction",
+      "operation": "summary"
+     }
+    }
+   },
+   "metadata": {
+    "summarized_from": 39,
+    "num_tokens_preceding": null,
+    "is_system_prefix": null
+   },
+   "created_at": 1796777154
+  }
+ ],
+ "subagent_heads": []
+}

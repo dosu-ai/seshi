@@ -688,19 +688,19 @@
       "additionalProperties": false
     },
     "limits": {
-      "description": "Size caps, past which a session is refused (422) or an OTLP request (413), and how much ingest one instance takes in at once (429).",
+      "description": "Size caps: past max_upload_bytes a session is refused (422), past the record caps it is stored as several traces, past the OTLP caps a request is refused (413), past max_tool_chars a tool result in an agent's log is cut; and how much ingest one instance takes in at once (429).",
       "default": {},
       "type": "object",
       "properties": {
         "max_records": {
           "default": 50000,
-          "description": "Records in one trace.",
+          "description": "Records in one trace; an upload with more is stored as several traces.",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
         },
         "max_records_bytes": {
-          "description": "JSON bytes of one trace's records.",
+          "description": "JSON bytes of one trace's records; an upload with more is stored as several traces, and only one record larger than this is refused.",
           "default": "32MiB",
           "x-seshi-format": "bytes",
           "anyOf": [
@@ -785,6 +785,13 @@
               "maximum": 9007199254740991
             }
           ]
+        },
+        "max_tool_chars": {
+          "default": 1048576,
+          "description": "Characters (code points) normalization keeps of one tool result, in a log format read through @letta-ai/trajectory (every agent's log and ATIF; OTLP spans are kept as sent), and of one tool call's arguments (never fewer than 20,000): a safety cap against a runaway output (search cuts what it indexes; model review reads it all, in windows). Past it a result keeps its head and tail with the cut marked, and its size before the cut is kept. Applies to sessions stored after a change; 0 for no cap, else at least 1024.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         }
       },
       "additionalProperties": false
@@ -922,11 +929,19 @@
                 "maximum": 10
               },
               "max_input_chars": {
-                "default": 100000,
-                "description": "Record text per model call; a longer envelope is split by turn (F3.7).",
+                "description": "Record text per model call; a longer envelope is split by turn (F3.7). 100000 by default, 40000 for typesafe unless long_context = true, 400000 for openrouter-decisions with langchain/raven-1.",
                 "type": "integer",
                 "minimum": 1000,
                 "maximum": 9007199254740991
+              },
+              "drop_when": {
+                "default": [],
+                "description": "What must never be stored, one plain-language case each: the decision step drops records that match one, and the redactor's categories catch the rest. seshi's four default cases when empty. Not with a decision prompt or prompt_file, which replaces it.",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
               },
               "decision": {
                 "description": "The decision model: allow, redact or drop (F3.1).",
@@ -940,7 +955,11 @@
                       "anthropic",
                       "bedrock",
                       "vertex",
-                      "openai-compatible"
+                      "openai-compatible",
+                      "typesafe",
+                      "openai-decisions",
+                      "gemini-decisions",
+                      "openrouter-decisions"
                     ]
                   },
                   "model": {
@@ -959,7 +978,7 @@
                     "minLength": 1
                   },
                   "api_key": {
-                    "description": "The provider key. Required for anthropic, and for openai-compatible without a base_url.",
+                    "description": "The provider key. Required for anthropic and the decision models (typesafe, openai-decisions, gemini-decisions, openrouter-decisions), and for openai-compatible without a base_url.",
                     "x-seshi-secret": true,
                     "anyOf": [
                       {
@@ -993,6 +1012,20 @@
                           "file"
                         ],
                         "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "stored": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+                            "description": "a review key stored with the admin API (runtime_config = store)"
+                          }
+                        },
+                        "required": [
+                          "stored"
+                        ],
+                        "additionalProperties": false
                       }
                     ]
                   },
@@ -1019,7 +1052,7 @@
                     ]
                   },
                   "timeout": {
-                    "description": "How long one call may take before it counts as failed; 60s by default.",
+                    "description": "How long one call may take before it counts as failed; 60s by default, 10s for a decision model.",
                     "x-seshi-format": "duration",
                     "anyOf": [
                       {
@@ -1032,6 +1065,35 @@
                         "maximum": 9007199254740991
                       }
                     ]
+                  },
+                  "max_input_tokens": {
+                    "description": "anthropic only: the most input tokens one call may send, prompt included; seshi counts a part's tokens before sending it and splits a part that is over. 100000 by default.",
+                    "type": "integer",
+                    "minimum": 10000,
+                    "maximum": 9007199254740991
+                  },
+                  "long_context": {
+                    "description": "typesafe only: send Jev's long-context header (262k tokens a question) and keep 100,000-character parts. false by default: Jev's 32k-token limit, parts of 40,000 characters, faster answers.",
+                    "type": "boolean"
+                  },
+                  "thresholds": {
+                    "description": "Decision models only: where their scores become a label. A likely drop below the drop threshold is redacted, never allowed.",
+                    "type": "object",
+                    "properties": {
+                      "drop": {
+                        "description": "Drop a part whose drop score is at least this; each decision model's own default.",
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1
+                      },
+                      "redact": {
+                        "description": "Otherwise redact a part whose flag or drop score is at least this; each decision model's own default.",
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1
+                      }
+                    },
+                    "additionalProperties": false
                   }
                 },
                 "additionalProperties": false
@@ -1048,7 +1110,11 @@
                       "anthropic",
                       "bedrock",
                       "vertex",
-                      "openai-compatible"
+                      "openai-compatible",
+                      "typesafe",
+                      "openai-decisions",
+                      "gemini-decisions",
+                      "openrouter-decisions"
                     ]
                   },
                   "model": {
@@ -1067,7 +1133,7 @@
                     "minLength": 1
                   },
                   "api_key": {
-                    "description": "The provider key. Required for anthropic, and for openai-compatible without a base_url.",
+                    "description": "The provider key. Required for anthropic and the decision models (typesafe, openai-decisions, gemini-decisions, openrouter-decisions), and for openai-compatible without a base_url.",
                     "x-seshi-secret": true,
                     "anyOf": [
                       {
@@ -1101,6 +1167,20 @@
                           "file"
                         ],
                         "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "stored": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+                            "description": "a review key stored with the admin API (runtime_config = store)"
+                          }
+                        },
+                        "required": [
+                          "stored"
+                        ],
+                        "additionalProperties": false
                       }
                     ]
                   },
@@ -1127,7 +1207,7 @@
                     ]
                   },
                   "timeout": {
-                    "description": "How long one call may take before it counts as failed; 60s by default.",
+                    "description": "How long one call may take before it counts as failed; 60s by default, 10s for a decision model.",
                     "x-seshi-format": "duration",
                     "anyOf": [
                       {
@@ -1140,6 +1220,12 @@
                         "maximum": 9007199254740991
                       }
                     ]
+                  },
+                  "max_input_tokens": {
+                    "description": "anthropic only: the most input tokens one call may send, prompt included; seshi counts a part's tokens before sending it and splits a part that is over. 100000 by default.",
+                    "type": "integer",
+                    "minimum": 10000,
+                    "maximum": 9007199254740991
                   },
                   "categories": {
                     "default": [],
@@ -2893,8 +2979,7 @@
               "maximum": 64
             },
             "worker_memory": {
-              "description": "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another.",
-              "default": "2GiB",
+              "description": "The watchdog kills a worker whose resident memory passes this, answers its statement with sql_memory, and starts another. A LanceDB worker running several statements (queries_per_worker) first stops its oldest. Default: 2GiB, or on a LanceDB index queries_per_worker × memory + 512MiB when that is more.",
               "x-seshi-format": "bytes",
               "anyOf": [
                 {
@@ -2907,6 +2992,34 @@
                   "maximum": 9007199254740991
                 }
               ]
+            },
+            "queries_per_worker": {
+              "default": 1,
+              "description": "Statements one worker runs at once, on a LanceDB index (DuckDB): each in its own database with its own memory and threads. A SQLite worker runs one. A worker's worst case is this × memory, and a crash in it fails every statement it was running.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            },
+            "per_caller": {
+              "default": 2,
+              "description": "Statements one caller (a member, an admin, a service token, or each owner a service token asks as) may have running or waiting at once; past it, sql_busy (429). [search.sql.callers] raises or lowers it for named callers.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "callers": {
+              "default": {},
+              "description": "per_caller for named callers, by owner id: a service token is svc:<source-id>, e.g. \"svc:dashboards\" = 8. A person is counted under their current owner id, not an alias. The queue holds max(8, twice the largest of these and per_caller) statements.",
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64
+              }
             },
             "max_rows": {
               "default": 1000,

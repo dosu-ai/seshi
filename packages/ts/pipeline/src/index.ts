@@ -40,6 +40,7 @@ export {
 } from "./filter";
 export {
   APPLIED_KEPT,
+  assertPurgeStoreUrl,
   finishTombstone,
   getSession,
   getTrace,
@@ -48,6 +49,12 @@ export {
   type IngestResult,
   ingest,
   listSessions,
+  type PurgeFailureReason,
+  PurgeIncompleteError,
+  type PurgePartialResult,
+  type PurgeSessionInput,
+  type PurgeSessionResult,
+  purgeSession,
   recordProgress,
   type SetVisibilityInput,
   type StoredTrace,
@@ -59,6 +66,7 @@ export {
   withApplied,
 } from "./ingest";
 export { DEFAULT_LIMITS, type Limits } from "./limits";
+export { collectGarbage } from "./memory";
 export { normalizeTranscript } from "./normalize";
 export {
   type FailedResult,

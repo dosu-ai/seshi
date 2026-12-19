@@ -236,9 +236,9 @@ describe("datadogPart", () => {
   it("says when a span has no content (minimal capture)", () => {
     const span = dd(0, 1, { span_kind: "llm", metrics: { input_tokens: 3 } });
     expect(part(span).content).toBe(false);
-    expect(DATADOG_SPANS.hasContent(toReceivedSpan(span), [])).toBe(false);
-    expect(DATADOG_SPANS.hasContent(toReceivedSpan(dd(0, 1, { input: { value: "x" } })), [])).toBe(
-      true,
+    expect(DATADOG_SPANS.content(toReceivedSpan(span), [])).toBe("absent");
+    expect(DATADOG_SPANS.content(toReceivedSpan(dd(0, 1, { input: { value: "x" } })), [])).toBe(
+      "present",
     );
   });
 });

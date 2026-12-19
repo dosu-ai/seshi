@@ -580,6 +580,7 @@ describe("the canonical trace (X6.2)", () => {
           usage: { input_tokens: 3, output_tokens: 4 },
           parameters: { temperature: 0, stop: null },
           cost_usd: 0.25,
+          price_tier: "batch",
         } as never,
       ],
     });
@@ -590,6 +591,7 @@ describe("the canonical trace (X6.2)", () => {
         model: "claude-opus",
         usage: { input_tokens: 3, output_tokens: 4 },
         parameters: { temperature: 0, stop: null },
+        cost_usd: 0.25,
       },
     ]);
     for (const [call, message] of [
@@ -598,6 +600,8 @@ describe("the canonical trace (X6.2)", () => {
       [{ id: "c1", usage: { input_tokens: 1.5 } }, "usage.input_tokens"],
       [{ id: "c1", usage: { cost: 1 } }, "usage.cost"],
       [{ id: "c1", duration_ms: -1 }, "duration_ms"],
+      [{ id: "c1", cost_usd: -1 }, "cost_usd"],
+      [{ id: "c1", cost_usd: "1" }, "cost_usd"],
       [{ model: "x" }, "needs an id"],
     ] as const) {
       await expect(

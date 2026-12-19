@@ -1,0 +1,37 @@
+---
+/**
+ * seshi's glyph, the thread without a face, drawn from brand/glyph/seshi-glyph-dark.svg so the
+ * site never keeps its own copy of the path. It strokes in currentColor, so it takes the colour of
+ * the text around it: mint on night ink, deep teal on paper. Its length is 1, so a dash can draw it.
+ */
+import source from "../../../brand/glyph/seshi-glyph-dark.svg?raw";
+
+interface Props {
+  readonly size: number;
+  readonly class?: string;
+}
+
+const path = /\sd="([^"]+)"/.exec(source)?.[1];
+const width = /stroke-width="([\d.]+)"/.exec(source)?.[1];
+if (!path || !width) throw new Error("brand/glyph/seshi-glyph-dark.svg has no path to draw");
+
+const { size, class: className } = Astro.props;
+---
+
+<svg
+  aria-hidden="true"
+  class={className}
+  fill="none"
+  height={size}
+  viewBox="0 0 100 100"
+  width={size}
+>
+  <path
+    d={path}
+    pathLength="1"
+    stroke="currentColor"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-width={width}
+  ></path>
+</svg>

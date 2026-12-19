@@ -208,7 +208,7 @@ describe("genAiPart", () => {
     const mapper: SpanAttributeMapper = {
       name: "acme",
       sessionKey: (view) => view.attributes.string("acme.session"),
-      hasContent: (view) => view.attributes.has("acme.text"),
+      content: (view) => (view.attributes.has("acme.text") ? "present" : undefined),
       refine: (part, view) => ({ ...part, final: view.attributes.boolean("acme.end") === true }),
     };
     const a = span([

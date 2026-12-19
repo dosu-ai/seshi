@@ -1,8 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 import { ServerError } from "@seshi/client";
-import { type CaptureAgent, type CaptureHost, keptAgentDir } from "@seshi/kit";
+import { type CaptureAgent, type CaptureHost, keptAgentDir, type TranscriptInfo } from "@seshi/kit";
 import {
   type Claims,
   Forbidden,
@@ -15,7 +24,18 @@ import {
   type Upload,
   VERSION,
 } from "@seshi/model";
+import { pruneTraced } from "./current";
 import { appendLog } from "./files";
+import {
+  type History,
+  historyFacts,
+  keepHistory,
+  type LogRead,
+  type ScanCache,
+  scannedBytes,
+  sessionHistory,
+  unchangedLog,
+} from "./history";
 import { resolveLabels } from "./labels";
 import { OrgRulesKeeper } from "./org-rules";
 import type { CapturePaths } from "./paths";
@@ -40,6 +60,7 @@ import {
   otherFolders,
   pauseWindows,
   readState,
+  type SentCheck,
   type SessionState,
   seenIn,
   sendLimit,
@@ -49,6 +70,7 @@ import {
   updateState,
   uploadedOffset,
   uploadId,
+  waitsForParent,
 } from "./state";
 import { type FoundTranscript, identifySafely, readHead, sweepAgent } from "./sweep";
 import type { HeldUploaderLock } from "./uploader-lock";
@@ -197,6 +219,8 @@ interface UploadProgress extends PassProgress {
 }
 
 const SECOND = 1000;
+/** How many embedded sessions a retraction retracts at once. */
+const RETRACT_AT_ONCE = 8;
 
 const bytesOf = (text: string) => Buffer.byteLength(text, "utf8");
 
@@ -209,6 +233,23 @@ export function retractHash(secret: string): string {
  * a retry after a lost answer is not built and reviewed twice (X4.7). */
 export function rebuildKey(): string {
   return `rebuild-${randomUUID()}`;
+}
+
+function newlines(text: string): number {
+  let count = 0;
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count++;
+  return count;
+}
+
+/** Where the first `lines` lines of `bytes` end: just past the newline ending the last. */
+function linesEnd(bytes: Buffer, lines: number): number {
+  let end = 0;
+  for (let i = 0; i < lines; i++) {
+    const at = bytes.indexOf(0x0a, end);
+    if (at === -1) break;
+    end = at + 1;
+  }
+  return end;
 }
 
 function transient(err: unknown): boolean {
@@ -259,16 +300,95 @@ function visibilityClaim(
     : {};
 }
 
+/** Every folder a find names, its `cwd` last, as the state keeps them. */
+function foldersOf(info: TranscriptInfo): string[] {
+  const all = [
+    ...(info.folders ?? []).filter((f) => f !== info.cwd),
+    ...(info.cwd ? [info.cwd] : []),
+  ];
+  return [...new Set(all)];
+}
+
 function mustSendWhole(
   session: SessionState,
   path: string,
+  from: string,
   limit: number,
   agent: CaptureAgent,
 ): boolean {
   const transcriptMoved = session.sent_path !== undefined && session.sent_path !== path;
+  const offset = session.file_offset ?? 0;
   return (
-    transcriptMoved || !session.stored || limit < (session.file_offset ?? 0) || !agent.chunkable
+    transcriptMoved ||
+    !session.stored ||
+    limit < offset ||
+    !agent.chunkable ||
+    replacedSince(session, from, offset)
   );
+}
+
+/** Every folder `text` names is one `session` was judged by. */
+function namesOnlyJudged(agent: CaptureAgent, text: string, session: SessionState): boolean {
+  const judged = new Set(session.folders ?? (session.cwd ? [session.cwd] : []));
+  return (agent.folders?.(text) ?? []).every((folder) => judged.has(folder));
+}
+
+const CHECK_BYTES = 4096;
+
+/** The check `sent_check` keeps of the open file `fd` up to `end`. With `held`, bytes of it
+ * already read from `start`: of those, what was read, not what the file holds now. */
+function fdCheck(fd: number, end: number, held?: { bytes: Buffer; start: number }): SentCheck {
+  const hash = (at: number, length: number) => {
+    const fromFile = held ? Math.max(0, Math.min(length, held.start - at)) : length;
+    const buffer = Buffer.alloc(fromFile);
+    const read = readSync(fd, buffer, 0, fromFile, at);
+    const parts: Buffer[] = [buffer.subarray(0, read)];
+    if (held && fromFile < length) {
+      parts.push(held.bytes.subarray(at + fromFile - held.start, at + length - held.start));
+    }
+    return createHash("sha256").update(Buffer.concat(parts)).digest("hex");
+  };
+  const length = Math.min(CHECK_BYTES, end);
+  const { mtimeMs, ctimeMs } = fstatSync(fd);
+  return {
+    head: hash(0, length),
+    seam: hash(end - length, length),
+    end,
+    mtime: mtimeMs,
+    ctime: ctimeMs,
+  };
+}
+
+/** The check `sent_check` keeps of `path` up to `end`; undefined when it cannot be read. */
+export function fileCheck(path: string, end: number): SentCheck | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    return fdCheck(fd, end);
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** The file at the session's path is not the one its sent bytes came from. A file shorter than
+ * what was sent is sent whole anyway (`limit < offset`); one whose modified and changed times
+ * are both as they were is taken to be the same. A copy that keeps the modified time (`cp -p`, a
+ * restore) still gets a changed time of its own, so its bytes are compared. */
+function replacedSince(session: SessionState, from: string, offset: number): boolean {
+  const sent = session.sent_check;
+  if (!sent || offset === 0 || sent.end > offset) return false;
+  if (sent.mtime !== undefined && sent.ctime !== undefined) {
+    try {
+      const { mtimeMs, ctimeMs } = statSync(from);
+      if (mtimeMs === sent.mtime && ctimeMs === sent.ctime) return false;
+    } catch {
+      return false;
+    }
+  }
+  const now = fileCheck(from, sent.end);
+  return now !== undefined && (now.head !== sent.head || now.seam !== sent.seam);
 }
 
 function whyNotSessionTranscript(
@@ -313,6 +433,8 @@ interface Retry {
   replace: boolean;
   forceWhole: boolean;
   recoveries: number;
+  /** The whole log in one upload, not a capped first piece: the server holds more of it. */
+  uncapped: boolean;
 }
 
 /** One send: the session as read before it, what it carries and how. */
@@ -323,6 +445,10 @@ interface Attempt {
   replacing: boolean;
   rebuild: Rebuild | undefined;
   piece: { text: string; end: number };
+  /** A whole log's first piece, cut at the chunk cap: the rest follows as chunks. */
+  firstPiece: boolean;
+  /** `sent_check` of the file the piece came from, up to its end. */
+  check: SentCheck | undefined;
   secret: string;
   /** The org redacts this session's tool calls (`capture.redact_tool_calls`): the agent's pass
    * runs on the piece before pre-redaction. */
@@ -333,6 +459,8 @@ interface Sent {
   result: StoreSessionResult;
   redacted: { text: string; carried?: Record<string, unknown> };
   keptLength: boolean;
+  /** The sessions the upload embeds (`CaptureAgent.embedded`). */
+  embedded?: string[];
 }
 
 /** What an answer leads to: the state changes to save after it, in order, then whether to send
@@ -609,6 +737,7 @@ export class Uploader {
     let succeeded = false;
     let snapshot = initial;
     let orgChecked = false;
+    const scans: ScanCache = new Map();
     for (const key of keys) {
       if (summary.signIn) break;
       let session = state.sessions[key];
@@ -624,7 +753,7 @@ export class Uploader {
         : undefined;
       if (!agent.compose || composed) {
         const size = this.sizeOf(composed ?? path);
-        if (size === undefined || !this.pending(session, size)) continue;
+        if (size === undefined || !this.pending(session, size, composed ?? path)) continue;
       }
       // The server's capture rules, fetched (when due) before the first upload of the pass: a
       // server that serves a list gets nothing this machine holds no copy of it for.
@@ -644,8 +773,13 @@ export class Uploader {
         if (org.changed) snapshot = await this.rulesOf();
       }
       session = await this.startOf(key, session, agent, path, state);
+      // Judged by its whole history: the folders its transcript says it moved to, and its
+      // parents', read now, from the state as it is (an earlier session may have changed it).
+      const history = sessionHistory(agent, this.host, readState(this.paths), session, path, scans);
+      if (history.unreadable) continue;
+      session = await this.keepHistory(key, history, session);
       const place = placeOf(session.cwd);
-      const decision = this.decision(snapshot, session, place, state);
+      const decision = this.judged(snapshot, history, agent);
       if (decision.excluded) {
         const excluded = decision.excluded;
         const at = this.now().toISOString();
@@ -663,6 +797,9 @@ export class Uploader {
         this.log(`${key}: stopped by a pause at ${offset} bytes`);
       }
       if (!decision.capture && decision.frozen === undefined) continue;
+      // Its parent is the root standing in for one not known yet, and another session under
+      // that root has capture off: its own parent may be that one. Held until it is known.
+      if (waitsForParent(state, agent.name, session)) continue;
       if (session.labels === undefined) {
         // No hook resolved its labels (a session from before labels, or one only seen paused):
         // they come from this process's environment and its folder, and stay.
@@ -678,12 +815,21 @@ export class Uploader {
         ? this.composed(key, agent, session, path)
         : (agent.compose?.path(session.session_id, this.host) ?? path);
       if (from === undefined) continue;
-      const size = this.sizeOf(from);
-      if (size === undefined || !this.pending(session, size)) continue;
+      const measured = this.sizeOf(from);
+      // No more than its history was read to, as this decision read it: a line written since
+      // waits for the next pass, as does a newer read another process saved meanwhile.
+      const read = history.session.folders_read;
+      const checked =
+        agent.folders && from === path ? (read?.path === path ? read.offset : 0) : undefined;
+      const size =
+        measured === undefined || checked === undefined ? measured : Math.min(measured, checked);
+      if (size === undefined || !this.pending(session, size, from)) continue;
       if (!this.stillHeld()) break;
       const outcome = await this.sync(key, agent, place, path, size, {
         from,
         redactToolCalls: decision.redact_tool_calls !== undefined,
+        parentLogs: history.parentLogs,
+        scanned: agent.folders && from === path && read?.path === path ? read : undefined,
       });
       summary.uploaded += outcome.uploaded;
       if (outcome.uploaded > 0) succeeded = true;
@@ -742,8 +888,18 @@ export class Uploader {
           first_seen: entry.at,
         };
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
+        for (const folder of entry.folders ?? []) seenIn(session, folder);
         if (entry.cwd) seenIn(session, entry.cwd);
-        if (entry.parent_session_id) session.parent_session_id = entry.parent_session_id;
+        // A root standing in for a parent not known yet never replaces one that is known.
+        const standIn = entry.parent_stand_in === true;
+        if (
+          entry.parent_session_id &&
+          !(standIn && session.parent_session_id && !session.parent_stand_in)
+        ) {
+          session.parent_session_id = entry.parent_session_id;
+          if (standIn) session.parent_stand_in = true;
+          else delete session.parent_stand_in;
+        }
         if (entry.kind === "capture" && entry.final) session.final = true;
         // A hook found an entry of the exclude list deciding it: off for good.
         if (entry.kind === "seen" && entry.excluded) {
@@ -771,6 +927,8 @@ export class Uploader {
         session.last_seen = entry.at;
         state.sessions[key] = session;
         state.agents[entry.agent] ??= { installed_at: entry.at };
+        const agent = state.agents[entry.agent];
+        if (agent && (!agent.hooks_at || agent.hooks_at < entry.at)) agent.hooks_at = entry.at;
       }
     });
     removeSpool(this.paths, [...items.map((i) => i.name), ...unreadable]);
@@ -782,6 +940,12 @@ export class Uploader {
     const state = readState(this.paths);
     const additions: SessionState[] = [];
     const paths = new Map<string, string>();
+    // What finds say of the parent and folders of sessions the state knows (Antigravity's
+    // summaries), which a hook could not tell.
+    const foundInfo = new Map<string, TranscriptInfo>();
+    // What finds' histories learned of parents the state knows (a parent link read from a log).
+    const parents = new Map<string, SessionState>();
+    const scans: ScanCache = new Map();
     for (const agent of this.agents.values()) {
       const installed = state.agents[agent.name]?.installed_at;
       const floor = since ?? (installed ? new Date(installed) : undefined);
@@ -803,22 +967,44 @@ export class Uploader {
             }
           }
           if (known.path !== found.path) paths.set(key, found.path);
+          // What its find says of its parent and folders (Antigravity's summaries), which a hook
+          // could not tell: its immediate parent where the hook named the root, its workspaces.
+          foundInfo.set(key, found.info);
           continue;
         }
         const started = new Date(found.startedMs).toISOString();
+        const history = sessionHistory(
+          agent,
+          this.host,
+          state,
+          {
+            agent: agent.name,
+            session_id: found.info.session_id,
+            ...(found.info.cwd ? { cwd: found.info.cwd } : {}),
+            ...(found.info.folders?.length ? { folders: foldersOf(found.info) } : {}),
+            ...(found.info.parent_session_id
+              ? { parent_session_id: found.info.parent_session_id }
+              : {}),
+            first_seen: now.toISOString(),
+            started_at: started,
+          },
+          found.keep ? undefined : found.path,
+          scans,
+        );
+        if (history.unreadable) continue;
+        for (const [key, found] of history.parents) parents.set(key, found);
+        const { cwd, folders, folders_read, parent_session_id } = history.session;
+        const learned = {
+          ...(cwd ? { cwd } : {}),
+          ...(folders ? { folders } : {}),
+          ...(folders_read ? { folders_read } : {}),
+          ...(parent_session_id ? { parent_session_id } : {}),
+        };
         const decision = decide(
           {
             rules: snapshot.rules,
             ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-            place: placeOf(found.info.cwd),
-            ...stateFacts(state, agent.name, undefined, now, found.info.parent_session_id),
-            seen: otherFolders(
-              state,
-              agent.name,
-              undefined,
-              found.info.cwd,
-              found.info.parent_session_id,
-            ).map(placeOf),
+            ...historyFacts(agent, history, now),
             started,
           },
           this.host.platform,
@@ -832,7 +1018,7 @@ export class Uploader {
             agent: agent.name,
             session_id: found.info.session_id,
             ...(found.keep ? {} : { path: found.path }),
-            ...(found.info.cwd ? { cwd: found.info.cwd } : {}),
+            ...learned,
             first_seen: at,
             last_seen: new Date(found.mtimeMs).toISOString(),
             started_at: started,
@@ -847,13 +1033,10 @@ export class Uploader {
           agent: agent.name,
           session_id: found.info.session_id,
           path: found.path,
-          ...(found.info.cwd ? { cwd: found.info.cwd } : {}),
+          ...learned,
           // No hook saw it: its labels come from this process's environment and its folder.
-          labels: this.resolveLabels(snapshot, placeOf(found.info.cwd)),
+          labels: this.resolveLabels(snapshot, placeOf(cwd)),
           labels_by: "uploader",
-          ...(found.info.parent_session_id
-            ? { parent_session_id: found.info.parent_session_id }
-            : {}),
           first_seen: now.toISOString(),
           last_seen: new Date(found.mtimeMs).toISOString(),
           started_at: started,
@@ -872,6 +1055,26 @@ export class Uploader {
         const session = st.sessions[key];
         if (session) session.path = path;
       }
+      for (const [key, found] of parents) {
+        const session = st.sessions[key];
+        if (session) keepHistory(session, found);
+      }
+      for (const [key, info] of foundInfo) {
+        const session = st.sessions[key];
+        if (!session) continue;
+        // Its workspaces: several in `folders`, a single one in `cwd`.
+        for (const folder of [...(info.folders ?? []), ...(info.cwd ? [info.cwd] : [])]) {
+          if (!(session.folders ?? (session.cwd ? [session.cwd] : [])).includes(folder)) {
+            const cwd = session.cwd;
+            seenIn(session, folder);
+            if (cwd) session.cwd = cwd;
+          }
+        }
+        if (info.parent_session_id) {
+          session.parent_session_id = info.parent_session_id;
+          delete session.parent_stand_in;
+        }
+      }
       for (const [key, session] of Object.entries(st.sessions)) {
         if (session.retract === "pending") continue;
         if (shouldRelocate(session)) {
@@ -881,9 +1084,7 @@ export class Uploader {
             continue;
           }
         }
-        // An excluded session with no file of its own (one in an agent's database) stays recorded:
-        // forgotten, a later sweep would find it as new and judge it again.
-        if (!session.path && session.excluded?.entry !== undefined) continue;
+        if (this.resurfaces(session)) continue;
         const gone = session.path
           ? !existsSync(session.path)
           : now.getTime() - Date.parse(session.first_seen) > 24 * 3600 * SECOND;
@@ -893,6 +1094,7 @@ export class Uploader {
     });
     if (additions.length > 0) this.log(`sweep found ${additions.length} session(s)`);
     this.pruneKept(readState(this.paths), snapshot, now);
+    pruneTraced(this.paths, now);
     return additions.length;
   }
 
@@ -1019,6 +1221,41 @@ export class Uploader {
     );
   }
 
+  private judged(snapshot: RulesSnapshot, history: History, agent: CaptureAgent): Decision {
+    return decide(
+      {
+        rules: snapshot.rules,
+        ...(snapshot.error ? { rulesError: snapshot.error } : {}),
+        ...historyFacts(agent, history, this.now()),
+      },
+      this.host.platform,
+    );
+  }
+
+  /** Save what `history` found: the session's folders and parent, and its parents'. Nothing is
+   * written when it found nothing new (the same entry back), as for a session held pass after
+   * pass. */
+  private async keepHistory(
+    key: string,
+    history: History,
+    session: SessionState,
+  ): Promise<SessionState> {
+    for (const [parent, found] of history.parents) {
+      await this.save(parent, (s) => keepHistory(s, found));
+    }
+    if (history.session === session) return session;
+    return (await this.save(key, (s) => keepHistory(s, history.session))) ?? history.session;
+  }
+
+  /** Keeps a decision on a session seshi has no copy of (one in an agent's database, or turned
+   * off): forgotten, the sweep would find it in the store again and judge it as new. */
+  private resurfaces(session: SessionState): boolean {
+    return (
+      (!session.path && session.excluded?.entry !== undefined) ||
+      (session.toggle === "off" && this.agents.get(session.agent)?.stored !== undefined)
+    );
+  }
+
   private off(state: CaptureState, session: SessionState): boolean {
     return (
       session.retract === "pending" ||
@@ -1035,13 +1272,21 @@ export class Uploader {
     return !session.next_attempt_at || Date.parse(session.next_attempt_at) <= this.now().getTime();
   }
 
-  private pending(session: SessionState, size: number): boolean {
+  /** `from`: the file the bytes come from, to tell a file of the same size that took the
+   * transcript's place (sent whole again). */
+  private pending(session: SessionState, size: number, from?: string): boolean {
     if (size === 0) return false;
     if (session.error?.permanent && session.error.size === size) return false;
     const limit = sendLimit(session, size);
+    const offset = session.file_offset ?? 0;
+    const replaced = from !== undefined && replacedSince(session, from, offset);
+    // A pause stopped it: the server keeps what it has, and another file at its path is not
+    // sent, not even up to where the pause stopped it, nor rebuilt from. (A transcript that
+    // moved to another path is sent as before.)
+    if (replaced && session.frozen && session.sent_path === session.path) return false;
     if (session.rebuild && this.rebuildDue(session.rebuild)) return limit > 0;
     if (!session.stored) return limit > 0 && session.held_at_size !== limit;
-    return limit !== (session.file_offset ?? 0);
+    return limit !== offset || replaced;
   }
 
   private async startOf(
@@ -1129,14 +1374,14 @@ export class Uploader {
       if (this.off(state, session) || !session.path) continue;
       const composed = this.agents.get(session.agent)?.compose?.path(session.session_id, this.host);
       const size = this.sizeOf(composed ?? session.path);
-      if (size === undefined || !this.pending(session, size)) continue;
+      if (size === undefined || !this.pending(session, size, composed ?? session.path)) continue;
       const decision = this.decision(snapshot, session, placeOf(session.cwd), state);
       if (!decision.capture && decision.frozen === undefined) continue;
       const judged =
         decision.frozen !== undefined && !session.frozen
           ? { ...session, frozen: { at: "", offset: decision.frozen } }
           : session;
-      if (this.pending(judged, size)) count(session);
+      if (this.pending(judged, size, composed ?? session.path)) count(session);
     }
     return { queued, retrying };
   }
@@ -1189,44 +1434,117 @@ export class Uploader {
     await this.save(key, this.refusedStep(code, text, size));
   }
 
+  /** `scanned`: the file whose history was read, and what was read of it; `"changed"` when
+   * `path` is another file now, or that part of it is not as it was read. `sent`: the check of
+   * what the server has, when this piece goes on from it, and whatever is sent of a `paused`
+   * session (whose server copy is kept); `"replaced"` when the file opened is not the one those
+   * bytes came from, or its bytes were written over while they were read. */
   private piece(
     path: string,
     start: number,
     size: number,
-    encoding: "jsonl" | "json",
+    agent: Pick<CaptureAgent, "encoding" | "chunkOf">,
     whole: boolean,
-  ): { text: string; end: number } | null {
+    scanned?: NonNullable<SessionState["folders_read"]>,
+    sent?: SentCheck,
+    paused = false,
+    capped = false,
+  ): { text: string; end: number; check?: SentCheck } | null | "changed" | "replaced" {
     const length = size - start;
     if (length <= 0) return null;
-    const buffer = Buffer.alloc(length);
     const fd = openSync(path, "r");
-    let read = 0;
     try {
-      while (read < length) {
-        const n = readSync(fd, buffer, read, length - read, start + read);
-        if (n === 0) break;
-        read += n;
+      if (scanned?.ino !== undefined && fstatSync(fd).ino !== scanned.ino) return "changed";
+      // Checked on the file it reads, not the path again: another file can take its place
+      // between the check that the session was pending and this read. A paused session's whole
+      // rebuild too, so it never replaces the server's copy with another file.
+      const goesOn = !whole && start > 0;
+      if (sent && (goesOn ? sent.end <= start : paused)) {
+        const now = fdCheck(fd, sent.end);
+        if (now.head !== sent.head || now.seam !== sent.seam) return "replaced";
       }
+      // Its times from before the read: a write after it makes the next pass compare the bytes.
+      const { mtimeMs, ctimeMs } = fstatSync(fd);
+      // A capped jsonl piece reads no more than the cap first, not the whole rest of the log
+      // each time: the rest only when the cap holds no place it may be cut.
+      const window =
+        capped && agent.encoding !== "json" ? Math.min(length, this.maxChunkBytes) : length;
+      const read = (upTo: number): Buffer | "changed" => {
+        if (scanned?.hash !== undefined) {
+          // One read for the check and the piece: what is sent is what was checked, whatever is
+          // written to the file meanwhile.
+          return scannedBytes(
+            fd,
+            { offset: scanned.offset, hash: scanned.hash },
+            start,
+            start + upTo,
+          );
+        }
+        const buffer = Buffer.alloc(upTo);
+        let got = 0;
+        while (got < upTo) {
+          const n = readSync(fd, buffer, got, upTo - got, start + got);
+          if (n === 0) break;
+          got += n;
+        }
+        return buffer.subarray(0, got);
+      };
+      const first = read(window);
+      if (first === "changed") return "changed";
+      let bytes: Buffer = first;
+      if (agent.encoding === "json") {
+        const text = bytes.toString("utf8");
+        try {
+          JSON.parse(text);
+        } catch {
+          return null;
+        }
+        return { text, end: start + bytes.length };
+      }
+      let full = bytes.lastIndexOf(0x0a);
+      // The rest of the log after all, when the window holds no place it may be cut.
+      const widen = (): boolean => {
+        if (bytes.length >= length) return false;
+        const rest = read(length);
+        if (rest === "changed") return true;
+        bytes = rest;
+        full = bytes.lastIndexOf(0x0a);
+        return false;
+      };
+      if (full === -1 && widen()) return "changed";
+      if (full === -1) return null;
+      let cut = full;
+      if (capped && cut + 1 > this.maxChunkBytes) {
+        const lastFit = bytes.lastIndexOf(0x0a, this.maxChunkBytes - 1);
+        cut = lastFit === -1 ? bytes.indexOf(0x0a) : lastFit;
+      }
+      // Only as far as the agent's log may be cut (Antigravity's: past a turn's answers), whole
+      // or not: the next piece goes on from where this one ends. Where, in bytes: a byte that
+      // isn't UTF-8 decodes longer than it is, so the kept text's lines are counted instead.
+      const upTo = (last: number, first?: boolean): number => {
+        if (!agent.chunkOf) return last + 1;
+        return linesEnd(
+          bytes,
+          newlines(agent.chunkOf(bytes.subarray(0, last + 1).toString("utf8"), first)),
+        );
+      };
+      let kept = upTo(cut);
+      // Nowhere it may be cut within the cap (a turn's answers longer than it): the first place
+      // past it that it may be, not the last.
+      if (kept === 0 && widen()) return "changed";
+      if (kept === 0 && cut < full) kept = upTo(full, true);
+      if (kept === 0) return null;
+      const end = start + kept;
+      // The check of the bytes sent, read from the file they came from, not the path again. It
+      // must describe them: written over in place since they were read, nothing goes this pass.
+      const check = fdCheck(fd, end);
+      const sending = fdCheck(fd, end, { bytes, start });
+      if (sending.head !== check.head || sending.seam !== check.seam) return "replaced";
+      const text = bytes.subarray(0, kept).toString("utf8");
+      return { text, end, check: { ...check, mtime: mtimeMs, ctime: ctimeMs } };
     } finally {
       closeSync(fd);
     }
-    const bytes = buffer.subarray(0, read);
-    if (encoding === "json") {
-      const text = bytes.toString("utf8");
-      try {
-        JSON.parse(text);
-      } catch {
-        return null;
-      }
-      return { text, end: start + read };
-    }
-    let cut = bytes.lastIndexOf(0x0a);
-    if (cut === -1) return null;
-    if (!whole && cut + 1 > this.maxChunkBytes) {
-      const capped = bytes.lastIndexOf(0x0a, this.maxChunkBytes - 1);
-      cut = capped === -1 ? bytes.indexOf(0x0a) : capped;
-    }
-    return { text: bytes.subarray(0, cut + 1).toString("utf8"), end: start + cut + 1 };
   }
 
   /** A session's labels, resolved by the uploader: with its own environment, for a session no
@@ -1307,12 +1625,21 @@ export class Uploader {
     place: Place,
     path: string,
     size: number,
-    how: { from?: string; redactToolCalls?: boolean } = {},
+    how: {
+      from?: string;
+      redactToolCalls?: boolean;
+      parentLogs?: readonly LogRead[];
+      /** What of the log the decision read (`folders_read`), for every piece and retry: not the
+       * state's, which another process can save meanwhile. */
+      scanned?: NonNullable<SessionState["folders_read"]>;
+    } = {},
   ): Promise<SyncOutcome> {
     const from = how.from ?? path;
     const redactToolCalls = how.redactToolCalls === true;
+    const parentLogs = how.parentLogs ?? [];
+    const scanned = how.scanned;
     let uploaded = 0;
-    let retry: Retry = { replace: false, forceWhole: false, recoveries: 0 };
+    let retry: Retry = { replace: false, forceWhole: false, recoveries: 0, uncapped: false };
     let rebuilding = false;
     for (;;) {
       const current = readState(this.paths);
@@ -1327,7 +1654,7 @@ export class Uploader {
       const prepared = await this.prepare(
         key,
         agent,
-        { path, from, redactToolCalls },
+        { path, from, redactToolCalls, parentLogs, scanned },
         size,
         session,
         retry,
@@ -1356,7 +1683,19 @@ export class Uploader {
   private async prepare(
     key: string,
     agent: CaptureAgent,
-    { path, from, redactToolCalls }: { path: string; from: string; redactToolCalls: boolean },
+    {
+      path,
+      from,
+      redactToolCalls,
+      parentLogs,
+      scanned,
+    }: {
+      path: string;
+      from: string;
+      redactToolCalls: boolean;
+      parentLogs: readonly LogRead[];
+      scanned: NonNullable<SessionState["folders_read"]> | undefined;
+    },
     size: number,
     session: SessionState,
     retry: Retry,
@@ -1366,11 +1705,15 @@ export class Uploader {
     const limit = sendLimit(session, size);
     const replaceAgain = session.stored === true && session.replace_next === true;
     const rebuild = rebuilding ? session.rebuild : undefined;
+    // Paused, and another file at its path: nothing of it is sent (see `pending`).
+    if (session.frozen && session.sent_path === path && replacedSince(session, from, fileOffset)) {
+      return { stop: {} };
+    }
     const whole =
       retry.forceWhole ||
       replaceAgain ||
       rebuild !== undefined ||
-      mustSendWhole(session, path, limit, agent);
+      mustSendWhole(session, path, from, limit, agent);
     const replacing = retry.replace || replaceAgain;
     if (!whole && fileOffset >= limit) return { stop: {} };
     const notTranscript = whyNotSessionTranscript(agent, path, session);
@@ -1383,15 +1726,66 @@ export class Uploader {
       await this.refuse(key, "tool_calls_not_redactable", why, size);
       return { stop: { failed: true } };
     }
-    const piece = this.piece(from, whole ? 0 : fileOffset, limit, agent.encoding, whole);
-    if (!piece) return { stop: {} };
+    // A parent's log that changed since it was read for this session: the next pass reads it
+    // again and judges the session by what it says now.
+    if (parentLogs.some((log) => !unchangedLog(log))) return { stop: {} };
+    // A new session's whole log goes up in pieces too when its agent's log can be sent in
+    // chunks: the first at offset 0, the rest as chunks of the session it starts, in this same
+    // pass. A session first seen long (a backfill) is then never one upload past the server's
+    // caps ([limits] max_records_bytes, max_records), which would refuse it for good. Not a
+    // session the server holds, a replace or a rebuild: those stay one upload, so the server's
+    // copy is never cut to a first piece. Nor after the server filtered a first piece
+    // (`held_at_size`): the whole log is judged next. Nor once the server turned a first piece
+    // away as not extending its copy (`uncapped`: this machine's state was lost).
+    const capped =
+      !whole ||
+      (agent.chunkable &&
+        session.stored !== true &&
+        !replacing &&
+        rebuild === undefined &&
+        !retry.uncapped &&
+        session.held_at_size === undefined);
+    // Only from the file its history was read from, as it was read for this decision: the next
+    // pass reads it again first. Another file that took its place since it was found pending:
+    // the next pass sends it whole.
+    const piece = this.piece(
+      from,
+      whole ? 0 : fileOffset,
+      limit,
+      agent,
+      whole,
+      scanned,
+      session.sent_check,
+      session.frozen !== undefined && session.sent_path === path,
+      capped,
+    );
+    if (!piece || piece === "changed" || piece === "replaced") return { stop: {} };
+    // What goes up names only folders the session was judged by. Bytes rewritten in place since
+    // its history was read can name another: the next pass reads the file again from its start.
+    if (scanned !== undefined && !namesOnlyJudged(agent, piece.text, session)) {
+      await this.save(key, (s) => {
+        delete s.folders_read;
+      });
+      return { stop: {} };
+    }
     let secret = session.secret;
     if (!secret || !session.sent) {
       secret ??= newSecret();
       if (!(await this.keepSecretUnlessTurnedOff(key, secret))) return { stop: {} };
     }
     return {
-      attempt: { session, limit, whole, replacing, rebuild, piece, secret, redactToolCalls },
+      attempt: {
+        session,
+        limit,
+        whole,
+        replacing,
+        rebuild,
+        piece,
+        firstPiece: whole && capped && piece.end < limit,
+        check: agent.chunkable ? piece.check : undefined,
+        secret,
+        redactToolCalls,
+      },
     };
   }
 
@@ -1429,15 +1823,31 @@ export class Uploader {
           ? { replace: true }
           : {}),
     };
+    // Embedded sessions are recorded before sending, so a retraction finds them though the answer
+    // is lost. If they cannot be listed the upload waits: it could not be retracted whole.
+    let embedded: string[] | undefined;
+    if (agent.embedded) {
+      try {
+        embedded = await agent.embedded(redacted.text, upload.session_id);
+      } catch (err) {
+        throw new Error(`could not list the sessions it embeds: ${message(err)}`);
+      }
+      const ids = embedded;
+      if (ids.length > 0) {
+        await this.save(key, (s) => {
+          s.embedded = [...new Set([...(s.embedded ?? []), ...ids])];
+        });
+      }
+    }
     const result = await (await this.getSink()).ingest(
       upload,
       replacing || rebuild ? { retractSecret: secret } : {},
     );
-    return { result, redacted, keptLength };
+    return { result, redacted, keptLength, ...(embedded?.length ? { embedded } : {}) };
   }
 
   private onAccepted(attempt: Attempt, sent: Sent, path: string, retry: Retry): Handled {
-    const { whole, replacing, rebuild, piece, limit } = attempt;
+    const { whole, replacing, rebuild, piece, limit, firstPiece } = attempt;
     const { result, redacted, keptLength } = sent;
     const stored = result.bytes_total > 0;
     const now = this.now().toISOString();
@@ -1449,6 +1859,9 @@ export class Uploader {
             s.stored_at = s.uploaded_at;
           }
           s.stored = stored;
+          if (stored && sent.embedded) {
+            s.embedded = [...new Set([...(s.embedded ?? []), ...sent.embedded])];
+          }
           s.last_status = result.status;
           s.uploaded_at = now;
           if (result.status === "stored") s.stored_at = now;
@@ -1458,6 +1871,8 @@ export class Uploader {
           if (stored && s.frozen && s.frozen.offset < piece.end) s.frozen.offset = piece.end;
           if (stored) {
             s.sent_path = path;
+            if (attempt.check) s.sent_check = attempt.check;
+            else delete s.sent_check;
             s.file_offset = piece.end;
             s.server_offset = result.bytes_total;
             s.aligned = (whole ? true : s.aligned !== false) && keptLength;
@@ -1470,8 +1885,11 @@ export class Uploader {
           } else {
             s.file_offset = 0;
             s.server_offset = 0;
-            s.held_at_size = limit;
+            // A capped first piece: held at its end, so the next pass sends the whole log for
+            // the filter to judge.
+            s.held_at_size = firstPiece ? piece.end : limit;
             delete s.sent_path;
+            delete s.sent_check;
             delete s.shipped;
             delete s.carried;
             delete s.replace_next;
@@ -1482,7 +1900,7 @@ export class Uploader {
       next:
         !stored || piece.end >= limit
           ? { stop: {} }
-          : { again: { ...retry, replace: false, forceWhole: false } },
+          : { again: { ...retry, replace: false, forceWhole: false, uncapped: false } },
     };
   }
 
@@ -1503,6 +1921,11 @@ export class Uploader {
     }
     if (err instanceof OffsetMismatch && retry.recoveries < 3) {
       return onOffsetMismatch(err.expected, attempt, retry, size);
+    }
+    // A capped first piece the server's copy does not start with: it holds more of the session
+    // (this machine's state was lost), so the whole log goes, for the server to compare.
+    if (err instanceof SessionConflict && attempt.firstPiece) {
+      return { saves: [], next: { again: { ...retry, forceWhole: true, uncapped: true } } };
     }
     if (
       err instanceof SessionConflict &&
@@ -1582,12 +2005,14 @@ export class Uploader {
       if (s.sent) s.generation = (s.generation ?? 0) + 1;
       for (const field of [
         "secret",
+        "embedded",
         "sent",
         "stored",
         "file_offset",
         "server_offset",
         "aligned",
         "sent_path",
+        "sent_check",
         "shipped",
         "carried",
         "held_at_size",
@@ -1609,6 +2034,15 @@ export class Uploader {
     }
     try {
       const sink = await this.getSink();
+      // Embedded sessions first, under the same secret; on a retry those gone answer absent.
+      const embedded = session.embedded ?? [];
+      for (let i = 0; i < embedded.length; i += RETRACT_AT_ONCE) {
+        await Promise.all(
+          embedded
+            .slice(i, i + RETRACT_AT_ONCE)
+            .map((id) => sink.retract(agent.format, id, session.secret as string)),
+        );
+      }
       const outcome = await sink.retract(agent.format, uploadId(session), session.secret);
       if (outcome === "absent" && session.stored) {
         const text = `${uploadId(session)} was stored from here, but the server has no such session for this credential's owner (was it uploaded under another username?); remove it with seshi sessions rm, or ask an admin`;

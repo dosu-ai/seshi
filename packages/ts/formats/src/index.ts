@@ -40,9 +40,13 @@ export {
   isOtlpTrace,
   lettaRecord,
   lettaRecords,
+  MAX_EMBEDDED_SUBAGENTS,
   otlpMeta,
   otlpResource,
   renderTrace,
+  renderTraceWithSubagents,
+  type SubagentLoader,
+  subagentTraces,
   toAtif,
   toLetta,
   toOtlp,
@@ -68,8 +72,10 @@ export {
   genAiSessionKey,
   type SpanAttributeMapper,
   type SpanView,
+  spanContent,
   viewOf,
 } from "./spans/genai";
+export { LOG_BODY, readLogRecord, readLogsExportRequest } from "./spans/logs";
 export { argsOf, jsonAttribute, messagesRecords, systemRecords, textOf } from "./spans/messages";
 export {
   hexId,

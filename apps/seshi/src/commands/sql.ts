@@ -28,6 +28,7 @@ import { failWith } from "../cli/failures";
 import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
 import { printable, Style, styleFor } from "../cli/style";
 import { NotConnected } from "../connect";
+import { sqlCountLine } from "../mcp/sql";
 import { isServerless } from "../serverless/settings";
 import { USER_AGENT } from "../user-agent";
 import type { CommandContext } from "./index";
@@ -36,7 +37,7 @@ import { cwdConfigHint, openServer, serverFailure } from "./server-instance";
 const USAGE = [
   'usage: seshi sql "<statement>" [--since <time|30d>] [--until <time|age>] [--max-rows <n>]',
   "                 [--server <url>] [--token <t> [--user <name>]] [--config <file>] [--set path=value]… [--json]",
-  "                 [--include-private]   serverless mode: owner-only sessions too",
+  '                 [--include-private]   serverless: queries require search.scope = "all" to include other owners\' private sessions',
   "       seshi sql --schema [--since …] [--until …] [… the same connection options]",
   "",
   "One read-only SELECT over the views sessions, events and llm_calls (seshi sql --schema shows",
@@ -99,7 +100,7 @@ export function resultLines(result: SqlResult, style: Style = Style.plain()): st
   const scope = result.scope;
   lines.push(
     style.muted(
-      `${result.truncated ? `truncated at ${count}: add LIMIT or aggregate` : count} · ${result.elapsed_ms} ms · as ${printable(scope.as)} (${scope.role === "local" ? "local index" : scope.role}) · sessions ${scope.since.slice(0, 10)} → ${scope.until.slice(0, 10)}`,
+      `${sqlCountLine(result, count)} · ${result.elapsed_ms} ms · as ${printable(scope.as)} (${scope.role === "local" ? "local index" : scope.role}) · sessions ${scope.since.slice(0, 10)} → ${scope.until.slice(0, 10)}`,
     ),
   );
   return lines;
@@ -147,7 +148,7 @@ function backendRun(ctx: CommandContext, json: boolean, backend: Backend): Run {
   };
   return {
     sql: (request) => backend.sql(request, hooks),
-    schema: (window) => backend.sqlSchema(window, hooks),
+    schema: (window) => backend.sqlSchema(window),
   };
 }
 
@@ -177,11 +178,7 @@ function instanceRun(ctx: CommandContext, json: boolean, instance: Instance): Ru
       await ready();
       return service.query(caller, request);
     },
-    schema: async (window) => {
-      const service = sql();
-      await ready();
-      return service.schema(caller, window);
-    },
+    schema: (window) => sql().schema(caller, window),
   };
 }
 
@@ -264,7 +261,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     if (values.config !== undefined || values.set !== undefined) {
       return await withServer(ctx, json, values, statement, await styleFor(ctx, { json }));
     }
-    const account = openAccount(ctx);
+    const account = await openAccount(ctx);
     const cli = account.cli;
     const style = await styleFor(ctx, { json, theme: cli.theme });
     const server = values.server ?? cli.server;
@@ -287,6 +284,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     }
     if (isServerless(cli)) {
       backend = await openBackend(ctx, account, {
+        indexedQuery: !values.schema,
         includePrivate: values["include-private"] === true,
       });
       return await answer(ctx, json, backendRun(ctx, json, backend), values, statement, style);

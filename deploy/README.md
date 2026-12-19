@@ -1,9 +1,12 @@
 # Deploying seshi
 
-seshi keeps every session in a bucket you own. You choose how much runs around that bucket: nothing
-(local and serverless), one server you run yourself (a VM, Fargate, Kubernetes), or a server Dosu
-runs for you. Every option uses the same bucket layout, so you can move between them later
-([docs/serverless.md](../docs/serverless.md#switching-modes)).
+For a team, seshi keeps every session in a bucket you own, in your own cloud account. You choose
+how much runs around that bucket: nothing (serverless) or one server you run yourself (a VM,
+Fargate, Kubernetes, Render). One person can start with Local, which keeps sessions in a folder on
+the laptop. Every option uses the same layout, so you can move between them later
+([docs/serverless.md](../docs/serverless.md#switching-modes)). Dosu builds the modules, chart and
+scripts here and can help your team choose an option and roll it out
+([dosu.dev/contact](https://dosu.dev/contact)).
 
 ## Which one?
 
@@ -18,18 +21,16 @@ runs for you. Every option uses the same bucket layout, so you can move between 
      Cloudflare R2.
    - On any Kubernetes: the [Helm chart](#kubernetes-helm).
    - On one machine you already have: [Docker Compose](#a-single-vm-docker-compose).
-4. **You don't want to run anything?** [Dosu-hosted seshi](#dosu-hosted).
 
-| Option | What runs | Folder | Rough monthly cost (us-east-1) |
-|---|---|---|---|
-| [Local](#local) | Only the CLI on your laptop | none | $0 |
-| [Serverless](#serverless) | A bucket; each laptop writes its own folder | [`tofu/aws/bucket`](tofu/aws/bucket), [`tofu/aws/members`](tofu/aws/members) | Under $5 for a small team (S3 storage and requests) |
-| [AWS Fargate](#aws-fargate) | One ECS task behind an HTTPS load balancer | [`tofu/aws/fargate`](tofu/aws/fargate) | About $70: the task (1 vCPU, 4 GB) about $45, the load balancer about $22, plus S3. Add about $33 for a NAT gateway if the VPC has none |
-| [AWS EKS](#aws-eks) | The Helm chart on your cluster, with Pod Identity | [`tofu/aws/eks`](tofu/aws/eks) | The pod's share of a node, about $22 for the load balancer, and about $2 for the index volume. Running a new cluster only for seshi adds $73 for EKS |
-| [Render](#render) | One Render web service with a disk; the bucket in Cloudflare R2 | [`tofu/render/service`](tofu/render/service), [`tofu/cloudflare/bucket`](tofu/cloudflare/bucket) | About $28: Render's Standard plan $25, a 10 GB disk $2.50, and R2 at $0.015 per GB with no egress fees |
-| [Kubernetes (Helm)](#kubernetes-helm) | The Helm chart on any cluster | [`helm/seshi`](helm/seshi) | Your cluster's cost for one pod (1 CPU, 2 to 4 GB) and a 20 GB volume |
-| [A single VM (Docker Compose)](#a-single-vm-docker-compose) | One container, optionally with Caddy for TLS and a bundled bucket | [`compose`](compose) | The VM: $10 to $35 for 2 vCPU and 4 GB |
-| [Dosu-hosted](#dosu-hosted) | Nothing on your side | none | See [dosu.dev](https://dosu.dev) |
+| Option | What runs | Folder |
+|---|---|---|
+| [Local](#local) | Only the CLI on your laptop | none |
+| [Serverless](#serverless) | A bucket; each laptop writes its own folder | [`tofu/aws/bucket`](tofu/aws/bucket), [`tofu/aws/members`](tofu/aws/members) |
+| [AWS Fargate](#aws-fargate) | One ECS task behind an HTTPS load balancer | [`tofu/aws/fargate`](tofu/aws/fargate) |
+| [AWS EKS](#aws-eks) | The Helm chart on your cluster, with Pod Identity | [`tofu/aws/eks`](tofu/aws/eks) |
+| [Render](#render) | One Render web service with a disk; the bucket in Cloudflare R2 | [`tofu/render/service`](tofu/render/service), [`tofu/cloudflare/bucket`](tofu/cloudflare/bucket) |
+| [Kubernetes (Helm)](#kubernetes-helm) | The Helm chart on any cluster | [`helm/seshi`](helm/seshi) |
+| [A single VM (Docker Compose)](#a-single-vm-docker-compose) | One container, optionally with Caddy for TLS and a bundled bucket | [`compose`](compose) |
 
 ## Security at a glance
 
@@ -103,10 +104,6 @@ its [README](helm/seshi/README.md).
 
 [`compose`](compose) runs the released image with Docker Compose on one machine, with add-ons for
 HTTPS through Caddy and a bundled S3-compatible bucket. See its [README](compose/README.md).
-
-## Dosu-hosted
-
-Dosu runs seshi for you. Go to [dosu.dev](https://dosu.dev).
 
 ## Using the OpenTofu modules
 

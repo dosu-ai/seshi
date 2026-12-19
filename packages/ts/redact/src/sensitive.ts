@@ -211,10 +211,18 @@ type JsonObject = Record<string, Json>;
 const INPUT_KEYS = ["input", "arguments", "args", "parameters"];
 const ID_KEYS = ["id", "call_id", "callID", "tool_call_id", "toolCallId", "tool_use_id"];
 const REF_KEYS = ["tool_use_id", "call_id", "callID", "tool_call_id", "toolCallId"];
-const COMMAND_KEYS = new Set(["command", "cmd", "script", "commands"]);
+/** Argument names, matched whatever their case (Antigravity's `CommandLine`, `Path`). */
+const COMMAND_KEYS = new Set([
+  "command",
+  "cmd",
+  "script",
+  "commands",
+  "commandline",
+  "command_line",
+]);
 const PATH_KEYS = new Set([
   "file_path",
-  "filePath",
+  "filepath",
   "path",
   "paths",
   "file",
@@ -222,9 +230,24 @@ const PATH_KEYS = new Set([
   "filename",
   "notebook_path",
   "target_file",
+  "targetfile",
   "absolute_path",
-  "absolutePath",
+  "absolutepath",
 ]);
+const isCommandKey = (key: string) => COMMAND_KEYS.has(key.toLowerCase());
+const isPathKey = (key: string) => PATH_KEYS.has(key.toLowerCase());
+
+/** A value written as JSON text again (Antigravity's `"\"/path\""`), read as the string it is. */
+function unquoted(value: string): string {
+  const t = value.trim();
+  if (t.length < 2 || !t.startsWith('"') || !t.endsWith('"')) return value;
+  try {
+    const inner: unknown = JSON.parse(t);
+    return typeof inner === "string" ? inner : value;
+  } catch {
+    return value;
+  }
+}
 const OUTPUT_KEYS = [
   "output",
   "result",
@@ -281,8 +304,8 @@ function pathValues(value: Json, out: string[] = []): string[] {
     for (const v of value) pathValues(v, out);
   } else if (isObject(value)) {
     for (const [k, v] of Object.entries(value)) {
-      if (PATH_KEYS.has(k)) {
-        for (const s of strings(v)) out.push(s);
+      if (isPathKey(k)) {
+        for (const s of strings(v)) out.push(unquoted(s));
       } else {
         pathValues(v, out);
       }
@@ -298,7 +321,7 @@ function commandLines(value: Json, out: string[] = []): string[] {
     for (const v of value) commandLines(v, out);
   } else if (isObject(value)) {
     for (const [k, v] of Object.entries(value)) {
-      if (COMMAND_KEYS.has(k)) strings(v, out);
+      if (isCommandKey(k)) for (const s of strings(v)) out.push(unquoted(s));
       else if (isObject(v) || Array.isArray(v)) commandLines(v, out);
     }
   }
@@ -380,6 +403,28 @@ class Pass {
     }
     if (!isObject(value)) return value;
 
+    // Antigravity's steps carry no call ids: the call at position `k` of step `p` is answered by
+    // the `k`-th result step after it (`p + 1 + k` when nothing comes between), which may come
+    // in a later piece (`carried`).
+    if (typeof value.step_index === "number") {
+      const step = value.step_index;
+      const at = `step-${step}`;
+      if (value.type !== "GENERIC") {
+        // Not a result (a notice, an approval): every result still to come is one step later,
+        // whether or not this step is where one was due.
+        this.shiftFrom(step);
+      } else if (Object.hasOwn(this.withheld, at) && "content" in value) {
+        return { ...value, content: blank(value.content, `[redacted:${this.withheld[at]}]`) };
+      }
+      if (Array.isArray(value.tool_calls)) {
+        value.tool_calls.forEach((call, k) => {
+          const input = isObject(call) ? inputOf(call) : null;
+          const kind = input ? this.classify(parsedInput(input.holder[input.key])) : null;
+          if (kind) this.withheld[`step-${step + 1 + k}`] = kind;
+        });
+      }
+    }
+
     const input = inputOf(value);
     if (input) {
       const parsed = parsedInput(input.holder[input.key]);
@@ -419,6 +464,19 @@ class Pass {
       if (marker) next.toolUseResult = blank(next.toolUseResult, marker);
     }
     return next;
+  }
+
+  /** Antigravity's withheld results from step `from` on, moved one step later. */
+  private shiftFrom(from: number): void {
+    const steps = Object.keys(this.withheld)
+      .map((key) => /^step-(\d+)$/.exec(key))
+      .filter((m): m is RegExpExecArray => m !== null && Number(m[1]) >= from)
+      .map((m) => Number(m[1]))
+      .sort((a, b) => b - a);
+    for (const n of steps) {
+      this.withheld[`step-${n + 1}`] = this.withheld[`step-${n}`] as WithheldKind;
+      delete this.withheld[`step-${n}`];
+    }
   }
 
   private blankedMarkerIn(row: JsonObject): string | null {

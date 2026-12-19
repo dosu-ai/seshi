@@ -30,9 +30,13 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 Format = Literal[
+    "antigravity",
     "claude-code",
     "codex",
+    "copilot-cli",
     "cursor",
+    "devin",
+    "droid",
     "opencode",
     "pi",
     "gemini-cli",
@@ -140,6 +144,9 @@ class AuthConfig(Response):
     session_token_seconds: int
     delete_fresh_seconds: int
     """How recent a session token must be to delete (X5.3)."""
+    uploads: list[str] | None = None
+    """The bodies `POST /v1/sessions` takes: `json`, and `ndjson` on servers since it; None
+    from servers before."""
 
 
 class Machine(Request):
@@ -572,6 +579,7 @@ class TextRecord(Response):
 
 
 class AssistantRecord(Response):
+    synthetic: bool | None = None
     role: Literal["assistant"]
     content: str | None
     tool_calls: list[ToolCall] | None = None
@@ -581,8 +589,9 @@ class AssistantRecord(Response):
 
 
 class ToolResultSize(Response):
-    """How big a tool's result was before normalization cut it to fit (`content` keeps about
-    2,500 characters, its start and end): what the agent's context took in."""
+    """How big a tool's result was before normalization cut it to fit (`content` keeps it whole
+    up to the server's `limits.max_tool_chars`, past which its start and end; about 2,500
+    characters on older traces): what the agent's context took in."""
 
     chars: int
     """Its length in Unicode code points before normalization's cut and a capture hook's (Cursor
@@ -646,9 +655,28 @@ class LlmCall(Response):
     request_id: str | None = None
     parameters: dict[str, str | float | bool | None] | None = None
     error: str | None = None
+    truncated: Literal[True] | None = None
+    """Set when the source cut what it sent of this call's content."""
+    cost_usd: float | None = None
+    """What the call cost in USD as its source reports it (an ATIF step's ``cost_usd``)."""
     input: list[list[int]] | None = None
     """The records the model was sent, as ``[start, end)`` runs of record indexes in the
     session's whole list of records (the meta record is 0), in the order it was sent them."""
+
+
+class PullRequestLink(Response):
+    """A pull request (merge request) a trace's upload showed."""
+
+    repo: str
+    """The repository, normalized as a session's ``repo`` is (``github.com/acme/app``)."""
+    number: int
+    url: str
+    relation: Literal["created", "referenced"]
+    """``created``: the session opened it. ``referenced``: it appeared in a tool result."""
+    source: Literal["agent", "tool_output"]
+    """``agent``: a record the agent wrote about it. ``tool_output``: a tool result printed it."""
+    tool_call_id: str | None = None
+    at: str | None = None
 
 
 class TraceMetadata(Response):
@@ -664,6 +692,8 @@ class TraceMetadata(Response):
     normalizer: Normalizer | None = None
     labels: dict[str, str] | None = None
     """The labels the write that stored this trace carried."""
+    pull_requests: list[PullRequestLink] | None = None
+    """The pull requests the upload that wrote this trace showed, read before redaction."""
 
 
 class Trace(Response):
@@ -778,9 +808,13 @@ class AtifDocument(Response):
 
     schema_version: Literal["ATIF-v1.7"]
     session_id: str | None = None
+    trajectory_id: str | None = None
+    """Set on an embedded subagent: its session id."""
     agent: AtifAgent
     steps: list[AtifStep]
     final_metrics: dict[str, Any] | None = None
+    subagent_trajectories: list[AtifDocument] | None = None
+    """The subagent sessions its tool results name, embedded."""
     extra: dict[str, Any] | None = None
 
 
@@ -990,6 +1024,14 @@ class ReviewFailure(Response):
     attempts: int
 
 
+class ReviewScores(Response):
+    """A decision model's scores for one part: the chance something must be removed (`flag`)
+    and the chance the part must not be stored (`drop`)."""
+
+    flag: float
+    drop: float
+
+
 class ReviewDecision(Response):
     """One stored write's model review. Callers who are not admins get `schema`, `n`, `at`,
     `content_hash` and `decision` only."""
@@ -1006,6 +1048,7 @@ class ReviewDecision(Response):
     findings: list[ReviewFinding] | None = None
     unmatched: int | None = None
     parts: int | None = None
+    scores: list[ReviewScores] | None = None
     failure: ReviewFailure | None = None
 
 
@@ -1130,13 +1173,22 @@ class SqlRequest(Request):
     """The window's end; now by default. At most 400 days after `since`."""
     max_rows: int | None = None
     """Rows to return at most; the server's `search.sql.max_rows` (1,000) caps it."""
+    as_: str | None = Field(default=None, alias="as")
+    """Answer as this owner, with what they may read (a service token only)."""
+    own_only: bool | None = None
+    """With `as_`: that owner's own sessions only, not the org's."""
 
 
 class SqlScope(Response):
     as_: str = Field(alias="as")
     """The owner the statement was answered as."""
     role: str
-    """`admin`, `service` or `member`; `local` on a serverless laptop's own index."""
+    """`admin`, `service` or `member`; `local` on a serverless laptop's own index. A service
+    that sent `as` is answered as a `member`."""
+    by: str | None = None
+    """The service that sent `as`, when it did."""
+    own_only: bool | None = None
+    """Only `as`'s own sessions, not the org's."""
     since: str
     until: str
 
@@ -1154,6 +1206,29 @@ class SqlColumn(Response):
     type: str
 
 
+class SqlTimings(Response):
+    """Where a statement's time went, in ms: the server's work before a worker has it, the wait
+    for a worker, and on a LanceDB index the worker's setup, check, prepare and execute."""
+
+    server_ms: int
+    queue_ms: int | None = None
+    setup_ms: int | None = None
+    check_ms: int | None = None
+    prepare_ms: int | None = None
+    execute_ms: int | None = None
+
+
+SqlTruncatedBy = Literal["rows", "bytes"]
+
+
+class SqlResultLimits(Response):
+    max_rows: int
+    """Rows at most: the request's `max_rows`, at most the server's."""
+    max_bytes: int
+    """Bytes of JSON the rows may take."""
+    timeout_ms: int
+
+
 class SqlResult(Response):
     now: str
     scope: SqlScope
@@ -1163,7 +1238,12 @@ class SqlResult(Response):
     """One list per row, in the order of `columns`; a blob as hex."""
     truncated: bool
     """It stopped at `max_rows` or 1 MB of rows: add LIMIT or aggregate."""
+    truncated_by: Open[SqlTruncatedBy] | None = None
+    """The limit that cut it: `rows` (`limits.max_rows`) or `bytes` (`limits.max_bytes`)."""
+    limits: SqlResultLimits | None = None
+    """The limits it ran under (None from a server that does not send them)."""
     elapsed_ms: int
+    timings: SqlTimings | None = None
 
 
 class SqlLimits(Response):
@@ -1399,6 +1479,7 @@ class SourceRecord(Response):
     policy: str | None = None
     policy_hash: str | None = None
     decision_model: str | None = None
+    scores: list[ReviewScores] | None = None
 
 
 class SourceRecordItem(Response):
@@ -1475,6 +1556,11 @@ class SqlPoolStatus(Response):
     queued: int
     restarts: int
     """Workers killed by the watchdog or that exited, since the pool started."""
+    queries: int | None = None
+    """Statements running across the workers, including any being stopped.
+
+    A DuckDB worker can run several.
+    """
 
 
 class JobsStatus(Response):
@@ -1636,6 +1722,39 @@ class SourceDeleted(Response):
     """`DELETE /v1/admin/sources/{id}`."""
 
     id: str
+    deleted: bool
+    version: str
+
+
+class ReviewKeyView(SecretView):
+    """A review key stored in the bucket, for a policy's `api_key = { stored = "<name>" }`;
+    never its value."""
+
+    name: str
+    etag: str
+    """For `if_match` when replacing or removing it."""
+    used_by: list[str]
+    """The review policies of the running config that read it."""
+
+
+class ReviewKeys(Response):
+    """`GET /v1/admin/review/keys`."""
+
+    keys: list[ReviewKeyView]
+    version: str
+
+
+class ReviewKeyWrite(Response):
+    """`PUT /v1/admin/review/keys/{name}`: the key as stored."""
+
+    key: ReviewKeyView
+    version: str
+
+
+class ReviewKeyDeleted(Response):
+    """`DELETE /v1/admin/review/keys/{name}`."""
+
+    name: str
     deleted: bool
     version: str
 

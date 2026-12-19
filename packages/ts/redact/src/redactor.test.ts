@@ -42,6 +42,19 @@ describe("ruleRedactor", () => {
     expect(summary.counts).toEqual({ "sensitive-file": 2 });
   });
 
+  it("knows Antigravity's argument names, whatever their case", () => {
+    const { records, withheld } = ruleRedactor().redact([
+      meta,
+      call("step-5", "read_file", { Path: "/repo/.env" }),
+      result("step-5", "STRIPE_PW=plainvalue"),
+      call("step-7", "run_command", { CommandLine: "gh auth token" }),
+      result("step-7", "gho_abc"),
+    ]);
+    expect(records[2]).toMatchObject({ content: "[redacted:sensitive-file]" });
+    expect(records[4]).toMatchObject({ content: "[redacted:secret-output]" });
+    expect(withheld).toEqual({ "step-5": "sensitive-file", "step-7": "secret-output" });
+  });
+
   it("withholds a secret command's output but keeps the command", () => {
     const { records, summary } = ruleRedactor().redact([
       meta,

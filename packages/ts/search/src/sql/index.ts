@@ -9,6 +9,13 @@ export {
 } from "./check-sqlite";
 export { SQLITE_FUNCTIONS, SQLITE_TABLE_FUNCTIONS } from "./functions";
 export {
+  checkInsightFilter,
+  INSIGHT_PANELS,
+  type InsightFilter,
+  type InsightPanel,
+  insightSql,
+} from "./insights";
+export {
   residentBytes,
   SqlBusy,
   SqlCancelled,
@@ -27,11 +34,19 @@ export type {
   SqlJob,
   SqlLimits,
   SqlTables,
+  SqlWorkerCancel,
   SqlWorkerError,
   SqlWorkerRequest,
   SqlWorkerResponse,
+  SqlWorkerTimings,
 } from "./protocol";
-export { SQL_STORAGE_FAILURE } from "./protocol";
+export {
+  capRows,
+  SQL_QUERIES_ENV,
+  SQL_RECYCLE_ENV,
+  SQL_SHARED_ENV,
+  SQL_STORAGE_FAILURE,
+} from "./protocol";
 export {
   DEFAULT_SQL_SETTINGS,
   SQL_DEFAULT_WINDOW_MS,
@@ -41,6 +56,7 @@ export {
   SQL_MAX_WINDOW_MS,
   type SqlCaller,
   SqlFailed,
+  type SqlOnBehalf,
   SqlRequestError,
   SqlService,
   type SqlServiceOptions,

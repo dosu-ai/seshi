@@ -12,12 +12,14 @@
   {
     "role": "reasoning",
     "content": "Read the auth module first, then run its tests.",
-    "timestamp": "2026-11-01T09:00:05.000Z"
+    "timestamp": "2026-11-01T09:00:05.000Z",
+    "llm_call": "step-3"
   },
   {
     "role": "assistant",
     "content": "Reading the auth module and running its tests.",
-    "timestamp": "2026-11-01T09:00:05.000Z"
+    "timestamp": "2026-11-01T09:00:05.000Z",
+    "llm_call": "step-3"
   },
   {
     "role": "assistant",
@@ -29,7 +31,8 @@
         "args": "{\"file_path\":\"/repo/app/src/auth.ts\"}"
       }
     ],
-    "timestamp": "2026-11-01T09:00:05.000Z"
+    "timestamp": "2026-11-01T09:00:05.000Z",
+    "llm_call": "step-3"
   },
   {
     "role": "assistant",
@@ -41,7 +44,8 @@
         "args": "{\"command\":\"bun test src/auth.test.ts\"}"
       }
     ],
-    "timestamp": "2026-11-01T09:00:05.000Z"
+    "timestamp": "2026-11-01T09:00:05.000Z",
+    "llm_call": "step-3"
   },
   {
     "role": "tool",

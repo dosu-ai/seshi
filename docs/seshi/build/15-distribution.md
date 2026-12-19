@@ -5,7 +5,7 @@ Branch `seshi-15-distribution`, on `seshi-13-cli`. A release now ships the one `
 `SHA256SUMS`, npm (`seshi` with per-platform `@seshi/cli-*` packages, plus the `@seshi/model`
 and `@seshi/client` libraries), and install scripts for macOS/Linux (`install.sh`) and Windows
 (`install.ps1`). The release image is built from the release's own Linux binaries. User docs:
-[docs/install.md](../../install.md), [docs/releasing.md](../../releasing.md).
+[docs/install.md](../../install.md); how releases are cut: [RELEASING.md](../../../RELEASING.md).
 
 ## What was built
 
@@ -85,13 +85,14 @@ and `@seshi/client` libraries), and install scripts for macOS/Linux (`install.sh
   7. `logout`; `whoami` must then fail.
 
   Its environment carries none of the caller's `SESHI_*` settings or credentials, and the CLI
-  config, capture's state and the agent home go to temporary folders. `required` is for macOS and Windows, `allowed` for Linux
-  runners without a secret service. `off` sets `SESHI_KEYCHAIN=false` and is what the tests use.
+  config, capture's state and the agent home go to temporary folders. Both `required` (macOS
+  and Windows) and `allowed` (Linux, where there may be no secret service) explicitly set
+  `SESHI_KEYCHAIN=true`. `off` sets `SESHI_KEYCHAIN=false` and is what the tests use.
 - **`serve-dir.ts`**: a static server for 127.0.0.1, used by CI for install.ps1 (PowerShell 7
   cannot read file:// URLs) and by the tests. It refuses paths outside its folder.
-- **CLI setting `keychain`** (`packages/ts/config/src/cli.ts`, `SESHI_KEYCHAIN`, default true):
-  `false` makes `openAccount` use `FileSecrets` alone. `spec/cli-config.schema.json` and
-  docs/config.md are updated.
+- **CLI setting `keychain`** (`packages/ts/config/src/cli.ts`, `SESHI_KEYCHAIN`, default false):
+  `true` opts in to the OS keychain with file fallback. Explicit `false` also skips
+  [migration](../../config.md#credential-storage).
 - **Release config** (`release.config.js`): in prepare, `release-version.ts`, then
   `release/build.ts --version … --out dist/release` for every target. `@semantic-release/github`
   uploads the archives, both install scripts and `SHA256SUMS`; `@semantic-release/git` commits
@@ -248,7 +249,8 @@ and `@seshi/client` libraries), and install scripts for macOS/Linux (`install.sh
   `SYSTEMROOT`). It now passes the caller's environment without `SESHI_*` (`binaryEnv`).
 - **`keychain = false` after a keychain login** left that login unreadable, and logout deleted
   only the file's copy, so the secrets stayed in the keychain while seshi said signed out.
-  `openAccount` now warns for each such login; docs/config.md says to log out first.
+  The original warning on every command has since been replaced by a one-time migration
+  when the setting is unset; explicit `false` still forbids keychain access.
 - **Linux-built macOS binaries were never run before release.** Added `darwin-cross` and
   `darwin-cross-check` (see CI above).
 - The launcher sets `process.report.excludeNetwork` before reading the report for the glibc
@@ -271,7 +273,7 @@ Done when 15 was rebased onto 14 (the stack is now linear through 15):
     honours `keychain`; nothing calls `defaultSecrets` directly. The smoke test's upload runs
     with the keychain mode under test.
   - `CliConfig` literals: only `tests/cli/sessions.test.ts` and `packages/ts/config/src/cli.test.ts`
-    build them; both carry `keychain: true` and 14's `remotes: []` (resolved in the rebase).
+    build them; both carry `keychain: false` and 14's `remotes: []`.
   - CI: the test job already timed `check:hook --binary dist/seshi` (14). The `binaries` job now
     times a real hook with each platform's release binary too, and `check:hook` sets
     `USERPROFILE`, `LOCALAPPDATA` and `APPDATA` so it works on Windows, and fails when the hook

@@ -7,8 +7,10 @@ import {
 } from "@seshi/formats";
 import { defineIntegration, type FormatAdapter, type JsonObject } from "@seshi/kit";
 import { PI_CAPTURE } from "./capture";
+import { piCalls } from "./pi-calls";
 
 export { PI_CAPTURE } from "./capture";
+export { piCalls, piUsage } from "./pi-calls";
 
 const isObject = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -52,13 +54,19 @@ function injected(transcript: string): Injected {
 export const PI_FORMAT: FormatAdapter = lettaAdapter({
   source: "pi",
   // 2: extensions' custom messages stored as synthetic user records, flagged ones left out.
-  revision: 2,
+  // 3: each assistant message's model and token usage kept as its LLM call.
+  revision: 3,
   detect: {
     record: (row) =>
       (row.type === "session" && typeof row.id === "string" && typeof row.cwd === "string") ||
-      (row.type === "message" && isObject(row.message) && typeof row.message.role === "string"),
+      // Droid's message lines take this shape too, and carry a `seq`.
+      (row.type === "message" &&
+        isObject(row.message) &&
+        typeof row.message.role === "string" &&
+        !("seq" in row)),
   },
   inject: injected,
+  calls: piCalls,
 });
 
 export const pi = defineIntegration({

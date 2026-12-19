@@ -8,7 +8,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { CAPTURE_COMMAND, type PlannedFile } from "./capture";
+import { CAPTURE_COMMAND, type InstallContext, type PlannedFile } from "./capture";
 import { commandLine, plannedText, readTextFile, writeChangedFile } from "./files";
 
 export const SKILL_MARKER =
@@ -35,7 +35,8 @@ ${SKILL_MARKER}
 
 seshi uploads this session to the team's session store as it happens. The user controls it.
 In each command, \`<agent>\` is the agent you are: \`claude-code\` in Claude Code, \`codex\` in
-Codex, \`cursor\` in Cursor.
+Codex, \`cursor\` in Grok Build, \`copilot-cli\` in Copilot CLI, \`antigravity\` in Antigravity,
+\`devin\` in Devin CLI, \`droid\` in Factory Droid.
 
 - Off: run \`${seshi} capture off --session --agent <agent>\`. Nothing more of this session is
   uploaded, and what was already uploaded is retracted from the session store.
@@ -48,20 +49,26 @@ Codex, \`cursor\` in Cursor.
 - Unshare: run \`${seshi} unshare --session --agent <agent>\`. Only its owner (and admins) may
   read it again.
 
-\`--session\` with no id means this session. seshi knows it in Claude Code (\`SESHI_SESSION_ID\`,
-which its SessionStart hook sets) and in Codex (\`CODEX_THREAD_ID\`). Elsewhere it is the one
-session of that agent seen in the current folder in the past day, so in a session that has not
-finished a turn yet seshi may not know it: say so. When seshi answers that more than one ran
+\`--session\` with no id means this session. seshi knows it in Claude Code and Droid
+(\`SESHI_SESSION_ID\`, which their SessionStart hook sets), in Codex (\`CODEX_THREAD_ID\`), in Copilot
+CLI (\`COPILOT_AGENT_SESSION_ID\`) and in Devin CLI (\`DEVIN_TRACEPARENT\`, which its SessionStart hook
+records). Elsewhere it is the one session of that agent seen in the
+current folder in the past day, so in a session that has not finished a turn yet seshi may not
+know it: say so. When seshi answers that more than one ran
 here, show the user the sessions it lists and ask which, then run the command again with
 \`--session <id>\`.
 
-In Codex and Cursor, when the user's whole message is \`$${name}\` with \`off\`, \`on\`,
-\`status\`, \`share\` or \`unshare\` after it (\`/${name} …\` in Cursor), seshi's own hook has
-already done it before you see the message, and shown the user the result: do not run it again.
+In Codex, Grok Build, Antigravity and Devin CLI, when the user's whole message is \`$${name}\` with \`off\`,
+\`on\`, \`status\`, \`share\` or \`unshare\` after it (\`/${name} …\` in Grok Build,
+Antigravity and Devin CLI),
+seshi's own hook has already done it before you see the message: do not run it again.
 After off, on or status, run \`${seshi} capture status --session --agent <agent>\`, which only
-reads, and confirm in one sentence; after share or unshare, run nothing: the user has seshi's
-answer (shared, or why not), so say in one sentence that seshi's hook took the request, without
-saying whether it worked.
+reads, and confirm in one sentence. After share or unshare in Codex, Grok Build and Antigravity,
+run nothing: they show the user seshi's answer (shared, or why not), so say in one sentence that
+seshi's hook took the request, without saying whether it worked. Devin CLI shows the user
+nothing, so there run \`${seshi} capture status --session --agent devin\` and then
+\`${seshi} sessions show devin/<id>\` with the id it names (both only read), and tell the user the
+visibility it shows: \`org\` is shared, \`owner\` is not.
 
 Share and unshare change the session in the session store, so they need the network. Until its
 first turn has finished, seshi has not uploaded the session and says so: tell the user to ask
@@ -70,7 +77,7 @@ the workspace). A sandbox blocks both. In a sandbox, run the command with escala
 saying it changes Session Capture for this session (or who may read it), and let the user
 approve it. If that is refused, tell the user to type the command as a message of its own
 (\`$${name} off\`, \`$${name} share\`, … in Codex; \`/${name} off\`, \`/${name} share\`, … in
-Cursor), or to run it in a terminal.
+Grok Build), or to run it in a terminal.
 
 Report the command's output to the user in one or two sentences. Do not run any other seshi
 command unless the user asks for it.
@@ -80,6 +87,37 @@ command unless the user asks for it.
 /** The skill's file in an agent's skills folder (`~/.claude/skills`, `~/.agents/skills`, …). */
 export function skillFile(skillsDir: string): string {
   return join(skillsDir, CAPTURE_COMMAND, "SKILL.md");
+}
+
+const commandLinesSeen = new WeakMap<InstallContext, Map<string, string[]>>();
+
+/** Commands that run seshi for this agent; without a recorded one, the skill seshi wrote names it.
+ * Worked out once per context: an install's helpers all see the skill as it was before it ran. */
+export function installedCommandLines(context: InstallContext, skillsDir: string): string[] {
+  const seen = commandLinesSeen.get(context) ?? new Map<string, string[]>();
+  commandLinesSeen.set(context, seen);
+  const cached = seen.get(skillsDir);
+  if (cached) return cached;
+  const lines = readCommandLines(context, skillsDir);
+  seen.set(skillsDir, lines);
+  return lines;
+}
+
+function readCommandLines(context: InstallContext, skillsDir: string): string[] {
+  const lines = [commandLine(context.command), ...(context.legacyPrograms ?? [])];
+  if (context.recorded) lines.push(commandLine(context.recorded));
+  else {
+    try {
+      const skill = readTextFile(skillFile(skillsDir));
+      const previous = skill?.includes(SKILL_MARKER)
+        ? /^- Off: run `(.+) capture off --session --agent <agent>`/m.exec(skill)?.[1]
+        : undefined;
+      if (previous) lines.push(previous);
+    } catch {
+      // The skill is optional.
+    }
+  }
+  return [...new Set(lines)];
 }
 
 function oldSkillFile(skillsDir: string): string {

@@ -16,8 +16,13 @@ service account. User docs: [docs/otlp.md](../../otlp.md).
     thread (`gen_ai.conversation.id`), `input`/`output` as trajectory-v1 records, `tool`
     (`SpanTool`), `llm_call`, `response_id`, `content`, `final`, `meta` (model, cwd,
     agent_version).
-  - `SpanAdapter`: `sessionKey`, `hasContent`, `claims?`, `normalize`, `assemble`. A format takes
-    span sets when its `FormatAdapter` has `spans` (new optional field).
+  - `SpanAdapter`: `sessionKey`, `content`, `claims?`, `normalize`, `assemble`. A format takes
+    span sets when its `FormatAdapter` has `spans` (new optional field). `content` says
+    `present`, `withheld`, `unknown` or `absent` (`SpanContent`); the receiver refuses a batch
+    with nothing `present` when something is `withheld` or nothing is `unknown` (F4.5).
+  - `SpanAttributeMapper`, `SpanView`, `SpanAttributes`: the vendor hook below, in the model
+    so an integration can list its mappers (`Integration.spanMappers`, collected by
+    `spanMappersOf` in `@seshi/kit`) and the app builds `otlp-genai` from them.
 - **`otlp-genai` format** (`@seshi/formats` `src/spans/`):
   - `request.ts`: `readExportRequest` reads an `ExportTraceServiceRequest` (camelCase or
     snake_case names, hex or base64 ids, enum names or numbers, int64 as string or number,
@@ -35,7 +40,7 @@ service account. User docs: [docs/otlp.md](../../otlp.md).
       request parameters, and `error.type` plus status message.
     - `genAiSessionKey` is F4.3: each mapper's key, then `gen_ai.conversation.id`, then the
       trace id.
-    - `SpanAttributeMapper` is the vendor hook: `sessionKey`, `hasContent`, `claims`, `refine`.
+    - `SpanAttributeMapper` is the vendor hook: `sessionKey`, `content`, `claims`, `refine`.
   - `assemble.ts`: `assembleSpanParts(parts, {source})`.
     1. One part per trace and span id. One per `response_id`, preferring a `SERVER` span over
        an internal one over a `CLIENT` one.
