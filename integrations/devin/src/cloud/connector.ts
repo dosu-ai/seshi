@@ -324,17 +324,20 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
       const id = ctx.source.id;
       const now = ctx.now().getTime();
       const save = () => ctx.checkpoint.write(cursor as unknown as Cursor);
+      /** Each session's archived repositories, read once a poll. */
+      const archive = new Map<string, string[]>();
       // An old session can reappear without the repositories it used to name.
       // Keep those names for policy only. Never infer ownership from them.
       const historical = async (id: string, entry?: SessionEntry) => {
-        let archived: string[] = [];
-        if (!entry?.repos && ctx.repositoryHistory) {
+        let archived = entry?.repos ? [] : archive.get(id);
+        if (archived === undefined) {
           try {
-            archived = [...(await ctx.repositoryHistory.read(id))];
+            archived = [...((await ctx.repositoryHistory?.read(id)) ?? [])];
           } catch (err) {
             const why = `the repositories archived for session ${id} could not be read`;
             throw new HistoryUnreadable(`${why} (${(err as Error).message})`, { cause: err });
           }
+          archive.set(id, archived);
         }
         return [...new Set([...(entry?.observed ?? []), ...archived])];
       };

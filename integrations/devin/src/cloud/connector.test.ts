@@ -362,6 +362,8 @@ class FakeContext {
   archives = new Map<string, string[]>();
   /** Sessions whose archived repositories the store fails to read. */
   historyDown = new Set<string>();
+  /** Sessions whose archived repositories were read. */
+  historyReads: string[] = [];
   logs: string[] = [];
   exclude: string[] = [];
   redact: string[] = [];
@@ -403,6 +405,7 @@ class FakeContext {
       },
       repositoryHistory: {
         read: async (id) => {
+          this.historyReads.push(id);
           if (this.historyDown.has(id)) throw new Error("the store answered 503");
           return this.archives.get(id) ?? [];
         },
@@ -1136,6 +1139,16 @@ describe("devin-cloud source", () => {
     devin.touch("devin-a", ctx.now);
     await ctx.poll();
     expect(ctx.redactions).toEqual(["acme/private", "acme/private"]);
+  });
+
+  test("a session's archived repositories are read once a poll", async () => {
+    const devin = new FakeDevin();
+    // Put behind its parent, the child is handled twice.
+    devin.add("devin-child", { at: T0, updates: childUpdates("parent1") });
+    devin.add("devin-parent1", { at: T0 + 5000 });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    expect(ctx.historyReads).toEqual(["devin-child", "devin-parent1"]);
   });
 
   test("a store that fails to give archived repositories charges no session, which waits", async () => {
