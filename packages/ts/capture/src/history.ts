@@ -54,7 +54,7 @@ export type ScanCache = Map<string, { folders: string[]; offset: number; hash: s
 /** `session`'s history. `session` is the state's entry, or one made for a session the state has
  * no record of (a sweep's or `seshi upload`'s find); `path` is its transcript, when it has one
  * on disk. Without `locate`, a parent's log that is not where the state has it is not looked for
- * (no new information). */
+ * (no new information); `found` holds parents' logs, by id, that an earlier look found. */
 export function sessionHistory(
   agent: CaptureAgent,
   host: CaptureHost,
@@ -62,7 +62,7 @@ export function sessionHistory(
   session: SessionState,
   path: string | undefined,
   cache?: ScanCache,
-  { locate = true }: { locate?: boolean } = {},
+  { locate = true, found }: { locate?: boolean; found?: ReadonlyMap<string, string> } = {},
 ): History {
   const view: CaptureState = { ...state, sessions: {} };
   const put = (key: string, entry: SessionState) => {
@@ -102,12 +102,14 @@ export function sessionHistory(
     const other = aliasKey(agent.name, parent);
     const recorded = other ? state.sessions[other]?.path : undefined;
     const alias = recorded && below && within(dirname(recorded), below) ? recorded : undefined;
+    const before = found?.get(parent);
     // Its log where it is now: a recorded path the file has since moved from is no record of it.
     // Looked for last, so a check that may not look (`locate`) finds what one that does finds.
     const log =
       (known?.path && existsSync(known.path) ? known.path : undefined) ??
       (named && existsSync(named) ? named : undefined) ??
       (alias && existsSync(alias) ? alias : undefined) ??
+      (before && existsSync(before) ? before : undefined) ??
       (locate ? agent.locate?.(parent, host) : undefined) ??
       known?.path;
     // No record and no log: it is judged by what is known of it.
@@ -157,7 +159,11 @@ export function sharedLogHistory(
   host: CaptureHost,
   state: CaptureState,
   session: SessionState,
-  { path, locate = true }: { path?: string; locate?: boolean } = {},
+  {
+    path,
+    locate = true,
+    found,
+  }: { path?: string; locate?: boolean; found?: ReadonlyMap<string, string> } = {},
 ): History | undefined {
   if (agent.name !== "pi" && agent.name !== "omp") return undefined;
   const log =
@@ -167,7 +173,7 @@ export function sharedLogHistory(
       : locate
         ? agent.locate?.(session.session_id, host)
         : undefined);
-  return sessionHistory(agent, host, state, session, log, undefined, { locate });
+  return sessionHistory(agent, host, state, session, log, undefined, { locate, found });
 }
 
 /** `known`, the state's entry, with the folder and parent a find or its log names where it lacks

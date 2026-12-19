@@ -3060,6 +3060,53 @@ describe("retraction (F9.7)", () => {
     expect(readState(paths).sessions["omp:kid"]?.sent).toBeUndefined();
   });
 
+  it("finds in the state's lock every parent the check before it found", async () => {
+    // Its parent is in no record and named by id: found only by looking, which the lock's check
+    // does not. `capture off` of the session above it lands just before that check.
+    const header = (id: string, parent?: string) =>
+      `${JSON.stringify({ id, cwd: dir, ...(parent ? { parent } : {}) })}\n`;
+    writeFileSync(transcript("root"), header("root") + line("two", "root"));
+    writeFileSync(transcript("mid"), header("mid", "root") + line("two", "mid"));
+    writeFileSync(transcript("kid"), header("kid", "mid") + line("two", "kid"));
+    let toggled = false;
+    const omp: CaptureAgent = {
+      ...agent,
+      name: "omp",
+      sweep: [],
+      locate: (id) => transcript(id),
+      identify: (path, head) => {
+        if (!toggled && new Error().stack?.includes("whyNotSessionTranscript")) {
+          toggled = true;
+          const state = readState(paths);
+          (state.sessions["omp:root"] as SessionState).toggle = "off";
+          writeFileSync(paths.state, JSON.stringify(state));
+        }
+        return agent.identify(path, head);
+      },
+    };
+    await updateState(paths, (s) => {
+      s.sessions["omp:root"] = {
+        agent: "omp",
+        session_id: "root",
+        first_seen: "x",
+        path: transcript("root"),
+        stored: true,
+        file_offset: statSync(transcript("root")).size,
+      };
+      s.sessions["omp:kid"] = {
+        agent: "omp",
+        session_id: "kid",
+        first_seen: "x",
+        cwd: dir,
+        path: transcript("kid"),
+        parent_session_id: "mid",
+      };
+    });
+    await uploader({ agents: [omp] }).pass();
+    expect(toggled).toBe(true);
+    expect(server.uploads).toHaveLength(0);
+  });
+
   it("counts no Oh My Pi subagent as queued while its parent's log cannot be read", async () => {
     // Its parent's log, nothing written in it yet: the subagent waits, and is not queued.
     writeFileSync(transcript("root"), "");

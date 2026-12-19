@@ -413,6 +413,9 @@ type SessionStep = (session: SessionState) => void;
 
 type Rebuild = NonNullable<SessionState["rebuild"]>;
 
+/** Parents' logs a send-time check found, by session id (`Uploader.off`). */
+type ParentLogs = ReadonlyMap<string, string>;
+
 interface SyncOutcome {
   uploaded: number;
   failed?: boolean;
@@ -1274,18 +1277,32 @@ export class Uploader {
 
   /** Turned off, or held, as its decision is (`sharedLogHistory`): so a toggle under the other
    * name that lands after a pass judged a pi or Oh My Pi subagent still stops what it sends.
-   * `locate` looks for logs that moved: never inside the state's lock. */
-  private off(state: CaptureState, session: SessionState, { locate = false } = {}): boolean {
-    if (this.offInState(state, session)) return true;
+   * `locate` looks for logs that moved, never inside the state's lock; there, the parents' logs
+   * a check before it `found` are found again, so a parent it knew is never unknown. */
+  private off(
+    state: CaptureState,
+    session: SessionState,
+    { locate = false, found }: { locate?: boolean; found?: ParentLogs } = {},
+  ): { off: boolean; found?: ParentLogs } {
+    if (this.offInState(state, session)) return { off: true };
     // One with no parent: its decision saved any its log names.
-    if (!session.parent_session_id) return false;
+    if (!session.parent_session_id) return { off: false };
     const agent = this.agents.get(session.agent);
     const history =
-      agent && sharedLogHistory(agent, this.host, state, session, { path: session.path, locate });
-    return (
-      history !== undefined &&
-      (history.unreadable || sessionToggle(history.state, session.agent, history.session) === "off")
-    );
+      agent &&
+      sharedLogHistory(agent, this.host, state, session, { path: session.path, locate, found });
+    if (!history) return { off: false };
+    const logs = new Map<string, string>();
+    for (const s of Object.values(history.state.sessions)) {
+      if (s.agent === session.agent && s.path && s !== history.session)
+        logs.set(s.session_id, s.path);
+    }
+    return {
+      off:
+        history.unreadable ||
+        sessionToggle(history.state, session.agent, history.session) === "off",
+      found: logs,
+    };
   }
 
   private rebuildDue(rebuild: NonNullable<SessionState["rebuild"]>): boolean {
@@ -1633,11 +1650,15 @@ export class Uploader {
     };
   }
 
-  private async keepSecretUnlessTurnedOff(key: string, secret: string): Promise<boolean> {
+  private async keepSecretUnlessTurnedOff(
+    key: string,
+    secret: string,
+    found: ParentLogs | undefined,
+  ): Promise<boolean> {
     let kept = true;
     await updateState(this.paths, (state) => {
       const s = state.sessions[key];
-      if (!s || this.off(state, s)) {
+      if (!s || this.off(state, s, { found }).off) {
         kept = false;
         return false;
       }
@@ -1679,7 +1700,9 @@ export class Uploader {
     for (;;) {
       const current = readState(this.paths);
       const session = current.sessions[key];
-      if (!session || this.off(current, session, { locate: true })) return { uploaded };
+      if (!session) return { uploaded };
+      const checked = this.off(current, session, { locate: true });
+      if (checked.off) return { uploaded };
       if (!rebuilding && session.rebuild && this.rebuildDue(session.rebuild)) {
         if (this.rebuildsLeft > 0) {
           this.rebuildsLeft--;
@@ -1689,7 +1712,7 @@ export class Uploader {
       const prepared = await this.prepare(
         key,
         agent,
-        { path, from, redactToolCalls, parentLogs, scanned },
+        { path, from, redactToolCalls, parentLogs, scanned, found: checked.found },
         size,
         session,
         retry,
@@ -1724,12 +1747,14 @@ export class Uploader {
       redactToolCalls,
       parentLogs,
       scanned,
+      found,
     }: {
       path: string;
       from: string;
       redactToolCalls: boolean;
       parentLogs: readonly LogRead[];
       scanned: NonNullable<SessionState["folders_read"]> | undefined;
+      found: ParentLogs | undefined;
     },
     size: number,
     session: SessionState,
@@ -1806,7 +1831,7 @@ export class Uploader {
     let secret = session.secret;
     if (!secret || !session.sent) {
       secret ??= newSecret();
-      if (!(await this.keepSecretUnlessTurnedOff(key, secret))) return { stop: {} };
+      if (!(await this.keepSecretUnlessTurnedOff(key, secret, found))) return { stop: {} };
     }
     return {
       attempt: {
