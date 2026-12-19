@@ -274,8 +274,10 @@ async function reviewerFor(
           },
         };
       },
-      decisionModels: (step, instructions, policy) => {
-        if (!keyless.has(policy)) return realDecisionModels(step, instructions, policy);
+      decisionModels: (step, instructions, policy, categories, dropWhen) => {
+        if (!keyless.has(policy)) {
+          return realDecisionModels(step, instructions, policy, categories, dropWhen);
+        }
         return {
           kind: step.provider,
           model: step.model,

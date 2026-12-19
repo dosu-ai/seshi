@@ -251,6 +251,16 @@ describe("loadPolicy", () => {
       }),
     );
     expect(policy.redactorInputChars).toBe(100_000);
+    // Setting max_input_chars to the decision's size also sizes the redactor: a different policy.
+    const both = await loadPolicy(
+      one({
+        max_input_chars: 400_000,
+        decision: { provider: "openrouter-decisions", api_key: "or-key" },
+        redactor: { provider: "anthropic", api_key: "sk-ant" },
+      }),
+    );
+    expect(both.redactorInputChars).toBe(400_000);
+    expect(both.hash).not.toBe(policy.hash);
   });
 
   it("refuses an openrouter-decisions prompt too long for one question", async () => {

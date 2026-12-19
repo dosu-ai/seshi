@@ -237,6 +237,11 @@ export function policyHash(
     on_failure: policy.on_failure,
     retries: policy.retries,
     max_input_chars: maxInputCharsOf(policy),
+    // Only where it differs, so policies whose redactor reads the decision's part size keep
+    // their hash.
+    ...(redactorInputCharsOf(policy) !== maxInputCharsOf(policy)
+      ? { redactor_input_chars: redactorInputCharsOf(policy) }
+      : {}),
     decision: stepIdentity(steps.decision, prompts.decision),
     redactor: { ...stepIdentity(steps.redactor, prompts.redactor), categories },
   };
