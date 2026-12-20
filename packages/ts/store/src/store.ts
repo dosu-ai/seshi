@@ -216,7 +216,8 @@ export interface UpdateResult {
   current: StoredObject | null;
 }
 
-const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** Wait `ms`: the pause between attempts of a conditional write, unless the caller gives its own. */
+export const retryPause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** Read-modify-write with retry (X6.5): read the object, let `step` compute the next version
  * from it, and write that with `ifMatch` (or `ifNoneMatch: "*"` when there was none). When
@@ -230,7 +231,7 @@ export async function updateObject(
   options: UpdateOptions = {},
 ): Promise<UpdateResult> {
   const retries = options.retries ?? 8;
-  const sleep = options.sleep ?? defaultSleep;
+  const sleep = options.sleep ?? retryPause;
   for (let attempt = 0; ; attempt++) {
     const current = await store.get(key);
     const next = step(current);
