@@ -1,5 +1,5 @@
 import type { FormatAdapter } from "@seshi/kit";
-import { CURSOR_CLOUD_API, isRunLine, normalizeCursorCloud } from "./format";
+import { CURSOR_CLOUD_API, isRunLine, normalizeCursorCloudTranscript } from "./format";
 
 export * from "./api";
 export * from "./connector";
@@ -10,8 +10,9 @@ export const CURSOR_CLOUD_FORMAT: FormatAdapter = {
   source: CURSOR_CLOUD_API,
   chunkable: true,
   // 2: a tool call's arguments or result Cursor cut (`truncated: { args, result }`) is marked.
-  version: "2",
+  // 3: each run's usage is an LLM call, with its tokens and Cursor's cost.
+  version: "3",
   detect: { record: isRunLine },
   normalize: (transcript, chunk) =>
-    normalizeCursorCloud(transcript, { partial: chunk !== undefined }),
+    normalizeCursorCloudTranscript(transcript, { partial: chunk !== undefined }),
 };

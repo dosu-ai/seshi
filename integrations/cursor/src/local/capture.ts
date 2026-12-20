@@ -13,7 +13,8 @@
  *
  * The transcript holds no tool results: `postToolUse`, `postToolUseFailure` and `beforeReadFile`
  * keep them beside the session, and the uploader sends the transcript with them added
- * (`./results`). */
+ * (`./results`). Nor does it hold tokens: `stop` keeps what each generation used, added the same
+ * way (`./usage`). */
 
 import { existsSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, relative } from "node:path";
@@ -29,6 +30,7 @@ import {
   type FileChange,
   type HookCapture,
   type HookHandler,
+  type HookResult,
   type InstallContext,
   type Installer,
   type InstallPlan,
@@ -54,6 +56,7 @@ import {
 } from "@seshi/kit";
 import { cursorComposer, keptResult, RESULT_EVENTS } from "./results";
 import { redactCursorToolCalls } from "./tool-calls";
+import { keptUsage } from "./usage";
 
 export const AGENT = "cursor";
 
@@ -138,8 +141,24 @@ function fromGrok(payload: unknown, host: CaptureHost): string | undefined {
   return undefined;
 }
 
+/** `stop`: the session, and what the generation used (`./usage`), kept beside it. */
+function stopHook(payload: unknown, host: CaptureHost): HookResult {
+  const captured = capture(payload, false, host);
+  // Looked for only when the payload has tokens to keep.
+  const entry = keptUsage(
+    payloadObject(payload, AGENT),
+    () => captured.transcript_path ?? locateCursorTranscript(captured.session_id, host),
+  );
+  if (!entry) return { captures: [captured] };
+  const { session_id, cwd } = captured;
+  return {
+    captures: [captured],
+    toolResult: { session: { session_id, ...(cwd ? { cwd } : {}) }, entry: { ...entry } },
+  };
+}
+
 const HOOKS: readonly HookHandler[] = [
-  { event: "stop", parse: (payload, host) => ({ captures: [capture(payload, false, host)] }) },
+  { event: "stop", parse: stopHook },
   { event: "sessionEnd", parse: (payload, host) => ({ captures: [capture(payload, true, host)] }) },
   {
     // `/session-capture off|on|status|share|unshare` typed as a message of its own: the hook does it, outside the

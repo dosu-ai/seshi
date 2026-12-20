@@ -34,6 +34,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { type CaptureHost, keptSessionDir, type TranscriptComposer } from "@seshi/kit";
+import { isKeptUsage, type KeptUsage, sizeOf, usageLine } from "./usage";
 
 /** The most of one result kept, in characters: the head and the tail, with the cut marked. This
  * bounds what waits on the machine and what is redacted before upload; the normalizer keeps what
@@ -398,8 +399,6 @@ function statOf(path: string): { size: number; mtimeMs: number } | undefined {
   }
 }
 
-const sizeOf = (path: string) => statOf(path)?.size;
-
 function readRange(path: string, start: number, end: number): Buffer {
   const length = Math.max(0, end - start);
   const buffer = Buffer.alloc(length);
@@ -432,23 +431,37 @@ function writePrivate(path: string, text: string): void {
   renameSync(temp, path);
 }
 
-function readKept(dir: string): { file: string; result: KeptResult }[] {
-  let names: string[];
+/** What the hooks kept in `dir`, read once: the file names as listed, the tool results, and the
+ * usage the `stop` hook kept (`./usage`), each in the order it came. */
+function readKept(dir: string): {
+  names: string[];
+  results: { file: string; result: KeptResult }[];
+  usages: { file: string; entry: KeptUsage }[];
+} {
+  const names = readdirSafe(dir);
+  const results: { file: string; result: KeptResult }[] = [];
+  const usages: { file: string; entry: KeptUsage }[] = [];
+  for (const name of names.filter((n) => n.endsWith(".json")).sort()) {
+    try {
+      const kept = JSON.parse(readFileSync(join(dir, name), "utf8")) as unknown;
+      if (isKeptUsage(kept)) usages.push({ file: name, entry: kept });
+      else if (isKeptResult(kept)) results.push({ file: name, result: kept });
+    } catch {}
+  }
+  return { names, results, usages };
+}
+
+function isKeptResult(value: unknown): value is KeptResult {
+  const result = value as KeptResult | null;
+  return result?.v === 1 && typeof result.id === "string" && typeof result.text === "string";
+}
+
+function readdirSafe(dir: string): string[] {
   try {
-    names = readdirSync(dir);
+    return readdirSync(dir);
   } catch {
     return [];
   }
-  const out: { file: string; result: KeptResult }[] = [];
-  for (const name of names.filter((n) => n.endsWith(".json")).sort()) {
-    try {
-      const result = JSON.parse(readFileSync(join(dir, name), "utf8")) as KeptResult;
-      if (result?.v === 1 && typeof result.id === "string" && typeof result.text === "string") {
-        out.push({ file: name, result });
-      }
-    } catch {}
-  }
-  return out;
 }
 
 const removeAll = (dir: string, names: readonly string[]) => {
@@ -461,8 +474,14 @@ export function composedPath(sessionId: string, host: CaptureHost): string | und
 }
 
 /** Nothing for `composeCursorTranscript` to do: the transcript and the kept results are as they
- * were when it last ran. */
-export function composedIsCurrent(sessionId: string, transcript: string, host: CaptureHost) {
+ * were when it last ran, and nothing it left waiting has waited `WAIT_MS` (a turn's usage, which
+ * goes at the end once no prompt follows it). */
+export function composedIsCurrent(
+  sessionId: string,
+  transcript: string,
+  host: CaptureHost,
+  now: number = Date.now(),
+) {
   const dir = keptSessionDir(host, "cursor", sessionId);
   if (!dir) return false;
   const state = readState(join(dir, "compose.json"));
@@ -471,12 +490,16 @@ export function composedIsCurrent(sessionId: string, transcript: string, host: C
     state.seen !== undefined &&
     total === state.seen.size &&
     (statOf(join(dir, "results"))?.mtimeMs ?? 0) === state.seen.results &&
-    sizeOf(join(dir, "transcript.jsonl")) === state.size
+    sizeOf(join(dir, "transcript.jsonl")) === state.size &&
+    !Object.values(state.waiting).some((since) => now - since >= WAIT_MS)
   );
 }
 
 /** Bring the file uploaded for a Cursor session up to date: the transcript's new complete lines,
- * each call in them that a kept result answers given that result's tool id and followed by it.
+ * each call in them that a kept result answers given that result's tool id and followed by it,
+ * and each generation's kept usage as a line of its own at the end of its turn: after the lines
+ * the transcript held when `stop` ran (all of the turn's, as Cursor writes them before the hook
+ * runs), so that the upload `stop` starts carries the turn and its usage together.
  * It only ever appends, except when the transcript no longer starts with what was composed (Cursor
  * rewrote it), when it starts over, as the transcript itself would have, with the results not yet
  * taken: a taken result is removed once composed. A result kept after its call was composed, or one
@@ -497,6 +520,7 @@ export function composeCursorTranscript(
   if (total === undefined) return sizeOf(out) === undefined ? transcript : out;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   let state = readState(statePath);
+  let restarted = false;
   // Taken before a crash cut this short of removing them.
   removeAll(resultsDir, state.done);
   const size = sizeOf(out);
@@ -507,6 +531,9 @@ export function composeCursorTranscript(
     !sameTail(transcript, state)
   ) {
     // Cursor rewrote the transcript, or the composed file is gone: start over.
+    // Usage kept before this was sized against the transcript Cursor rewrote, so its size says
+    // nothing of where it goes in this one.
+    restarted = size !== undefined;
     state = fresh();
     writeFileSync(out, "", { mode: 0o600 });
   } else if (size > state.size) {
@@ -516,9 +543,30 @@ export function composeCursorTranscript(
   }
   const bytes = readRange(transcript, state.offset, total);
   const complete = bytes.subarray(0, bytes.lastIndexOf(0x0a) + 1);
-  const groups = groupsOf(readKept(resultsDir));
-  const used = new Set<Group>();
+  // Taken before reading: a result or usage kept while this runs changes it again, so the next
+  // check composes once more instead of taking the session as current.
+  const seenResults = statOf(resultsDir)?.mtimeMs ?? 0;
+  const kept = readKept(resultsDir);
+  const listed = new Set(kept.names);
+  const groups = groupsOf(kept.results);
+  const usages = kept.usages;
   let text = "";
+  const placed = new Set<string>();
+  /** Places the usage kept when the transcript was no longer than `at` bytes; with `last`, also
+   * usage that does not say how long it was, or that was kept before a start over (its size is of
+   * the transcript Cursor rewrote, not of this one). */
+  const emit = (file: string, entry: KeptUsage) => {
+    placed.add(file);
+    text += `${usageLine(entry)}\n`;
+  };
+  const place = (at: number, last = false) => {
+    for (const { file, entry } of usages) {
+      if (placed.has(file)) continue;
+      if (entry.offset === undefined || restarted ? !last : entry.offset > at) continue;
+      emit(file, entry);
+    }
+  };
+  const used = new Set<Group>();
   let tailAt = state.tailAt;
   let tail = state.tail;
   for (let start = 0; start < complete.length; ) {
@@ -527,11 +575,13 @@ export function composeCursorTranscript(
     tail = hash(complete.subarray(start, end + 1));
     const line = complete.subarray(start, end).toString("utf8");
     start = end + 1;
+    if (usages.length > placed.size) place(tailAt);
     text +=
       line.trim() === "" || groups.length === 0
         ? `${line}\n`
         : composeLine(line, groups, used).text;
   }
+  place(state.offset + complete.length, true);
   // Results that came before the last one taken were for calls already written, and one left
   // waiting past WAIT_MS has no call coming: none of the lines still to come is theirs.
   const latest = Math.max(-1, ...[...used].map((g) => g.order));
@@ -541,6 +591,14 @@ export function composeCursorTranscript(
     const since = Math.min(...g.files.map((f) => state.waiting[f] ?? now));
     if (used.has(g) || g.order < latest || now - since >= WAIT_MS) done.push(...g.files);
     else for (const f of g.files) waiting[f] = since;
+  }
+  // Usage kept when the transcript was longer than it is now (Cursor rewrote it): after what is
+  // composed, once WAIT_MS has passed.
+  for (const { file, entry } of usages) {
+    const since = state.waiting[file] ?? now;
+    if (!placed.has(file) && now - since >= WAIT_MS) emit(file, entry);
+    if (placed.has(file)) done.push(file);
+    else waiting[file] = since;
   }
   if (text) appendFileSync(out, text, { mode: 0o600 });
   const next: ComposeState = {
@@ -555,7 +613,12 @@ export function composeCursorTranscript(
   writePrivate(statePath, JSON.stringify(next));
   removeAll(resultsDir, done);
   next.done = [];
-  next.seen = { size: total, results: statOf(resultsDir)?.mtimeMs ?? 0 };
+  // What this run removed changed the folder too: that is taken as seen, unless a file it did not
+  // read is there (kept while it ran). The time is read before the listing, so a file kept after
+  // the listing changes the folder after it.
+  const after = statOf(resultsDir)?.mtimeMs ?? 0;
+  const unread = readdirSafe(resultsDir).some((name) => !listed.has(name));
+  next.seen = { size: total, results: unread ? seenResults : after };
   writePrivate(statePath, JSON.stringify(next));
   return out;
 }

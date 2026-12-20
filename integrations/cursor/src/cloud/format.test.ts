@@ -4,10 +4,13 @@ import { describe, expect, it } from "vitest";
 import { CURSOR_CLOUD_FORMAT } from ".";
 import {
   CUT_BY_CURSOR,
+  type CursorRunLine,
   eventTime,
   MISSING_PROMPT,
   normalizeCursorCloud,
+  normalizeCursorCloudTranscript,
   resultText,
+  runCall,
 } from "./format";
 
 const FIXTURES = join(import.meta.dirname, "..", "..", "testdata", "cloud");
@@ -67,8 +70,58 @@ describe("cursor-cloud-api", () => {
     expect(chunks).toEqual(whole);
     const offset = Buffer.byteLength(`${first}\n`);
     expect(CURSOR_CLOUD_FORMAT.normalize(`${second}\n`, { offset, session_id: "x" })).toEqual(
-      normalizeCursorCloud(`${second}\n`, { partial: true }),
+      normalizeCursorCloudTranscript(`${second}\n`, { partial: true }),
     );
+    const calls = (text: string) =>
+      normalizeCursorCloudTranscript(text, { partial: true }).llm_calls ?? [];
+    expect([...calls(`${first}\n`), ...calls(`${second}\n`)]).toEqual(
+      normalizeCursorCloudTranscript(log).llm_calls,
+    );
+  });
+
+  it("makes a run's usage an LLM call, with Cursor's cost, that the run's records name", () => {
+    const { records, llm_calls } = normalizeCursorCloudTranscript(fixture("followup.jsonl"));
+    const run = "run-00000000-0000-4000-8000-0000000000b1";
+    expect(llm_calls).toEqual([
+      {
+        id: run,
+        started_at: "2026-11-18T02:17:30.000Z",
+        duration_ms: 13000,
+        usage: {
+          input_tokens: 6,
+          output_tokens: 90,
+          cache_read_input_tokens: 62000,
+          cache_creation_input_tokens: 60000,
+          total_tokens: 122096,
+        },
+        cost_usd: 0.305,
+      },
+    ]);
+    const named = records.map((r) => (r as { llm_call?: string }).llm_call);
+    // The first run's assistant records (its tool call and its reply) name it; its user message
+    // and tool result do not, and the follow-up run, which has no usage, names nothing.
+    expect(named.slice(1)).toEqual([undefined, run, undefined, run, ...Array(4).fill(undefined)]);
+  });
+
+  it("makes no call for a run Cursor recorded no usage for", () => {
+    const line: CursorRunLine = {
+      type: "cursor_cloud_run",
+      agent_id: "bc-1",
+      run_id: "run-1",
+      run: { createdAt: "2026-11-18T02:17:30.000Z" },
+      events: [],
+    };
+    expect(runCall(line)).toBeUndefined();
+    const zeros = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    expect(runCall({ ...line, usage: { id: "run-1", usage: zeros } })).toBeUndefined();
+    // Tokens without a cost are still a call, priced (or not) from its tokens.
+    expect(
+      runCall({ ...line, usage: { id: "run-1", usage: { inputTokens: 10, outputTokens: 20 } } }),
+    ).toEqual({
+      id: "run-1",
+      started_at: "2026-11-18T02:17:30.000Z",
+      usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 },
+    });
   });
 
   it("marks a call that failed, as a cancelled run's shell call does", () => {
