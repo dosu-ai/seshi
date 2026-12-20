@@ -10,8 +10,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { type CaptureHost, hookHandler, SKILL_MARKER } from "@seshi/kit";
+import { basename, join } from "node:path";
+import { type CaptureHost, captureSkill, hookHandler, SKILL_MARKER } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CODEX_CAPTURE,
@@ -60,6 +60,110 @@ describe("Codex's notify (F9.2)", () => {
     });
     expect(notify?.parse(payload("notify-other"), host)).toEqual({ captures: [] });
     expect(() => notify?.parse({ type: "agent-turn-complete" }, host)).toThrow("thread-id");
+  });
+});
+
+describe("Codex's turn and session hooks", () => {
+  const stop = hookHandler(CODEX_CAPTURE, "Stop");
+
+  it("captures the session and its rollout after each turn", () => {
+    const sent = payload("stop");
+    expect(stop?.parse(sent, host)).toEqual({
+      captures: [
+        {
+          session_id: "01a0ff74-a68d-7ad0-83ee-80cf02c29b14",
+          transcript_path: sent.transcript_path,
+          cwd: "/Users/dev/code/app",
+        },
+      ],
+    });
+    expect(stop?.parse({ session_id: "t1" }, host)).toEqual({ captures: [{ session_id: "t1" }] });
+    expect(() => stop?.parse({ cwd: "/w" }, host)).toThrow("session_id");
+  });
+
+  it("captures a subagent's own thread when it stops, under the session whose rollout the payload names", () => {
+    const sub = hookHandler(CODEX_CAPTURE, "SubagentStop");
+    const sent = payload("subagent-stop");
+    // Its own rollout can't be read, but `transcript_path` is the main session's: that started it.
+    expect(sub?.parse(sent, host)).toEqual({
+      captures: [
+        {
+          session_id: "01a0ff75-1d42-7b13-9c5e-4f8a2b6d0e31",
+          transcript_path: sent.agent_transcript_path,
+          cwd: "/Users/dev/code/app",
+          parent_session_id: "01a0ff74-a68d-7ad0-83ee-80cf02c29b14",
+        },
+      ],
+    });
+    expect(() => sub?.parse({ session_id: "t1" }, host)).toThrow("agent_id");
+  });
+
+  it("finds a subagent's rollout by its thread when the payload names none, and captures nothing without one", () => {
+    const sub = hookHandler(CODEX_CAPTURE, "SubagentStop");
+    const stop = { session_id: "t1", agent_id: "t2", agent_transcript_path: null };
+    expect(sub?.parse(stop, host)).toEqual({ captures: [] });
+    const day = join(home, ".codex", "sessions", "2026", "12", "11");
+    mkdirSync(day, { recursive: true });
+    const rollout = join(day, "rollout-2026-12-11T16-34-02-t2.jsonl");
+    const meta = { id: "t2", parent_thread_id: "t1" };
+    writeFileSync(rollout, `${JSON.stringify({ type: "session_meta", payload: meta })}\n`);
+    expect(sub?.parse(stop, host)).toEqual({
+      captures: [{ session_id: "t2", transcript_path: rollout, parent_session_id: "t1" }],
+    });
+  });
+
+  it("takes a nested subagent's parent from its rollout: the payload's session_id is the main session", () => {
+    const sub = hookHandler(CODEX_CAPTURE, "SubagentStop");
+    const sent = payload("subagent-stop-nested");
+    const parent = payload("subagent-stop").agent_id;
+    const rollout = join(home, basename(sent.agent_transcript_path));
+    const meta = { id: sent.agent_id, session_id: sent.session_id, parent_thread_id: parent };
+    writeFileSync(
+      rollout,
+      `${JSON.stringify({ type: "session_meta", payload: { ...meta, cwd: sent.cwd, base_instructions: { text: "x".repeat(30_000) } } })}\n`,
+    );
+    const stop = (agent: string) =>
+      sub?.parse({ ...sent, agent_id: agent, agent_transcript_path: rollout }, host);
+    expect(stop(sent.agent_id)?.captures[0]).toEqual({
+      session_id: "01a0ff75-3e87-7c24-a1d6-5b9c3e7f1a42",
+      transcript_path: rollout,
+      cwd: "/Users/dev/code/app",
+      parent_session_id: parent,
+    });
+    // A rollout that is another thread's says nothing of this one's parent; the payload's
+    // `transcript_path`, the rollout of the subagent that started it, does.
+    expect(stop("t4")?.captures[0]).toMatchObject({ parent_session_id: parent });
+    expect(stop("t4")?.captures[0]).not.toHaveProperty("parent_stand_in");
+  });
+
+  it("takes a nested subagent's parent from the payload when its rollout can't be read", () => {
+    const sub = hookHandler(CODEX_CAPTURE, "SubagentStop");
+    const sent = payload("subagent-stop-nested");
+    expect(sub?.parse(sent, host)?.captures[0]).toEqual({
+      session_id: sent.agent_id,
+      transcript_path: sent.agent_transcript_path,
+      cwd: "/Users/dev/code/app",
+      parent_session_id: payload("subagent-stop").agent_id,
+    });
+    // A path that is no rollout names no thread: the main session stands in.
+    expect(
+      sub?.parse({ ...sent, transcript_path: "/tmp/notes.jsonl" }, host)?.captures[0],
+    ).toMatchObject({ parent_session_id: sent.session_id, parent_stand_in: true });
+  });
+
+  it("captures the rest of a session when it ends, marked final", () => {
+    const end = hookHandler(CODEX_CAPTURE, "SessionEnd");
+    const sent = payload("session-end");
+    expect(end?.parse(sent, host)).toEqual({
+      captures: [
+        {
+          session_id: "01a0ff74-a68d-7ad0-83ee-80cf02c29b14",
+          transcript_path: sent.transcript_path,
+          cwd: "/Users/dev/code/app",
+          final: true,
+        },
+      ],
+    });
   });
 });
 
@@ -311,6 +415,38 @@ describe("the installer (F9.6)", () => {
       }
     },
   );
+
+  it("ships install's hooks and skill as a plugin, capturing on its own hooks, listed in the marketplace", async () => {
+    const plugin = join(import.meta.dirname, "../plugin");
+    await codexInstaller.install({ ...host, ...context });
+    const installed = JSON.parse(readFileSync(hooks(), "utf8")).hooks;
+    const shipped = JSON.parse(readFileSync(join(plugin, "hooks", "hooks.json"), "utf8")).hooks;
+    const { Stop, SubagentStop, SessionEnd, ...lifecycle } = shipped;
+    expect(lifecycle).toEqual(installed);
+    const capture = (event: string, timeout: number) => [
+      { hooks: [{ type: "command", command: `seshi hook codex ${event}`, timeout }] },
+    ];
+    expect({ Stop, SubagentStop, SessionEnd }).toEqual({
+      Stop: capture("Stop", 30),
+      SubagentStop: capture("SubagentStop", 30),
+      SessionEnd: capture("SessionEnd", 3),
+    });
+    for (const event of Object.keys(shipped))
+      expect(hookHandler(CODEX_CAPTURE, event)).toBeDefined();
+    expect(readFileSync(join(plugin, "skills", "session-capture", "SKILL.md"), "utf8")).toBe(
+      captureSkill(["seshi"]),
+    );
+    const manifest = JSON.parse(readFileSync(join(plugin, ".codex-plugin", "plugin.json"), "utf8"));
+    const market = JSON.parse(
+      readFileSync(join(plugin, "../../../.agents/plugins/marketplace.json"), "utf8"),
+    );
+    expect(market.plugins).toEqual([
+      expect.objectContaining({
+        name: manifest.name,
+        source: { source: "local", path: "./integrations/codex/plugin" },
+      }),
+    ]);
+  });
 
   it("adds a SessionStart hook for the notice to hooks.json, beside the hooks there", async () => {
     mkdirSync(join(home, ".codex"));

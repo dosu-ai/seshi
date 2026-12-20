@@ -1,0 +1,11 @@
+{
+  "hook_event_name": "Stop",
+  "session_id": "01a0ff74-a68d-7ad0-83ee-80cf02c29b14",
+  "turn_id": "01a0ff74-b2c1-7ad0-91f2-3c5d7e9a0b12",
+  "cwd": "/Users/dev/code/app",
+  "transcript_path": "/Users/dev/.codex/sessions/2026/12/11/rollout-2026-12-11T16-33-59-01a0ff74-a68d-7ad0-83ee-80cf02c29b14.jsonl",
+  "model": "gpt-5.5-codex",
+  "permission_mode": "default",
+  "stop_hook_active": false,
+  "last_assistant_message": "Done: added test_calc.py."
+}

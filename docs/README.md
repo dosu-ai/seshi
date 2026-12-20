@@ -11,6 +11,7 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 | [Install Seshi](install.md) | Install via shell script, PowerShell, npm, GitHub releases, or Docker; supported platforms and checksum verification. |
 | [Agent-guided setup](agent-setup.md) | Step-by-step instructions for a coding agent (`/seshi:setup` in Claude Code) to configure Seshi for solo or team use. |
 | [Capture sessions](capture.md) | Capture hooks for Claude Code, Codex, Grok Build, OpenCode, pi, Copilot CLI, Factory Droid, Antigravity, and Devin CLI; status line, opt-out, and retraction. |
+| [Capture in CI](ci.md) | Upload the sessions of agents a CI job runs: a write-only token, Seshi's GitHub Action, steps for other CI systems, and where each agent keeps its sessions. |
 | [CLI reference](cli.md) | Command reference, flags, exit codes, authentication flows, invite links, and local sandbox mode. |
 
 ## Search and AI
@@ -45,6 +46,7 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 | [Datadog](datadog.md) | Poll Datadog LLM Observability for Datadog Trajectory sessions. |
 | [S3 sync](s3-sync.md) | Poll an external S3, R2, GCS, or Azure bucket for session transcripts written by external harnesses. |
 | [Cursor Cloud](cursor-cloud.md) | Poll Cursor's Cloud Agents API to capture cloud agent runs. |
+| [Devin Cloud](devin-cloud.md) | Poll Devin's ACP endpoint to replay a member's Devin Cloud sessions. |
 | [Claude Compliance API](claude-compliance.md) | Poll Anthropic's Enterprise Compliance API for Claude Projects, Cowork, and Claude Tag sessions. |
 
 ## Developers

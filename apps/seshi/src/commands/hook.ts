@@ -91,26 +91,29 @@ async function hook(
     return;
   }
   const { host, paths } = pathsOf(ctx);
-  // A plugin's copy of this hook and install's can both run: the second still answers, but
-  // captures nothing again.
-  const once = claimHook(paths, agentName, event, text, payload);
-  if (once.copy)
-    log("the same call ran moments ago from another copy of seshi's hooks; captured once");
+  const agent = await load;
+  const handler = hookHandler(agent, event);
+  // A plugin's copy of this hook and install's can both run: the agent shows what each prints,
+  // so the second says nothing (unless its answer also stops the message), and captures nothing
+  // again.
+  const once = handler?.repeatable ? undefined : claimHook(paths, agentName, event, text, payload);
+  if (once?.copy) {
+    log(
+      "the same call ran moments ago from another copy of seshi's hooks; captured and answered once",
+    );
+  }
   try {
-    const agent = await load;
-    const outcome = await runHook({ agent, event, payload, host, paths, copy: once.copy });
+    const outcome = await runHook({ agent, event, payload, host, paths, copy: once?.copy });
     if (outcome.ignored) log(outcome.ignored);
     for (const problem of outcome.problems ?? []) log(problem);
     const reply = (message: string) =>
-      ctx.stdout(
-        JSON.stringify(hookHandler(agent, event)?.reply?.(message) ?? { systemMessage: message }),
-      );
+      ctx.stdout(JSON.stringify(handler?.reply?.(message) ?? { systemMessage: message }));
     if (outcome.said) reply(outcome.said);
     if (outcome.announced) reply(notice(outcome.announced, agentName));
     if (outcome.requested) reply(await carryOut(ctx, agentName, outcome.requested));
     if (outcome.spooled.length > 0) await startUploader(ctx, paths);
   } finally {
-    once.done();
+    once?.done();
   }
 }
 
@@ -182,7 +185,10 @@ function refusal({ code, said }: Ran): string {
 async function carryOut(
   ctx: CommandContext,
   agent: string,
-  { action, session }: { action: CaptureRequest; session: { session_id: string } },
+  {
+    action,
+    session,
+  }: { action: CaptureRequest; session: { session_id: string; transcript_path?: string } },
 ): Promise<string> {
   const which = ["--session", session.session_id, "--agent", agent];
   if (action === "share" || action === "unshare") {
@@ -190,7 +196,7 @@ async function carryOut(
     return shared(action, await runQuietly(ctx, (c) => run(c, action), which));
   }
   const { run } = await import("./capture");
-  const ran = await runQuietly(ctx, run, [action, ...which]);
+  const ran = await runQuietly(ctx, (c) => run(c, session.transcript_path), [action, ...which]);
   if (ran.code !== 0) return `Session Capture could not be turned ${action}: ${refusal(ran)}`;
   const said = ran.said as { retracting?: boolean; fresh?: boolean; unfrozen?: boolean };
   if (action === "off") {

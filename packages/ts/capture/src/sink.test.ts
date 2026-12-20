@@ -183,4 +183,30 @@ describe("transcriptFiles", () => {
       transcriptFiles({ root: "x", depths: [1], match: () => true }, join(dir, "missing")),
     ).toEqual([]);
   });
+
+  it("goes into only the folders the path enters, told what is beside each", () => {
+    for (const file of ["p/a.jsonl", "p/a/b.jsonl", "p/a/b/c.jsonl", "p/a/tmp/d.jsonl"]) {
+      mkdirSync(join(dir, file, ".."), { recursive: true });
+      writeFileSync(join(dir, file), "{}\n");
+    }
+    const entered: string[] = [];
+    const found = transcriptFiles(
+      {
+        root: dir,
+        depths: [2, 3, 4],
+        match: () => true,
+        enters: (rel, beside) => {
+          entered.push(rel);
+          return !rel.includes("/") || beside.has(`${rel.split("/").pop()}.jsonl`);
+        },
+      },
+      dir,
+    );
+    expect(found.map((f) => f.relative).sort()).toEqual([
+      "p/a.jsonl",
+      "p/a/b.jsonl",
+      "p/a/b/c.jsonl",
+    ]);
+    expect(entered.sort()).toEqual(["p", "p/a", "p/a/b", "p/a/tmp"]);
+  });
 });

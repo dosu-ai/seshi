@@ -1,0 +1,17 @@
+{
+  "name": "seshi",
+  "interface": {
+    "displayName": "seshi"
+  },
+  "plugins": [
+    {
+      "name": "seshi",
+      "source": {
+        "source": "local",
+        "path": "./integrations/codex/plugin"
+      },
+      "description": "Session Capture for Codex: the capture hooks and the $session-capture skill.",
+      "category": "Developer Tools"
+    }
+  ]
+}

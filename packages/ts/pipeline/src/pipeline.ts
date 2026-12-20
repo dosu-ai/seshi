@@ -638,10 +638,10 @@ export class Pipeline {
       (repo === undefined ? undefined : this.toolCallsRedactedFor?.(repo)) ??
       (storedRepo && storedRepo !== repo ? this.toolCallsRedactedFor?.(storedRepo) : undefined);
     if (entry === undefined) return base;
-    return withToolCallsRedacted(
-      base,
-      envelope.parent_session_id !== undefined ? { subagent: true } : {},
-    );
+    return withToolCallsRedacted(base, {
+      subagent: envelope.parent_session_id !== undefined,
+      grok: envelope.format === "grok",
+    });
   }
 
   /** Refuse a session in a repository the org's exclude list names: nothing of it is stored. */
