@@ -39,6 +39,7 @@ export const LAPTOP_TESTS = [
   "apps/seshi/src/capture.test.ts",
   "apps/seshi/src/commands/local.test.ts",
   "apps/seshi/src/commands/statusline.test.ts",
+  "apps/seshi/src/commands/upload.test.ts",
   "apps/seshi/src/doctor/**/*.test.ts",
   "apps/seshi/src/explore/**/*.test.ts",
   "apps/seshi/src/main.test.ts",
