@@ -123,17 +123,21 @@ export function withFound(
   found: { cwd?: string; parent_session_id?: string; folders?: string[] },
 ): SessionState {
   const cwd = known.cwd || found.cwd;
-  const parent = known.parent_session_id || found.parent_session_id;
+  const resolved = known.parent_stand_in && found.parent_session_id;
+  const parent = resolved || known.parent_session_id || found.parent_session_id;
   const was = known.folders ?? (known.cwd ? [known.cwd] : []);
   const named = [...(found.folders ?? []), ...(known.cwd && found.cwd ? [found.cwd] : [])];
   const other = [...new Set(named)].filter((folder) => !was.includes(folder));
-  if (cwd === known.cwd && parent === known.parent_session_id && other.length === 0) return known;
-  return {
+  if (!resolved && cwd === known.cwd && parent === known.parent_session_id && other.length === 0)
+    return known;
+  const result = {
     ...known,
     ...(cwd ? { cwd } : {}),
     ...(parent ? { parent_session_id: parent } : {}),
     ...(other.length > 0 ? { folders: [...was, ...other] } : {}),
   };
+  if (resolved) delete result.parent_stand_in;
+  return result;
 }
 
 /** What `decide` judges `history`'s session by, besides the rules. */
@@ -157,8 +161,10 @@ export function keepHistory(into: SessionState, found: SessionState): void {
   for (const folder of found.folders ?? []) seenIn(into, folder);
   if (cwd && (found.folders !== undefined || into.cwd === undefined)) seenIn(into, cwd);
   if (found.folders_read) into.folders_read = found.folders_read;
-  if (found.parent_session_id && into.parent_session_id === undefined) {
+  if (found.parent_session_id && (!into.parent_session_id || into.parent_stand_in)) {
     into.parent_session_id = found.parent_session_id;
+    if (found.parent_stand_in) into.parent_stand_in = true;
+    else delete into.parent_stand_in;
   }
 }
 

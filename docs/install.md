@@ -75,7 +75,7 @@ curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh 
 | `--dir <folder>` | Custom installation directory for the `seshi` binary. |
 | `--no-modify-path` | Do not edit shell startup files; print a notice if the install directory is not on `PATH`. |
 | `--join <link>` | After installing, run `seshi join <link>` to join a team using an invite link ([Joining with an invite](cli.md#joining-with-an-invite)). |
-| `--base-url <url>` | Custom release mirror URL serving `<url>/latest/download/<asset>` and `<url>/download/v<X.Y.Z>/<asset>`. Defaults to `https://github.com/dosu-ai/seshi/releases`. |
+| `--base-url <url>` | Custom release mirror URL serving `<url>/latest/download/<asset>` and `<url>/download/v<X.Y.Z>/<asset>`. Defaults to `https://github.com/dosu-ai/seshi/releases`. A plain `http` mirror's redirects are followed only to `https`, and only with curl: with wget alone it must serve the files itself. A `file:` mirror needs curl. |
 
 > [!NOTE]
 > The installers use CLI flags instead of `SESHI_*` environment variables because `seshi` rejects unrecognized `SESHI_*` variables at startup ([Configuration](config.md)). Leaving an installer variable exported in a shell profile would break subsequent `seshi` commands.
