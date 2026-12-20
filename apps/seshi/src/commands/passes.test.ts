@@ -25,6 +25,19 @@ describe("passUntilSettled", () => {
     expect(u.calls()).toBe(2);
   });
 
+  it("hands each pass what it admits, for the pass to judge again", async () => {
+    const given: unknown[] = [];
+    const u = {
+      pass: async (options: { admits?: unknown }) => {
+        given.push(options.admits);
+        return summary({});
+      },
+    } as unknown as Uploader;
+    const admits = () => true;
+    await sendInBatches(u, lock, ["a", "b"], { batch: 1, admits });
+    expect(given).toEqual([admits, admits]);
+  });
+
   it("waits out a busy server as long as it asks, without counting those passes", async () => {
     const u = uploader([
       { uploaded: 0, busyMs: 2000 },

@@ -120,16 +120,22 @@ else
   download_url="$base_url/download/v$version"
 fi
 
+# A download that stalls gives up instead of waiting for ever: curl when under 1 KB/s for a
+# minute, wget's try when nothing arrives for a minute (it tries again, as it always has).
 download() {
   if command -v curl >/dev/null 2>&1; then
+    # A mirror over plain http (on this machine) or file: may redirect only to https.
     case "$1" in
-      https://*) curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2" ;;
-      *) curl -fsSL "$1" -o "$2" ;;
+      [Hh][Tt][Tt][Pp][Ss]://*) curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 "$1" -o "$2" ;;
+      *) curl --proto-redir '=https' -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 "$1" -o "$2" ;;
     esac
   elif command -v wget >/dev/null 2>&1; then
+    # --https-only holds only for recursive downloads, and wget can't refuse a redirect to http
+    # alone (GitHub's downloads redirect), so from https it would follow one.
     case "$1" in
-      https://*) wget --https-only -q -O "$2" "$1" ;;
-      *) wget -q -O "$2" "$1" ;;
+      [Hh][Tt][Tt][Pp][Ss]://*) wget --https-only -q --timeout=60 -O "$2" "$1" ;;
+      [Ff][Ii][Ll][Ee]:*) fail "a file: --base-url needs curl, which is not installed" ;;
+      *) wget --max-redirect=0 -q --timeout=60 -O "$2" "$1" ;;
     esac
   else
     fail "neither curl nor wget is installed"
