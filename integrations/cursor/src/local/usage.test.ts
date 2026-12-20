@@ -133,6 +133,7 @@ describe("Cursor's token usage", () => {
           output_tokens: 3500,
           cache_read_input_tokens: 450000,
           cache_creation_input_tokens: 60000,
+          total_tokens: 515500,
         },
         ended_at: AT,
       } satisfies LlmCall,
@@ -219,6 +220,15 @@ describe("Cursor's token usage", () => {
     expect(compose(1_000 + WAIT_MS)).toContain(USAGE_LINE);
   });
 
+  it("places usage kept before Cursor rewrote a composed transcript after what is composed", () => {
+    writeFileSync(transcript, `${LINES.join("\n")}\n${PROMPT}\n${REPLY}\n`);
+    compose();
+    stop(TOKENS);
+    // Rewritten: the usage's size points into the first turn of the new transcript.
+    writeFileSync(transcript, `${LINES.join("\n")}\n`);
+    expect(compose().trim().split("\n").at(-1)).toContain(USAGE_LINE);
+  });
+
   it("keeps the usage line whole when tool calls are redacted", () => {
     writeFileSync(transcript, `${LINES.join("\n")}\n`);
     stop(TOKENS);
@@ -232,6 +242,10 @@ describe("Cursor's token usage", () => {
       effort: "medium",
     });
     expect(cursorModel("claude-opus-5-5")).toEqual({ model: "claude-opus-5-5" });
+    expect(cursorModel("claude-opus-5-5-high-thinking")).toEqual({
+      model: "claude-opus-5-5",
+      effort: "high",
+    });
     expect(cursorModel("auto-smart")).toEqual({ model: "auto-smart" });
   });
 });

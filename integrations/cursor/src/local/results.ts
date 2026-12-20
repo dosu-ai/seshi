@@ -520,6 +520,7 @@ export function composeCursorTranscript(
   if (total === undefined) return sizeOf(out) === undefined ? transcript : out;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   let state = readState(statePath);
+  let restarted = false;
   // Taken before a crash cut this short of removing them.
   removeAll(resultsDir, state.done);
   const size = sizeOf(out);
@@ -530,6 +531,9 @@ export function composeCursorTranscript(
     !sameTail(transcript, state)
   ) {
     // Cursor rewrote the transcript, or the composed file is gone: start over.
+    // Usage kept before this was sized against the transcript Cursor rewrote, so its size says
+    // nothing of where it goes in this one.
+    restarted = size !== undefined;
     state = fresh();
     writeFileSync(out, "", { mode: 0o600 });
   } else if (size > state.size) {
@@ -549,7 +553,8 @@ export function composeCursorTranscript(
   let text = "";
   const placed = new Set<string>();
   /** Places the usage kept when the transcript was no longer than `at` bytes; with `last`, also
-   * usage that does not say how long it was. */
+   * usage that does not say how long it was, or that was kept before a start over (its size is of
+   * the transcript Cursor rewrote, not of this one). */
   const emit = (file: string, entry: KeptUsage) => {
     placed.add(file);
     text += `${usageLine(entry)}\n`;
@@ -557,7 +562,7 @@ export function composeCursorTranscript(
   const place = (at: number, last = false) => {
     for (const { file, entry } of usages) {
       if (placed.has(file)) continue;
-      if (entry.offset === undefined ? !last : entry.offset > at) continue;
+      if (entry.offset === undefined || restarted ? !last : entry.offset > at) continue;
       emit(file, entry);
     }
   };

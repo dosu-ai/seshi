@@ -10,7 +10,8 @@ const isObject = (value: unknown): value is JsonObject =>
 const LETTA: FormatAdapter = lettaAdapter({
   source: "cursor",
   // 2: real times from user messages' `<timestamp>` tags, not the library's 2026-01-01 ones.
-  revision: 2,
+  // 3: the usage lines the `stop` hook adds are LLM calls (`./calls`).
+  revision: 3,
   // `{ role, message: { content } }`, no `type`.
   detect: {
     record: (row) =>

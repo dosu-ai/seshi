@@ -57,8 +57,10 @@ const EFFORT = /-(none|minimal|low|medium|high|xhigh|max)$/;
  * Otherwise the name as Cursor gives it (`auto` is not one model). */
 export function cursorModel(name: string): { model: string; effort?: string } {
   if (findPrices(name)) return { model: name };
-  const effort = EFFORT.exec(name)?.[1];
-  const bare = name.replace(EFFORT, "").replace(/-thinking$/, "");
+  // `-thinking` can come before the effort or after it (`claude-4.5-opus-high-thinking`).
+  const plain = name.replace(/-thinking$/, "");
+  const effort = EFFORT.exec(plain)?.[1];
+  const bare = plain.replace(EFFORT, "").replace(/-thinking$/, "");
   if (bare !== name && findPrices(bare)) return { model: bare, ...(effort ? { effort } : {}) };
   return { model: name };
 }
@@ -88,6 +90,10 @@ function callOf(id: string, rows: readonly Json[]): LlmCall {
       const n = counts[field];
       if (n !== undefined) usage[TOKEN_NAMES[field]] = (usage[TOKEN_NAMES[field]] ?? 0) + n;
     }
+  }
+  // The cache is in the input already, so the total is not the sum of every count.
+  if (usage.input_tokens !== undefined || usage.output_tokens !== undefined) {
+    usage.total_tokens = (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0);
   }
   call.usage = usage;
   // When the turn's last generation ended.
