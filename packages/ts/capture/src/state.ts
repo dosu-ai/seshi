@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { realpathSync } from "node:fs";
 import type { ShippedPrefix } from "@seshi/model";
-import { readText, withLock, writePrivateFile } from "./files";
+import { readText, tryRealpath, withLock, writePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
 import type { DecideInput, PauseWindow } from "./rules";
 
@@ -430,11 +429,16 @@ type ToggleSession = Partial<
   Pick<SessionState, "path" | "session_id" | "toggle" | "toggled_at" | "parent_session_id">
 >;
 
+/** pi and Oh My Pi can file one log under both names (`piAlias`): each one's other name. */
+export const PEER: ReadonlyMap<string, string> = new Map([
+  ["pi", "omp"],
+  ["omp", "pi"],
+]);
+
 /** The key a pi or Oh My Pi session has under the other name (`piAlias`). */
 export function aliasKey(agent: string, id: string): string | undefined {
-  if (agent === "pi") return sessionKey("omp", id);
-  if (agent === "omp") return sessionKey("pi", id);
-  return undefined;
+  const peer = PEER.get(agent);
+  return peer === undefined ? undefined : sessionKey(peer, id);
 }
 
 /** A shared pi log can be filed under the hook's name and the sweep's
@@ -449,11 +453,8 @@ export function piAlias(
   const other = state.sessions[key];
   if (!other?.path) return undefined;
   if (session.path === other.path) return other;
-  try {
-    return realpathSync(session.path) === realpathSync(other.path) ? other : undefined;
-  } catch {
-    return undefined;
-  }
+  const real = tryRealpath(session.path);
+  return real !== undefined && real === tryRealpath(other.path) ? other : undefined;
 }
 
 /** The toggle that applies to a session: its own, else its parent's, and so on up (F9.5). A

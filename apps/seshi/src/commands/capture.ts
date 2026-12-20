@@ -9,10 +9,12 @@ import {
   endPause,
   forgetHandedTranscript,
   freeze,
+  heldOr,
   identifyFiled,
   installedCommand,
   isPaused,
   otherFolders,
+  PEER,
   piAlias,
   placeOf,
   readHead,
@@ -1064,9 +1066,9 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
       state: view,
       session: subject,
       held,
-    } = which.agent === "pi" || which.agent === "omp"
+    } = PEER.has(which.agent)
       ? await (await import("./pi-status")).piStatus(state, host, which.agent, which.id)
-      : { state, session: known, held: undefined };
+      : { state, session: known, held: false };
     const decision = judge(
       subject?.cwd ?? cwd,
       stateFacts(view, which.agent, subject, now),
@@ -1075,7 +1077,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     session = {
       ...which,
       ...(known ? { state: known } : {}),
-      decision: held && decision.capture ? held : decision,
+      decision: heldOr(decision, held),
     };
   }
   const agents = await allCaptureAgents();
@@ -1394,7 +1396,7 @@ async function toggleSession(
   let fresh = false;
   let unfrozen = false;
   let located: string | undefined;
-  if (hookPath && (agent === "pi" || agent === "omp")) {
+  if (hookPath && PEER.has(agent)) {
     const loaded = await captureAgent(agent);
     if (
       loaded &&
@@ -1403,12 +1405,8 @@ async function toggleSession(
       located = hookPath;
   }
   located ??= await locateUnnamedTranscript(ctx, paths, agent, id);
-  const peer =
-    agent === "pi"
-      ? await captureAgent("omp")
-      : agent === "omp"
-        ? await captureAgent("pi")
-        : undefined;
+  const peerName = PEER.get(agent);
+  const peer = peerName === undefined ? undefined : await captureAgent(peerName);
   const turnedOff: SessionState[] = [];
   await updateState(paths, (state) => {
     const session: SessionState = state.sessions[key] ?? {
@@ -1462,11 +1460,9 @@ async function toggleSession(
     }
   });
   // A session turned off keeps no copy here of what an agent handed seshi whole.
-  for (const name of new Set(turnedOff.map((s) => s.agent))) {
-    const loaded = await captureAgent(name);
-    if (loaded)
-      for (const off of turnedOff)
-        if (off.agent === name) forgetHandedTranscript(hostOf(ctx), loaded, off.session_id);
+  for (const off of turnedOff) {
+    const loaded = await captureAgent(off.agent);
+    if (loaded) forgetHandedTranscript(hostOf(ctx), loaded, off.session_id);
   }
   appendSpool(
     paths,

@@ -8,6 +8,7 @@ export {
   readTraced,
 } from "./current";
 export { appendLog } from "./files";
+export { heldOr } from "./history";
 export { type HookOutcome, type HookRun, runHook } from "./hook";
 export { claimHook, type HookClaim } from "./hook-once";
 export { type CapturePaths, captureDir, capturePaths } from "./paths";
@@ -19,6 +20,7 @@ export {
   type CaptureState,
   isPaused,
   otherFolders,
+  PEER,
   readState,
   StateUnreadable,
   sessionKey,

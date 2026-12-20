@@ -12,7 +12,7 @@ import {
 } from "@seshi/kit";
 import { writeRecent, writeTraced } from "./current";
 import { writePrivateFile } from "./files";
-import { HELD, sharedLogHistory } from "./history";
+import { heldOr, judgedBy } from "./history";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
 import { headCommitAt, placeOf } from "./place";
@@ -114,15 +114,18 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
     };
     const parent = entry.parent_session_id ?? capture.parent_session_id;
     // pi's and Oh My Pi's by their logs too, as the status line and uploads judge them.
-    const shared = sharedLogHistory(
+    const {
+      state: view,
+      session: subject,
+      held,
+    } = judgedBy(
       run.agent,
       run.host,
       state,
+      known,
       parent === undefined ? entry : { ...entry, parent_session_id: parent },
       { path: capture.transcript_path },
     );
-    const view = shared?.state ?? state;
-    const subject = shared?.session ?? known;
     const place = placeOf(cwd);
     const decision = decide(
       {
@@ -137,7 +140,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       },
       run.host.platform,
     );
-    return { known, decision, place, held: shared?.unreadable };
+    return { known, decision, place, held };
   };
   // Labels are resolved here, in the agent's environment (the uploader runs in its own), when
   // the session is first seen, and kept in its state: every later upload sends the same ones.
@@ -157,7 +160,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
     const { decision, held } = judge(result.announce);
     outcome.announced = {
       session_id: result.announce.session_id,
-      decision: held && decision.capture ? HELD : decision,
+      decision: heldOr(decision, held),
     };
   }
   for (const capture of result.captures) {

@@ -3,15 +3,15 @@ import {
   type CapturePaths,
   captureRules,
   decide,
-  HELD,
+  heldOr,
   identifyFiled,
+  judgedBy,
   otherFolders,
   placeOf,
   readHead,
   readSpool,
   readState,
   resolveLabels,
-  sharedLogHistory,
   stateFacts,
   uploaderRunning,
 } from "@seshi/capture";
@@ -161,13 +161,20 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
     judge: (state, agent, id, entry) => {
       const capture = loaded.get(agent);
       // Explore judges every recent session: logs are looked for only for one the state lacks.
-      const shared =
-        capture &&
-        sharedLogHistory(capture, host, state, entry ?? { agent, session_id: id, first_seen: "" }, {
-          locate: entry === undefined,
-        });
-      const view = shared?.state ?? state;
-      const subject = shared?.session ?? entry;
+      const {
+        state: view,
+        session: subject,
+        held,
+      } = capture
+        ? judgedBy(
+            capture,
+            host,
+            state,
+            entry,
+            entry ?? { agent, session_id: id, first_seen: "" },
+            { locate: entry === undefined },
+          )
+        : { state, session: entry, held: false };
       const folder = subject?.cwd ?? (entry ? undefined : cwd);
       const decision = decide(
         {
@@ -179,8 +186,7 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
         },
         host.platform,
       );
-      // Its own off, pause or exclusion is said first.
-      return shared?.unreadable && decision.capture ? HELD : decision;
+      return heldOr(decision, held);
     },
     // What a hook would leave out for the session, resolved as a hook does (with this
     // environment): the CLI config's labels and the repo's, limits included.

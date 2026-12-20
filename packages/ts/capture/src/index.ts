@@ -10,7 +10,9 @@ export { type FoldersRead, readFolders } from "./folders";
 export {
   HELD,
   type History,
+  heldOr,
   historyFacts,
+  judgedBy,
   keepHistory,
   type ScanCache,
   sessionHistory,
@@ -89,6 +91,7 @@ export {
   MAX_PAUSES,
   newSecret,
   otherFolders,
+  PEER,
   type Problem,
   pauseWindows,
   piAlias,

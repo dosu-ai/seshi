@@ -3,7 +3,9 @@ import {
   captureRules,
   currentSession,
   decide,
+  heldOr,
   otherFolders,
+  PEER,
   placeOf,
   readRecent,
   readState,
@@ -171,9 +173,9 @@ export async function run(ctx: CommandContext): Promise<number> {
     state: view,
     session: subject,
     held,
-  } = state && session && (agent === "pi" || agent === "omp")
+  } = state && session && PEER.has(agent)
     ? await (await import("./pi-status")).piStatus(state, host, agent, session)
-    : { state, session: known, held: undefined };
+    : { state, session: known, held: false };
   const cwd = editor
     ? (known?.cwd ?? (folders[0] as string))
     : (typeof payload.cwd === "string" && payload.cwd) ||
@@ -191,7 +193,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     },
     host.platform,
   );
-  const decision = held && judged.capture ? held : judged;
+  const decision = heldOr(judged, held);
   const line = statusLine({
     state,
     decision,

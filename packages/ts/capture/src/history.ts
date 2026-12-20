@@ -4,9 +4,10 @@
  * parents, read from their logs where the state has no record of them. */
 
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { dirname, isAbsolute, relative } from "node:path";
 import type { CaptureAgent, CaptureHost, TranscriptInfo } from "@seshi/kit";
+import { tryRealpath } from "./files";
 import { readFolders } from "./folders";
 import { placeOf } from "./place";
 import type { DecideInput, Decision } from "./rules";
@@ -14,6 +15,7 @@ import {
   aliasKey,
   type CaptureState,
   otherFolders,
+  PEER,
   type SessionState,
   seenIn,
   sessionKey,
@@ -101,7 +103,7 @@ export function sessionHistory(
     // that is in a folder the log below is in too (one both share), not another with its id.
     const other = aliasKey(agent.name, parent);
     const recorded = other ? state.sessions[other]?.path : undefined;
-    const alias = recorded && below && within(dirname(recorded), below) ? recorded : undefined;
+    const alias = recorded && below && inFolder(dirname(recorded), below) ? recorded : undefined;
     const before = found?.get(parent);
     // Its log where it is now: a recorded path the file has since moved from is no record of it.
     // Looked for last, so a check that may not look (`locate`) finds what one that does finds.
@@ -159,13 +161,9 @@ export function sharedLogHistory(
   host: CaptureHost,
   state: CaptureState,
   session: SessionState,
-  {
-    path,
-    locate = true,
-    found,
-  }: { path?: string; locate?: boolean; found?: ReadonlyMap<string, string> } = {},
+  { path, locate = true, found }: SharedLogOptions = {},
 ): History | undefined {
-  if (agent.name !== "pi" && agent.name !== "omp") return undefined;
+  if (!PEER.has(agent.name)) return undefined;
   const log =
     path ??
     (session.path && existsSync(session.path)
@@ -174,6 +172,38 @@ export function sharedLogHistory(
         ? agent.locate?.(session.session_id, host)
         : undefined);
   return sessionHistory(agent, host, state, session, log, undefined, { locate, found });
+}
+
+/** Where `sharedLogHistory` reads a session's log, and whether it looks for its parents'. */
+export interface SharedLogOptions {
+  path?: string;
+  locate?: boolean;
+  found?: ReadonlyMap<string, string>;
+}
+
+/** The state and entry a session is judged by (`decide`), as uploads judge it: its shared log
+ * history's (`sharedLogHistory`, read for `session`) where it has one, else `state` and `known`,
+ * the state's entry; `held` when that history cannot be read now (`heldOr`). */
+export function judgedBy(
+  agent: CaptureAgent,
+  host: CaptureHost,
+  state: CaptureState,
+  known: SessionState | undefined,
+  session: SessionState,
+  options?: SharedLogOptions,
+): { state: CaptureState; session: SessionState | undefined; held: boolean } {
+  const shared = sharedLogHistory(agent, host, state, session, options);
+  return {
+    state: shared?.state ?? state,
+    session: shared?.session ?? known,
+    held: shared?.unreadable ?? false,
+  };
+}
+
+/** `decision`, or `HELD` in its place when it captures a session whose history is `held`: its
+ * own off, pause or exclusion is said first. */
+export function heldOr(decision: Decision, held: boolean | undefined): Decision {
+  return held && decision.capture ? HELD : decision;
 }
 
 /** `known`, the state's entry, with the folder and parent a find or its log names where it lacks
@@ -239,14 +269,8 @@ function logInfo(
 }
 
 /** Whether `path` is in `dir` or a folder below it, through links too (as `piAlias` holds). */
-function within(dir: string, path: string): boolean {
-  const real = (at: string) => {
-    try {
-      return realpathSync(at);
-    } catch {
-      return at;
-    }
-  };
+function inFolder(dir: string, path: string): boolean {
+  const real = (at: string) => tryRealpath(at) ?? at;
   const inside = relative(real(dir), real(path));
   return !isAbsolute(inside) && !/^\.\.(?:[\\/]|$)/.test(inside);
 }
