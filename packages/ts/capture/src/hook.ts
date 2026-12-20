@@ -35,7 +35,8 @@ export interface HookRun {
   host: CaptureHost;
   paths: CapturePaths;
   now?: Date;
-  /** Another copy of seshi's hooks just made the same call: answer, but capture nothing again. */
+  /** Another copy of seshi's hooks just made the same call, and captured and answered it: do
+   * neither again (a handler that `blocks` still stops the message). */
   copy?: boolean;
 }
 
@@ -56,6 +57,10 @@ export interface HookOutcome {
   /** Where a tool's result was kept, for a captured session (`HookResult.toolResult`). */
   kept?: string;
 }
+
+/** What a copy of a blocking hook says for a `/session-capture off|on|share|unshare` the other
+ * copy carries out (and answers): it stops the message without doing it twice. */
+export const COPY_CARRIED_OUT = "Session Capture · done once, by another copy of seshi's hooks";
 
 /** A value as one shell word: single-quoted, with any single quote in it closed and escaped. */
 export function shellWord(value: string): string {
@@ -94,6 +99,15 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       ...result.traced,
       at: (run.now ?? new Date()).toISOString(),
     });
+  }
+  // Another copy of seshi's hooks captured and answered this call: only the local notes above,
+  // unless the answer also stops the person's message, which every copy must then give.
+  if (run.copy) {
+    if (!handler.blocks) return outcome;
+    if (result.request) {
+      outcome.said = COPY_CARRIED_OUT;
+      return outcome;
+    }
   }
   if (result.request) outcome.requested = result.request;
   if (result.say) outcome.said = result.say;
