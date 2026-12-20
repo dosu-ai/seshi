@@ -465,6 +465,31 @@ describe("assembleSpanParts", () => {
     ]);
   });
 
+  it("keeps each prompt an event logs, though one repeats the last one's words", () => {
+    const { records } = assemble([
+      part("p1", 0, 0, { input: [user("continue", 0)], input_event: "user_prompt" }),
+      part("tool", 1, 2, { tool: { name: "bash", call_id: "c1", args: "{}", result: "ok" } }),
+      part("p2", 3, 3, { input: [user("continue", 3)], input_event: "user_prompt" }),
+      part("reply", 4, 4, { output: [said("done", 4)] }),
+    ]);
+    expect(roles(records.slice(1))).toEqual([
+      "user:continue",
+      "assistant:c1",
+      "tool:ok",
+      "user:continue",
+      "assistant:done",
+    ]);
+  });
+
+  it("still takes an event's prompt for the one another kind of report gave", () => {
+    const { records } = assemble([
+      part("interaction", 0, 5, { input: [user("run the tests", 0)], input_event: "interaction" }),
+      part("event", 0, 0, { input: [user("run the tests", 0)], input_event: "user_prompt" }),
+      part("chat", 1, 2, { input: [user("run the tests", 0)] }),
+    ]);
+    expect(roles(records.slice(1))).toEqual(["user:run the tests"]);
+  });
+
   it("writes a tool span's call only when no message holds it", () => {
     const { records } = assemble([
       part("turn", 0, 10, { output: [call("held"), result("held", "from message")] }),

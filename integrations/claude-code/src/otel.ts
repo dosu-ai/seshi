@@ -264,6 +264,9 @@ export const claudeCodeAttributes: SpanAttributeMapper = {
         const prompt = promptOf(view, kind);
         if (prompt !== undefined) {
           out.input = [{ role: "user", content: prompt, timestamp: out.started_at }];
+          // A typed prompt is a new message; context an interaction adds may repeat.
+          if (kind === "user_prompt" || exported(a.string("user_prompt")) !== undefined)
+            out.input_event = kind;
         }
         break;
       }

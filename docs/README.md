@@ -60,6 +60,7 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 |---|---|
 | [Architecture diagram](architecture.svg) | End-to-end diagram covering laptop capture, the server pipeline, bucket storage, and readers. |
 | [Docker Compose kit](../deploy/compose/README.md) | Production Docker Compose setup with local volumes or object storage and automatic HTTPS via Caddy. |
+| [Docker Sandboxes kit](../deploy/sandbox/README.md) | Capture Claude Code and Codex running in `sbx` sandboxes, with examples and a guided demo. |
 | [OpenAPI specification](../spec/openapi.yaml) | Complete HTTP API schema, route by route. |
 | [Storage layout specification](../spec/layout.md) | Bucket object layout and invariants for direct readers. |
 | [Security policy](../SECURITY.md) | Security model, boundaries, and vulnerability reporting. |

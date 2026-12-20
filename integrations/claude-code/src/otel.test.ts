@@ -101,6 +101,22 @@ describe("Claude Code's events", () => {
     expect(callCost(call, OTLP_GENAI)).toBeCloseTo(callCost(hooked, "claude-code") ?? 0, 10);
   });
 
+  it("keep a prompt in the last one's words, with only a tool call between", () => {
+    type Logged = { attributes: { key: string; value: { stringValue?: string } }[] };
+    const request = json("events.otlp-logs.json");
+    const scope = request.resourceLogs[0].scopeLogs[0];
+    const named = (name: string): Logged =>
+      scope.logRecords.find((r: Logged) =>
+        r.attributes.some((a) => a.key === "event.name" && a.value.stringValue === name),
+      );
+    const start = BigInt(Date.UTC(2026, 10, 1)) * 1_000_000n;
+    scope.logRecords = [named("user_prompt"), named("tool_result"), named("user_prompt")].map(
+      (r, i) => ({ ...r, timeUnixNano: String(start + BigInt(i) * 60_000_000_000n) }),
+    );
+    const { records } = assemble(readLogsExportRequest(request).groups);
+    expect(records.filter((r) => r.role === "user")).toHaveLength(2);
+  });
+
   it("record the account and organization as claims", () => {
     const [span, group] = spansOf(logs("events"))[0] ?? [];
     if (!span || !group) throw new Error("no events");
@@ -155,6 +171,22 @@ describe("Claude Code's traces", () => {
       tool_call_id: "toolu_01Bash",
       content: expect.stringContaining("12 pass"),
     });
+  });
+
+  it("mark a typed prompt as a new message, but not context an interaction adds", () => {
+    const [group] = traces();
+    const interaction = group?.spans.find((s) => s.name === "claude_code.interaction");
+    if (!group || !interaction) throw new Error("no interaction span");
+    expect(adapter.normalize(interaction, group.resource).input_event).toBe("interaction");
+    const context = {
+      ...interaction,
+      attributes: (interaction.attributes ?? []).map((a) =>
+        a.key === "user_prompt" ? { ...a, key: "new_context" } : a,
+      ),
+    };
+    const part = adapter.normalize(context, group.resource);
+    expect(part.input).toHaveLength(1);
+    expect(part.input_event).toBeUndefined();
   });
 
   it("and events together say each thing once, each from the fuller report", () => {

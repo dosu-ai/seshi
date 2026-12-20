@@ -306,7 +306,7 @@ export class World {
    * scenario's Instance as `seshi`'s local sink does it. */
   private async sink(): Promise<SessionSink> {
     if (this.scenario.setup.mode === "local") return this.localSink();
-    const account = openAccount(this.context());
+    const account = await openAccount(this.context());
     const server = serverOf(account) as string;
     return httpSink({
       target: server,
@@ -373,7 +373,7 @@ export class World {
 
   /** One uploader pass, as `seshi daemon --once` makes it (the sweep included). */
   async pass(sweep = true): Promise<PassSummary> {
-    const account = openAccount(this.context());
+    const account = await openAccount(this.context());
     const paths = this.paths;
     const uploader = new Uploader({
       paths,
