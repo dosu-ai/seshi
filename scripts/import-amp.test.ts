@@ -340,3 +340,25 @@ it.skipIf(process.platform === "win32")(
     expect(uploads).toHaveLength(1);
   },
 );
+
+it.skipIf(process.platform === "win32")(
+  "remembers a thread it can't convert and retries it only after it grows",
+  async () => {
+    const { dir, pages, uploads, checkpoint, run } = sandbox();
+    const broken = JSON.parse(sample);
+    broken.messages.push({ messageId: 2, role: "user", content: [{ type: "new" }] });
+    writeFileSync(join(dir, first), JSON.stringify(broken));
+    pages.push(Response.json({ threads: [row(first, 2)], nextCursor: null }));
+    const failed = await run();
+    expect(failed.code).toBe(1);
+    expect(failed.err).toContain(`import-amp: ${first}: message 2, block 1`);
+    expect(failed.err).toContain("skipped until the thread grows");
+    expect(JSON.parse(readFileSync(checkpoint, "utf8")).threads).toEqual({ [first]: 2 });
+    pages.push(Response.json({ threads: [row(first, 2)] }));
+    const again = await run();
+    expect(again.code).toBe(0);
+    expect(JSON.parse(again.out)).toMatchObject({ skipped: 1, failed: 0 });
+    expect(readFileSync(join(dir, "calls"), "utf8")).toBe(`threads export ${first}\n`);
+    expect(uploads).toHaveLength(0);
+  },
+);

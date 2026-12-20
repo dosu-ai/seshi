@@ -21,6 +21,11 @@ export function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+/** An optional string field: undefined when missing, null or empty, never an error. */
+function optional(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
 function tokens(value: unknown, field: string): number {
   check(isCount(value), `invalid ${field}`);
   return value;
@@ -73,6 +78,8 @@ function stepsOf(messages: unknown[], api: boolean): AtifStep[] {
   // Calls from a finished turn must get a result. An interrupted turn can leave calls unanswered.
   const owed = new Set<string>();
   const calls = new Set<string>();
+  // Calls an interrupted turn cut off mid-stream. Amp may still record a result for them.
+  const cutOff = new Set<string>();
   const ids = new Set<string>();
   for (const [index, msg] of messages.entries()) {
     const at = `message ${index + 1}`;
@@ -141,7 +148,10 @@ function stepsOf(messages: unknown[], api: boolean): AtifStep[] {
         calls.add(call);
         const complete = isJsonObject(block.input) && block.complete !== false;
         // A call cut off mid-stream never ran.
-        if (interrupted && !complete) continue;
+        if (interrupted && !complete) {
+          cutOff.add(call);
+          continue;
+        }
         check(complete, `${where}: invalid or incomplete tool input`);
         pending.set(call, step);
         if (!interrupted) owed.add(call);
@@ -154,6 +164,7 @@ function stepsOf(messages: unknown[], api: boolean): AtifStep[] {
       } else if (role === "user" && block.type === "tool_result") {
         // Amp returns results as user blocks, sometimes out of call order.
         const call = name(block.toolUseID, `${where} toolUseID`);
+        if (cutOff.delete(call)) continue;
         const owner = pending.get(call);
         check(owner, `${where}: no pending call for tool result`);
         pending.delete(call);
@@ -179,7 +190,7 @@ function apiMessages(input: unknown): unknown[] {
   return pages.flatMap((page, index) => {
     check(isJsonObject(page) && Array.isArray(page.messages), `invalid messages page ${index + 1}`);
     if (index < pages.length - 1) name(page.nextCursor, `nextCursor on page ${index + 1}`);
-    else check(page.nextCursor === undefined, "incomplete thread: fetch the nextCursor page");
+    else check(page.nextCursor == null, "incomplete thread: fetch the nextCursor page");
     return page.messages;
   });
 }
@@ -190,7 +201,7 @@ export function ampUpload(thread: unknown, pages?: unknown): Upload {
   const id = name(thread.id, "thread id (use --thread-id for API messages)");
   const messages = pages === undefined ? thread.messages : apiMessages(pages);
   check(
-    Array.isArray(messages) && messages.length && thread.nextCursor === undefined,
+    Array.isArray(messages) && messages.length && thread.nextCursor == null,
     "expected a complete Amp export",
   );
   const initial = isJsonObject(thread.env) ? thread.env.initial : undefined;
@@ -203,7 +214,7 @@ export function ampUpload(thread: unknown, pages?: unknown): Upload {
     session_id: id,
     agent: {
       name: "amp",
-      version: version === undefined ? "unknown" : name(version, "clientVersion"),
+      version: optional(version) ?? "unknown",
       model_name: model,
     },
     steps,
@@ -219,17 +230,20 @@ export function ampUpload(thread: unknown, pages?: unknown): Upload {
     : Array.isArray(thread.repositories)
       ? thread.repositories[0]
       : undefined;
-  // Repository metadata is optional. Leave it off rather than fail the thread over it.
-  if (isJsonObject(repo) && typeof repo.url === "string" && repo.url.trim()) {
-    const label = repoLabel(normalizeRemote(repo.url));
+  // Metadata is optional. Leave a field off rather than fail the thread over it.
+  const url = isJsonObject(repo) ? optional(repo.url) : undefined;
+  if (isJsonObject(repo) && url) {
+    const label = repoLabel(normalizeRemote(url));
     if (label) upload.project = upload.repo = label;
-    if (repo.ref) upload.branch = name(repo.ref, "repository ref").replace(/^refs\/heads\//, "");
-    if (repo.sha) upload.commit = name(repo.sha, "repository sha");
+    const ref = optional(repo.ref);
+    const sha = optional(repo.sha);
+    if (ref) upload.branch = ref.replace(/^refs\/heads\//, "");
+    if (sha) upload.commit = sha;
   }
-  if (thread.creatorUserID !== undefined)
-    upload.labels = { "amp.creator": name(thread.creatorUserID, "creatorUserID") };
-  if (pages !== undefined && thread.parentThreadID !== undefined)
-    upload.parent_session_id = name(thread.parentThreadID, "parentThreadID");
+  const creator = optional(thread.creatorUserID);
+  if (creator) upload.labels = { "amp.creator": creator };
+  const parent = optional(thread.parentThreadID);
+  if (pages !== undefined && parent) upload.parent_session_id = parent;
   return upload;
 }
 

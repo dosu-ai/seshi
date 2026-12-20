@@ -17,7 +17,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { uptime } from "node:os";
 import { dirname } from "node:path";
 
 /** Create `dir` (and its parents), readable only by this user. */
@@ -216,12 +215,9 @@ export class LocalLock {
    * and locks with their own heartbeat keep their age-based expiry. */
   clearIfStale(staleMs: number, now: number): "held" | "gone" {
     try {
-      const written = statSync(this.path).mtimeMs;
-      if (now - written <= staleMs) return "held";
-      // A lock written before this boot names a pid that may now belong to another process.
+      if (now - statSync(this.path).mtimeMs <= staleMs) return "held";
       const owner = /^pid-(\d+)-/.exec(readFileSync(this.path, "utf8"));
-      const thisBoot = written >= Date.now() - uptime() * 1000;
-      if (owner && thisBoot && processAlive(Number(owner[1]))) return "held";
+      if (owner && processAlive(Number(owner[1]))) return "held";
       const aside = `${this.path}.${this.token}`;
       renameSync(this.path, aside);
       rmSync(aside, { force: true });

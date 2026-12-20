@@ -253,14 +253,46 @@ it("keeps what an interrupted turn said and drops calls that never ran", () => {
   ).toThrow(/unfinished assistant message/);
 });
 
-it("leaves off repository metadata it can't read instead of failing", () => {
+it("leaves off metadata it can't read instead of failing", () => {
   const upload = ampUpload({
     id: "T-1",
-    env: { initial: { trees: [{ repository: { ref: "refs/heads/main" } }] } },
+    creatorUserID: null,
+    env: {
+      initial: {
+        trees: [{ repository: { ref: "refs/heads/main" } }],
+        platform: { clientVersion: null },
+      },
+    },
     messages: [prompt],
   });
   expect(upload).not.toHaveProperty("repo");
   expect(upload).not.toHaveProperty("branch");
+  expect(upload).not.toHaveProperty("labels");
+  expect(JSON.parse(upload.transcript).agent.version).toBe("unknown");
+  const repository = { url: "https://github.com/org/repo", ref: null, sha: null };
+  const withRepo = ampUpload(
+    { id: "T-1", repositories: [repository] },
+    { messages: [{ ...prompt, messageID: "1" }], nextCursor: null },
+  );
+  expect(withRepo).toMatchObject({ repo: "github.com/org/repo" });
+  expect(withRepo).not.toHaveProperty("branch");
+});
+
+it("drops a result Amp records for a call the interrupted turn cut off", () => {
+  const { transcript } = ampUpload({
+    id: "T-1",
+    messages: [
+      prompt,
+      {
+        ...calls,
+        state: { type: "cancelled" },
+        content: [{ type: "tool_use", id: "a", name: "read", input: {}, complete: false }],
+      },
+      { messageId: 3, role: "user", content: [{ ...success, run: { status: "cancelled" } }] },
+    ],
+  });
+  // The turn said nothing and ran nothing, so only the prompt remains.
+  expect(JSON.parse(transcript).steps).toMatchObject([{ source: "user" }]);
 });
 
 it("refuses partial or overlapping pages", () => {

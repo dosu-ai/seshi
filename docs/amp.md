@@ -77,7 +77,8 @@ because threads can move between pages while you read them.
 The script saves only a version and per-thread message counts in `state/seshi/amp-sync.json` under
 the sandbox directory. It replaces this private file atomically after each completed submission.
 Two syncs can't run at once in the same sandbox: a run holds `amp-sync.json.~lock` until it
-exits. A lock left by a run that was killed, or from before the last boot, is cleared. Resetting the sandbox clears the checkpoint
+exits. A lock whose process is gone is cleared. If a restart reused that process ID, delete
+the lock yourself while sync is stopped. Resetting the sandbox clears the checkpoint
 along with the sessions. If you lose only the checkpoint, the next sync resends full exports.
 Seshi recognizes [retries and continuations](server.md#post-v1sessions).
 
@@ -91,7 +92,9 @@ Seshi recognizes [retries and continuations](server.md#post-v1sessions).
 | `conflict` | The count shrank or Seshi refused a rewrite of stored history. Sync never replaces a session. |
 | `failed` | The CLI export, conversion or upload failed. A finished turn with an unanswered tool call or a message still streaming can cause this. |
 
-Failures and conflicts leave that thread's checkpoint unchanged and cause a nonzero exit.
+Failures and conflicts cause a nonzero exit. They leave that thread's checkpoint unchanged,
+except when the export can't be converted: converting it again would fail the same way, so
+sync remembers that count and tries again when the thread grows.
 Each one prints the thread ID and a short reason on stderr, without transcript text.
 If there are no counts, check the token, `amp` on `PATH`, the checkpoint and
 `bun run seshi local --dir "$HOME/.seshi-amp/store" status`. A malformed checkpoint stops

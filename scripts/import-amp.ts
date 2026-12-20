@@ -50,7 +50,7 @@ async function listThreads(token: string) {
       threads.set(row.id, { count: row.stats.messageCount, busy });
     }
     const cursor = page.nextCursor;
-    if (cursor === undefined) return threads;
+    if (cursor === undefined || cursor === null) return threads;
     if (typeof cursor !== "string" || !cursor || cursors.has(cursor))
       throw new Error("invalid cursor");
     cursors.add(cursor);
@@ -164,9 +164,15 @@ try {
       if (error instanceof SessionConflict) {
         counts.conflict++;
         report(expected, "seshi refused a rewrite of stored history");
+      } else if (error instanceof AmpFormatError) {
+        // Converting the same export again fails the same way. Sync remembers this count
+        // and tries again when the thread grows, instead of failing every run.
+        counts.failed++;
+        report(expected, `${error.message}; skipped until the thread grows`);
+        return "unreadable" as const;
       } else {
         counts.failed++;
-        report(expected, error instanceof AmpFormatError ? error.message : step);
+        report(expected, step);
       }
       return false;
     }
