@@ -41,7 +41,7 @@ import {
   normalCommandLine,
   traceparentId,
 } from "@seshi/kit";
-import { type Account, openAccount } from "../account/account";
+import { type Account, inspectAccount } from "../account/account";
 import { allCaptureAgents, CAPTURE_AGENTS, captureAgent } from "../capture-agents";
 import {
   readCliText,
@@ -169,7 +169,7 @@ export function parseCaptureArgs(argv: readonly string[]): Args | string {
 
 function accountOrNone(ctx: CommandContext): Account | undefined {
   try {
-    return openAccount(ctx);
+    return inspectAccount(ctx);
   } catch {
     return undefined;
   }
@@ -1333,7 +1333,7 @@ async function toggle(
   if (args.session !== undefined || args.agent !== undefined) {
     return toggleSession(ctx, json, args, which, style);
   }
-  const account = openAccount(ctx);
+  const account = inspectAccount(ctx);
   const text = readCliText(account.cliFile);
   if (args.path !== undefined) {
     const folder = resolve(expandTilde(args.path, account.home));

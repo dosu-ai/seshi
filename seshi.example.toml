@@ -15,9 +15,12 @@ listen = ":7200"
 url = "s3://acme-sessions/prod"
 region = "us-east-1"
 
-[store.credentials]
-access_key_id = { env = "AWS_ACCESS_KEY_ID" }
-secret_access_key = { file = "/run/secrets/bucket-secret-key" }
+# On AWS, leave this out: seshi uses the ECS task role, EKS Pod Identity or the EC2 instance
+# profile (IMDSv2), or AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY when set. Set it for R2,
+# MinIO, Backblaze, Wasabi and other S3-compatible services.
+# [store.credentials]
+# access_key_id = { env = "AWS_ACCESS_KEY_ID" }
+# secret_access_key = { file = "/run/secrets/bucket-secret-key" }
 
 # On Azure, a container instead (no credentials: AKS workload identity, or AZURE_STORAGE_KEY):
 # [store]

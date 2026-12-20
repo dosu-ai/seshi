@@ -37,7 +37,8 @@ export function starterConfig(url: string, region?: string): string {
     ...(url.startsWith("file://")
       ? []
       : [
-          "# Bucket credentials come from the environment (AWS_*, workload identity) unless set here:",
+          "# Bucket credentials come from the environment (AWS_* keys, or the ECS task role,",
+          "# EKS Pod Identity, EC2 instance profile, or GCP/Azure workload identity) unless set here:",
           "# [store.credentials]",
           '# access_key_id = { env = "AWS_ACCESS_KEY_ID" }',
           '# secret_access_key = { env = "AWS_SECRET_ACCESS_KEY" }',

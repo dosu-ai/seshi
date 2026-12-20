@@ -120,9 +120,9 @@ To let a coding agent list, search, read and query those sessions itself, add se
 
 There are two modes.
 
-**1. Server (recommended).** One server holds the bucket's keys; laptops hold only a revocable
-Seshi credential. It adds identity-provider sign-in, redaction a laptop cannot skip, one shared
-search index, and the OpenTelemetry, Datadog and S3 sources.
+**1. Server (recommended).** One server holds the bucket's access (an IAM role or keys); laptops
+hold only a revocable Seshi credential. It adds identity-provider sign-in, redaction a laptop
+cannot skip, one shared search index, and the OpenTelemetry, Datadog and S3 sources.
 
 ```sh
 # on the server: writes a starter seshi.toml naming the bucket, then prints the first admin
@@ -146,7 +146,8 @@ curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh 
 The container image is `ghcr.io/dosu-ai/seshi` ([docs/server.md](docs/server.md#deploying)):
 [deploy/compose/](deploy/compose/README.md) runs it with Docker Compose, and the Helm chart
 [`oci://ghcr.io/dosu-ai/charts/seshi`](deploy/helm/seshi)
-runs it on Kubernetes.
+runs it on Kubernetes. For agents that run in Docker Sandboxes,
+[deploy/sandbox/](deploy/sandbox/README.md) is a kit that captures them there.
 
 **2. Serverless.** Nothing to run: each laptop runs the pipeline and writes its own folder of a
 shared bucket with its own key. Use it when the team trusts its laptops

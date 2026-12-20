@@ -252,7 +252,7 @@ async function serverlessSync(
   }
   const { openAccount } = await import("../account/account");
   const { serverlessRecords } = await import("../serverless/open");
-  const account = openAccount(ctx);
+  const account = await openAccount(ctx);
   const records = serverlessRecords(account.cli, account.env, account.home);
   if (sub === "prune") {
     const { pruneRecords } = await import("@seshi/store");

@@ -79,7 +79,7 @@ export function smokeEnv(
   env.XDG_STATE_HOME = join(dir, "state");
   env.LOCALAPPDATA = join(dir, "localappdata");
   env.NO_COLOR = "1";
-  if (keychain === "off") env.SESHI_KEYCHAIN = "false";
+  env.SESHI_KEYCHAIN = keychain === "off" ? "false" : "true";
   return env;
 }
 
@@ -322,6 +322,7 @@ export async function smoke(options: SmokeOptions): Promise<SmokeResult> {
       // and ask this runtime's keychain directly.
       const said = (r: Ran) =>
         `exit ${r.code}, stdout ${JSON.stringify(r.out.slice(0, 200))}, stderr ${JSON.stringify(r.err.slice(0, 300))}`;
+      if (keychain === "off") throw new Error(`login --key - failed (${said(login)})`);
       const noKeychain = { ...env, SESHI_KEYCHAIN: "false" };
       const argKeychain = await run([...loginArgs, "--key", orgKey]);
       const stdinFile = await run([...loginArgs, "--key", "-"], `${orgKey}\n`, noKeychain);
