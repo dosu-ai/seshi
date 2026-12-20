@@ -146,7 +146,7 @@ seshi init --serverless --url s3://<bucket>/<prefix> --region <region> --owner <
 
 Ask for `<name>` (email or username; lowercased automatically) because non-interactive `init` does not guess owner names.
 
-When run without a TTY, `seshi init` relies on ambient cloud credentials (`AWS_*`, AWS profile, `R2_*`, `AZURE_STORAGE_*`, or `gcloud auth application-default login` for `gs://`). If the developer prefers storing a static key in the OS keychain, ask them to run the `seshi init` command directly in their own terminal so it prompts securely. `init` runs a conditional-write storage test and exits `3` if the store is unsupported.
+When run without a TTY, `seshi init` relies on ambient cloud credentials (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, `S3_*`, ECS/EKS Pod Identity/EC2 IAM roles on AWS, `R2_*`, `AZURE_STORAGE_*`, or `gcloud auth application-default login` for `gs://`; `AWS_PROFILE` is not supported yet). If the developer prefers storing a static key in the CLI credential store (`credentials.json`, mode `0600` by default, or the OS keychain if enabled), ask them to run the `seshi init` command directly in their own terminal so it prompts securely. `init` runs a conditional-write storage test and exits `3` if the store is unsupported.
 
 Proceed to [Step 4](#4-wire-in-the-agents).
 
@@ -298,7 +298,7 @@ Ask the developer to either run `seshi login --server <url>` in their own termin
 seshi login --server https://<server> --key - --user <email> --json < ~/seshi-org-key
 ```
 
-Offer to delete `~/seshi-org-key` afterward since Seshi stores the key in the OS keychain.
+Offer to delete `~/seshi-org-key` afterward since Seshi stores the key in `credentials.json` (mode `0600`) by default, or in the OS keychain if enabled.
 
 ### Serverless bucket
 

@@ -25,7 +25,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     return helpOrUsageError(ctx, json, "give --server or --all, not both", USAGE);
   }
   try {
-    const account = openAccount(ctx);
+    const account = await openAccount(ctx);
     const style = await styleFor(ctx, { json, theme: account.cli.theme });
     let servers: string[];
     if (values.all) servers = account.logins.list().map((p) => p.server);
@@ -48,7 +48,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     }[] = [];
     for (const server of servers) {
       const profile = account.logins.get(server);
-      const removed = await account.logins.remove(server);
+      const removed = await account.logins.remove(server, (line) => ctx.stderr(line));
       results.push({
         server,
         signed_out: removed,

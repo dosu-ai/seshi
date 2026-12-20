@@ -72,15 +72,16 @@ describe("logins (F8.2)", () => {
   });
 
   it("forgets everything of a server on remove, and keeps the machine id", async () => {
-    const machine = logins.machineId();
+    const machine = await logins.machineId();
     expect(machine).toMatch(/^m-[0-9a-f]{24}$/);
     await logins.save(base, { session: "jwt", device: "d" });
     await logins.save({ ...base, server: "https://other.test" }, { token: "t" });
     expect(await logins.remove(base.server)).toBe(true);
     expect(await logins.remove(base.server)).toBe(false);
+    expect(await logins.update(base.server, {}, { session: "late renewal" })).toBeUndefined();
     expect(logins.get(base.server)).toBeUndefined();
     expect(logins.list().map((p) => p.server)).toEqual(["https://other.test"]);
     expect([...secrets.values.keys()]).toEqual(["https://other.test token"]);
-    expect(new Logins(dir, secrets).machineId()).toBe(machine);
+    expect(await new Logins(dir, secrets).machineId()).toBe(machine);
   });
 });

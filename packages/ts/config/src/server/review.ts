@@ -11,6 +11,7 @@ export const PROVIDERS = [
   "typesafe",
   "openai-decisions",
   "gemini-decisions",
+  "openrouter-decisions",
 ] as const;
 export type ReviewProvider = (typeof PROVIDERS)[number];
 
@@ -20,6 +21,7 @@ export const BUILT_PROVIDERS: readonly ReviewProvider[] = [
   "typesafe",
   "openai-decisions",
   "gemini-decisions",
+  "openrouter-decisions",
 ];
 
 /** Decision models: they answer the decision step with probabilities and write no text, so
@@ -28,6 +30,7 @@ export const DECISION_PROVIDERS: readonly ReviewProvider[] = [
   "typesafe",
   "openai-decisions",
   "gemini-decisions",
+  "openrouter-decisions",
 ];
 
 export function decidesOnly(provider: ReviewProvider): boolean {
@@ -37,11 +40,16 @@ export function decidesOnly(provider: ReviewProvider): boolean {
 export const DEFAULT_REVIEW_MODEL = "claude-haiku-5-5";
 
 /** Each provider's model when a step names none; a provider not listed needs a model. */
+/** The one model openrouter-decisions was evaluated with: its part size and thresholds are
+ * tuned for it. */
+export const RAVEN_MODEL = "langchain/raven-1";
+
 export const DEFAULT_MODELS: Readonly<Partial<Record<ReviewProvider, string>>> = {
   anthropic: DEFAULT_REVIEW_MODEL,
   typesafe: "jev-latest",
   "openai-decisions": "gpt-6-luna",
   "gemini-decisions": "gemini-decision-2",
+  "openrouter-decisions": RAVEN_MODEL,
 };
 
 export const DEFAULT_BASE_URLS: Readonly<Partial<Record<ReviewProvider, string>>> = {
@@ -50,6 +58,7 @@ export const DEFAULT_BASE_URLS: Readonly<Partial<Record<ReviewProvider, string>>
   typesafe: "https://api.typesafe.ai",
   "openai-decisions": "https://api.openai.com/v1",
   "gemini-decisions": "https://generativelanguage.googleapis.com/v1beta",
+  "openrouter-decisions": "https://openrouter.ai/api/v1",
 };
 
 /** Where a decision model's scores become a label (F3.1): drop at `drop` or above, else redact
@@ -66,11 +75,15 @@ export interface Thresholds {
  * confidence, so its redact threshold is high, and its drop threshold sits just above it.
  * Gemini's values were set on Gemini Decision 1 and rechecked on Gemini Decision 2, which
  * scored true drops well above 0.75 and everything else well below 0.5 (docs/model-review.md).
+ * raven-1 (openrouter-decisions) was tuned on the synthetic set in
+ * packages/ts/review/testdata/decision-eval: drop at 0.7 caught more drops than 0.75 with no more
+ * false drops (docs/model-review.md).
  * A likely drop below the drop threshold is still redacted, never allowed. */
 export const DEFAULT_THRESHOLDS: Readonly<Partial<Record<ReviewProvider, Thresholds>>> = {
   typesafe: { drop: 0.85, redact: 0.5 },
   "openai-decisions": { drop: 0.91, redact: 0.9 },
   "gemini-decisions": { drop: 0.75, redact: 0.5 },
+  "openrouter-decisions": { drop: 0.7, redact: 0.5 },
 };
 
 /** A decision model's call is fast; a hung one should fail over to a retry sooner. */
@@ -82,6 +95,10 @@ export const DEFAULT_LONG_CONTEXT_TIMEOUT_MS = 30_000;
 /** Record text per call to Jev without long context: its default limit is 32k tokens a
  * question, and 40,000 characters stayed under it on the densest parts measured. */
 export const TYPESAFE_SHORT_CONTEXT_CHARS = 40_000;
+
+/** Record text per call to openrouter-decisions (about 125k tokens): raven-1 leaked no needle in
+ * parts up to 525,000 characters and leaked at 700,000. */
+export const OPENROUTER_PART_CHARS = 400_000;
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
@@ -202,7 +219,7 @@ const policyBase = z.strictObject({
     .min(1_000)
     .optional()
     .describe(
-      `Record text per model call; a longer envelope is split by turn (F3.7). ${DEFAULT_MAX_INPUT_CHARS} by default, ${TYPESAFE_SHORT_CONTEXT_CHARS} for typesafe unless long_context = true.`,
+      `Record text per model call; a longer envelope is split by turn (F3.7). ${DEFAULT_MAX_INPUT_CHARS} by default, ${TYPESAFE_SHORT_CONTEXT_CHARS} for typesafe unless long_context = true, ${OPENROUTER_PART_CHARS} for openrouter-decisions with ${RAVEN_MODEL}.`,
     ),
   drop_when: z
     .array(z.string().trim().regex(/\S/, "not blank"))
@@ -278,7 +295,16 @@ export function maxInputCharsOf(policy: ReviewPolicy): number {
   if (policy.max_input_chars !== undefined) return policy.max_input_chars;
   const d = policy.decision;
   if (d.provider === "typesafe" && d.long_context !== true) return TYPESAFE_SHORT_CONTEXT_CHARS;
+  if (d.provider === "openrouter-decisions" && (d.model ?? RAVEN_MODEL) === RAVEN_MODEL) {
+    return OPENROUTER_PART_CHARS;
+  }
   return DEFAULT_MAX_INPUT_CHARS;
+}
+
+/** Record text per redactor call: the policy's, else the default, so a decision model's longer
+ * default parts are split again before the redactor sees them. */
+export function redactorInputCharsOf(policy: ReviewPolicy): number {
+  return policy.max_input_chars ?? DEFAULT_MAX_INPUT_CHARS;
 }
 
 /** The prompt files review policies read: what `server.watch_config` watches besides the

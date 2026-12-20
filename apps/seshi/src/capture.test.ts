@@ -191,6 +191,25 @@ describe("service entries", () => {
     expect(launchdPlist(["/opt/seshi"], "/l")).not.toContain("EnvironmentVariables");
   });
 
+  it("carries the variables pi, Devin and OpenCode find their sessions by", async () => {
+    const env = {
+      XDG_DATA_HOME: "/home/a/data",
+      PI_CODING_AGENT_DIR: "/home/a/pi",
+      PI_CODING_AGENT_SESSION_DIR: "/home/a/pi-sessions",
+      DEVIN_SESSIONS_DIR: "/home/a/devin",
+      OPENCODE_DB: "/home/a/opencode.db",
+    };
+    const unit = readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    for (const [name, value] of Object.entries(env)) {
+      expect(unit).toContain(`Environment="${name}=${value}"\n`);
+    }
+    // Windows: a task carries nothing, so each is named; OpenCode reads XDG_DATA_HOME there too.
+    const windows = await installService({ ...context("win32"), env });
+    expect(windows.notes).toEqual(
+      Object.keys(env).map((name) => expect.stringMatching(new RegExp(`^${name} is set here`))),
+    );
+  });
+
   it("installs and removes a launchd agent", async () => {
     const report = await installService(context("darwin"));
     expect(report).toMatchObject({ changed: true, problems: [] });
@@ -206,11 +225,21 @@ describe("service entries", () => {
     expect(existsSync(report.entry)).toBe(false);
   });
 
+  it("installs a systemd user unit and restarts it, so a reinstall takes effect", async () => {
+    await installService(context("linux"));
+    expect(calls).toEqual([
+      ["systemctl", "--user", "daemon-reload"],
+      ["systemctl", "--user", "enable", "seshi-uploader.service"],
+      ["systemctl", "--user", "restart", "seshi-uploader.service"],
+    ]);
+  });
+
   it("installs and removes a systemd user unit, reporting a failed command", async () => {
     const report = await installService(context("linux", 1));
     expect(report.problems).toEqual([
       "systemctl --user daemon-reload exited 1: boom",
-      "systemctl --user enable --now seshi-uploader.service exited 1: boom",
+      "systemctl --user enable seshi-uploader.service exited 1: boom",
+      "systemctl --user restart seshi-uploader.service exited 1: boom",
     ]);
     expect(existsSync(join(home, ".config", "systemd", "user", "seshi-uploader.service"))).toBe(
       true,
@@ -278,6 +307,7 @@ describe("a running uploader", () => {
               server: "https://s.example",
               mode: "oidc",
               session: { issued_at: expires, expires_at: expires },
+              generation: `renewed-${expires}`,
               signed_in_at: "2026-12-01T00:00:00Z",
             },
           },

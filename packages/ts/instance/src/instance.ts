@@ -487,7 +487,10 @@ export class Instance {
   private sqlService(config: ServerConfig, parts: InstanceParts, search: SearchService) {
     let worker: ReturnType<typeof sqlWorkerEnv>;
     try {
-      worker = sqlWorkerEnv(config, this.deployment, parts.env ?? process.env);
+      worker = sqlWorkerEnv(config, this.deployment, parts.env ?? process.env, {
+        ...(parts.fetch ? { fetch: parts.fetch } : {}),
+        now: this.now,
+      });
     } catch (err) {
       throw new InstanceError(message(err), { cause: err });
     }

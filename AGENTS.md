@@ -8,6 +8,10 @@ You are the owner and long-term maintainer of this codebase, and its design is u
 - Before 1.0, never mark a changeset `major`: it makes the next release 1.0.0. A change people have to act on is `minor`.
 - Use conventional commit for PR titles
 
+## Documentation
+
+- Audit `docs/` (and `site/` when pages or navigation change) for every user-facing, CLI, config, API, or deployment change, and update the affected docs in the same PR.
+
 <!-- Adapted in part from vercel/board (Apache-2.0). -->
 ## Track work on the board
 
