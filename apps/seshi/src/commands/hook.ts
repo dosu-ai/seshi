@@ -95,16 +95,14 @@ async function hook(
   const handler = hookHandler(agent, event);
   // A plugin's copy of this hook and install's can both run: the agent shows what each prints,
   // so the second says nothing, and captures nothing again.
-  const once = handler?.repeatable
-    ? { copy: false, done: () => {} }
-    : claimHook(paths, agentName, event, text, payload);
-  if (once.copy) {
+  const once = handler?.repeatable ? undefined : claimHook(paths, agentName, event, text, payload);
+  if (once?.copy) {
     log(
       "the same call ran moments ago from another copy of seshi's hooks; captured and answered once",
     );
   }
   try {
-    const outcome = await runHook({ agent, event, payload, host, paths, copy: once.copy });
+    const outcome = await runHook({ agent, event, payload, host, paths, copy: once?.copy });
     if (outcome.ignored) log(outcome.ignored);
     for (const problem of outcome.problems ?? []) log(problem);
     const reply = (message: string) =>
@@ -114,7 +112,7 @@ async function hook(
     if (outcome.requested) reply(await carryOut(ctx, agentName, outcome.requested));
     if (outcome.spooled.length > 0) await startUploader(ctx, paths);
   } finally {
-    once.done();
+    once?.done();
   }
 }
 

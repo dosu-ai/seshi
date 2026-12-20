@@ -69,18 +69,8 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
   if (!handler) {
     return { spooled: [], skipped: [], ignored: `${run.agent.name} has no '${run.event}' hook` };
   }
-  const parsed = handler.parse(run.payload, run.host);
-  if (parsed.ignored) return { spooled: [], skipped: [], ignored: parsed.ignored };
-  const result = run.copy
-    ? {
-        ...parsed,
-        captures: [],
-        toolResult: undefined,
-        announce: undefined,
-        request: undefined,
-        say: undefined,
-      }
-    : parsed;
+  const result = handler.parse(run.payload, run.host);
+  if (result.ignored) return { spooled: [], skipped: [], ignored: result.ignored };
   const outcome: HookOutcome = { spooled: [], skipped: [] };
   if (result.exportEnv) {
     const lines = Object.entries(result.exportEnv.vars)
@@ -104,6 +94,8 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       at: (run.now ?? new Date()).toISOString(),
     });
   }
+  // Another copy of seshi's hooks captured and answered this call: only the local notes above.
+  if (run.copy) return outcome;
   if (result.request) outcome.requested = result.request;
   if (result.say) outcome.said = result.say;
   if (result.captures.length === 0 && !result.announce && !result.toolResult) return outcome;

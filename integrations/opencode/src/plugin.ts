@@ -104,17 +104,14 @@ const server = async ({ client }) => {
           JSON.stringify({ session_id: info.id, cwd: info.directory }),
         ).then((run) => {
           if (starts.get(info.id) !== start) return;
-          const said = messages(run.stdout);
-          // Silence: another copy of this plugin was answered (seshi answers one), or seshi is
-          // missing. Not taken to mean captured.
-          if (said.length === 0) notCaptured.add(info.id);
-          for (const message of said) {
+          starts.delete(info.id);
+          // Silence (another copy of this plugin was answered, as seshi answers one, or seshi is
+          // missing) leaves the session off: it is not taken to mean captured.
+          for (const message of messages(run.stdout)) {
             heard(info.id, message);
             // The TUI may never answer. Idle waits only for the decision.
             void toast(message);
           }
-        }).finally(() => {
-          if (starts.get(info.id) === start) starts.delete(info.id);
         });
         starts.set(info.id, start);
         return;

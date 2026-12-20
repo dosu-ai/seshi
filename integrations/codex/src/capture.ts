@@ -11,13 +11,14 @@
  * also swept (F9.2), which catches turns that end without a notification. The plugin in
  * `plugin/` captures on lifecycle hooks instead, since a plugin can't set `notify`. */
 
-import { closeSync, existsSync, openSync, readdirSync, readSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
   applyFileChanges,
   type CaptureAgent,
   type CaptureHost,
   captureCommandPrompt,
+  claudeStyleHooks,
   commandLine,
   expandTilde,
   type FileChange,
@@ -38,6 +39,7 @@ import {
   plannedJson,
   plannedText,
   planSkill,
+  readHead,
   readJsonConfig,
   readTextFile,
   removeSkill,
@@ -56,19 +58,6 @@ export function codexDir(host: CaptureHost): string {
   return configured ? expandTilde(configured, host.home) : join(host.home, ".codex");
 }
 
-function threadCapture(payload: unknown, event: string): HookCapture {
-  const object = payloadObject(payload, AGENT);
-  const session = stringField(object, "session_id");
-  if (!session) throw new Error(`${AGENT}: ${event} has no session_id`);
-  const path = stringField(object, "transcript_path");
-  const cwd = stringField(object, "cwd");
-  return {
-    session_id: session,
-    ...(path ? { transcript_path: path } : {}),
-    ...(cwd ? { cwd } : {}),
-  };
-}
-
 /** The thread a rollout's file name ends in (`rollout-<time>-<thread id>.jsonl`). */
 function rolloutThread(path: string | undefined): string | undefined {
   const name = path ? basename(path) : "";
@@ -76,17 +65,21 @@ function rolloutThread(path: string | undefined): string | undefined {
 }
 
 /** Enough of a rollout for its `session_meta` line, often 20-30 KB. */
-function readStart(path: string, bytes = 256 * 1024): string {
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, "r");
-    const buffer = Buffer.alloc(bytes);
-    return buffer.subarray(0, readSync(fd, buffer, 0, bytes, 0)).toString("utf8");
-  } catch {
-    return "";
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
+const ROLLOUT_HEAD_BYTES = 256 * 1024;
+
+/** A subagent's parent: its own rollout's say first, then the rollout of the session that
+ * started it (`above`), then the main session as a stand-in. */
+function subagentParent(
+  thread: string,
+  own: TranscriptInfo | null,
+  above: string | undefined,
+  root: string | undefined,
+): Pick<HookCapture, "parent_session_id" | "parent_stand_in"> {
+  if (own?.session_id === thread && own.parent_session_id)
+    return { parent_session_id: own.parent_session_id };
+  if (above && above !== thread) return { parent_session_id: above };
+  if (root && root !== thread) return { parent_session_id: root, parent_stand_in: true };
+  return {};
 }
 
 export const CODEX_HOOKS: readonly HookHandler[] = [
@@ -104,7 +97,7 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
   },
   // The plugin's capture hooks, since a plugin can't set notify. Codex runs SubagentStop, not
   // Stop, for a subagent; SessionEnd catches an interrupted last turn before the next sweep.
-  { event: "Stop", parse: (payload) => ({ captures: [threadCapture(payload, "Stop")] }) },
+  ...claudeStyleHooks({ agent: AGENT, events: { Stop: "turn", SessionEnd: "end" } }),
   {
     event: "SubagentStop",
     parse(payload, host) {
@@ -120,27 +113,18 @@ export const CODEX_HOOKS: readonly HookHandler[] = [
       // rollout is `transcript_path`, the main session's for a subagent it started. The
       // subagent's own rollout says best, then that; with neither, the main session is a
       // stand-in.
-      const own = identifyRollout(path, readStart(path));
-      const root = stringField(object, "session_id");
-      const above = rolloutThread(stringField(object, "transcript_path"));
-      const parent =
-        own?.session_id === thread && own.parent_session_id
-          ? { parent_session_id: own.parent_session_id }
-          : above && above !== thread
-            ? { parent_session_id: above }
-            : root && root !== thread
-              ? { parent_session_id: root, parent_stand_in: true as const }
-              : {};
+      const parent = subagentParent(
+        thread,
+        identifyRollout(path, readHead(path, ROLLOUT_HEAD_BYTES)),
+        rolloutThread(stringField(object, "transcript_path")),
+        stringField(object, "session_id"),
+      );
       return {
         captures: [
           { session_id: thread, transcript_path: path, ...(cwd ? { cwd } : {}), ...parent },
         ],
       };
     },
-  },
-  {
-    event: "SessionEnd",
-    parse: (payload) => ({ captures: [{ ...threadCapture(payload, "SessionEnd"), final: true }] }),
   },
   {
     // Codex's lifecycle hook (hooks.json): nothing to upload yet, but the notice of whether

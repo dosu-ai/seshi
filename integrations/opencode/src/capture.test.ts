@@ -406,21 +406,22 @@ describe("seshi capture install opencode", () => {
  * session was turned on elsewhere (the TUI plugin, the CLI), and a "quiet" one that it answers
  * no SessionStart (another copy of the plugin had the answer). */
 const PLUGIN_SESHI = `
-const { appendFileSync } = require("node:fs");
+const { appendFileSync, existsSync, writeFileSync } = require("node:fs");
+const { join } = require("node:path");
 let input = "";
 process.stdin.on("data", (c) => (input += c));
 process.stdin.on("end", () => {
   const args = process.argv.slice(2);
   appendFileSync(process.env.FAKE_SESHI_LOG, JSON.stringify({ args, input, inherited: process.env.SESHI_SESSION_ID ?? null }) + "\\n");
-  const quiet = require("node:fs").existsSync(require("node:path").join(process.env.FAKE_SESHI_LOG, "..", "quiet"));
-  const gate = require("node:path").join(process.env.FAKE_SESHI_LOG, "..", "delay-start");
-  if (args[2] === "SessionStart" && require("node:fs").existsSync(gate)) {
+  const quiet = existsSync(join(process.env.FAKE_SESHI_LOG, "..", "quiet"));
+  const gate = join(process.env.FAKE_SESHI_LOG, "..", "delay-start");
+  if (args[2] === "SessionStart" && existsSync(gate)) {
     const end = Date.now()+5000;
     const timer=setInterval(()=>{
-      if (Date.now()<end && !require("node:fs").existsSync(gate+".release")) return;
+      if (Date.now()<end && !existsSync(gate+".release")) return;
       clearInterval(timer);
       process.stdout.write(JSON.stringify({message:"Session Capture ◉"})+"\\n");
-      require("node:fs").writeFileSync(gate+".done","");
+      writeFileSync(gate+".done","");
     },10);
     return;
   }
@@ -428,7 +429,7 @@ process.stdin.on("end", () => {
   if (args[2] === "Command") process.stdout.write(JSON.stringify({ message: "Session Capture ⏸ · turned off for this session" }) + "\\n");
   // Turned on elsewhere (the TUI plugin, the CLI) once an "on" file is beside the log.
   if (args[0] === "statusline") {
-    const on = require("node:fs").existsSync(require("node:path").join(process.env.FAKE_SESHI_LOG, "..", "on"));
+    const on = existsSync(join(process.env.FAKE_SESHI_LOG, "..", "on"));
     process.stdout.write(on ? "Session Capture ◉\\n" : "Session Capture ⏸ · turned off for this session\\n");
   }
 });
