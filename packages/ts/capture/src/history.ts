@@ -7,16 +7,8 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { readFolders } from "./folders";
-import { placeOf } from "./place";
-import type { DecideInput } from "./rules";
-import {
-  type CaptureState,
-  otherFolders,
-  type SessionState,
-  seenIn,
-  sessionKey,
-  stateFacts,
-} from "./state";
+import { sessionPlaces } from "./place";
+import { type CaptureState, type SessionState, seenIn, sessionKey, stateFacts } from "./state";
 import { identifySafely, readHead } from "./sweep";
 
 export interface History {
@@ -140,17 +132,17 @@ export function withFound(
   return result;
 }
 
-/** What `decide` judges `history`'s session by, besides the rules. */
+/** What `decide` judges `history`'s session by, besides the rules, and the folders read for it
+ * (`read`), to record. */
 export function historyFacts(
   agent: CaptureAgent,
   history: History,
   now: Date,
-): Pick<DecideInput, "place" | "seen"> & ReturnType<typeof stateFacts> {
+): ReturnType<typeof sessionPlaces> & ReturnType<typeof stateFacts> {
   const { session, state } = history;
   return {
-    place: placeOf(session.cwd),
+    ...sessionPlaces(state, agent.name, session, session.cwd),
     ...stateFacts(state, agent.name, session, now),
-    seen: otherFolders(state, agent.name, session, session.cwd).map(placeOf),
   };
 }
 

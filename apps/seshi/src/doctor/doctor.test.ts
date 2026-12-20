@@ -320,6 +320,36 @@ describe("decision", () => {
     );
   });
 
+  it("says what sends the rest of a held session", () => {
+    const check = decisionCheck(
+      evidence((ev) => {
+        ev.decision = {
+          capture: false,
+          level: "unknown",
+          reason: "/wt is gone or no longer in the repo seshi first saw it in, so …",
+          held: "/wt",
+        };
+      }),
+    );
+    expectStatus(check, "ok");
+    expect(check.hint).toBe(
+      `seshi capture resend --session ${SID} --agent claude-code --release sends the rest`,
+    );
+    // Its repo or folder rules kept it out where it ran: --release would not send it.
+    const denied = decisionCheck(
+      evidence((ev) => {
+        ev.decision = {
+          capture: false,
+          level: "unknown",
+          reason: "…",
+          held: "/wt",
+          keptHeld: "denied",
+        };
+      }),
+    );
+    expect(denied.hint).toBeUndefined();
+  });
+
   it("fails when the state file cannot be read", () => {
     const check = decisionCheck(
       evidence((ev) => {
