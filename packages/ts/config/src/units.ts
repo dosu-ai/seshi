@@ -32,7 +32,7 @@ const TIME_PATTERN =
 /** The first and last instants RFC 3339 can write in UTC: past them, `toISOString` gives a
  * six-digit year (`9999-12-31T23:00-02:00` is `+010000-01-01T01:00Z`). */
 const FIRST_TIME = Date.parse("0000-01-01T00:00:00Z");
-const LAST_TIME = Date.parse("9999-12-31T23:59:59.999Z");
+export const LAST_TIME = Date.parse("9999-12-31T23:59:59.999Z");
 
 /** `TIME_PATTERN` as milliseconds, on a day its month has and within `FIRST_TIME`..`LAST_TIME`,
  * trimmed as `parseDuration` is; undefined for anything else. */
@@ -50,6 +50,13 @@ export function parseTime(text: string): number | undefined {
     trimmed.length > 10 ? `${trimmed.slice(0, 10)}T${trimmed.slice(11)}`.toUpperCase() : trimmed,
   );
   return ms >= FIRST_TIME && ms <= LAST_TIME ? ms : undefined;
+}
+
+/** An age back from `now` (`7d`, `24h`) or a time `parseTime` takes, as milliseconds;
+ * undefined for neither. */
+export function parseTimeOrAge(text: string, now: number): number | undefined {
+  const ago = parseDuration(text);
+  return ago !== undefined ? now - ago : parseTime(text);
 }
 
 export function formatDuration(ms: number): string {

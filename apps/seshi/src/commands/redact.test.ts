@@ -199,6 +199,12 @@ describe("seshi redact backfill (F2.5)", () => {
     expect((await seshi(["redact", "backfill"])).code).toBe(EXIT.usage);
     expect((await seshi(["redact", "backfill", "--since", "30d", "--all"])).code).toBe(EXIT.usage);
     expect((await seshi(["redact", "backfill", "--since", "whenever"])).code).toBe(EXIT.usage);
+    // Not July 2001, nor a time in whatever zone this machine is in.
+    for (const since of ["7", "2026-11-01T10:00:00"]) {
+      const loose = await seshi(["redact", "backfill", "--since", since]);
+      expect(loose.code).toBe(EXIT.usage);
+      expect(loose.err).toContain("or an age (30d, 12h)");
+    }
     expect((await seshi(["redact", "backfill", "--all", "--limit", "0"])).code).toBe(EXIT.usage);
     expect((await seshi(["redact", "backfill", "--all", "--owner", "no one"])).code).toBe(
       EXIT.usage,

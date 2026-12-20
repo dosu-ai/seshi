@@ -1086,8 +1086,10 @@ paths:
           schema: { type: string }
         - name: since
           in: query
-          description: Start from this time instead (RFC 3339). Ignored when `after` is given.
-          schema: { type: string, format: date-time }
+          description: |
+            Start from this time instead: a date or an RFC 3339 time with its offset. `after`
+            wins when given, but `since` is still checked.
+          schema: { type: string }
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 1000, default: 100 }
@@ -1136,9 +1138,9 @@ paths:
         - name: since
           in: query
           description: |
-            Start at this time instead (RFC 3339): entries stamped at or after it. Ignored when
-            `after` is given.
-          schema: { type: string, format: date-time }
+            Start at this time instead (a date or an RFC 3339 time with its offset): entries
+            stamped at or after it. `after` wins when given, but `since` is still checked.
+          schema: { type: string }
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 1000, default: 100 }
@@ -1766,13 +1768,13 @@ paths:
         - name: since
           in: query
           description: |
-            Only records at or after this time. A record without a timestamp counts at its
-            session's last update.
-          schema: { type: string, format: date-time }
+            Only records at or after this time, a date or an RFC 3339 time with its offset. A
+            record without a timestamp counts at its session's last update.
+          schema: { type: string }
         - name: until
           in: query
-          description: Only records at or before this time.
-          schema: { type: string, format: date-time }
+          description: Only records at or before this time, a date or an RFC 3339 time with its offset.
+          schema: { type: string }
         - name: sort
           in: query
           description: "`relevance` (bm25 over the matching records, best first) or `recent` (most recently updated sessions first)."
@@ -1882,7 +1884,7 @@ paths:
           schema: { type: string, maxLength: 512 }
         - name: since
           in: query
-          description: The window's start, as a time or an age back from now (`7d`, `24h`); 7 days ago by default.
+          description: The window's start, as a date, an RFC 3339 time with its offset or an age back from now (`7d`, `24h`); 7 days ago by default.
           schema: { type: string }
         - name: until
           in: query
@@ -2044,7 +2046,7 @@ paths:
       parameters:
         - name: since
           in: query
-          description: The window's start, an RFC 3339 time or an age (`30d`); 30 days ago by default.
+          description: The window's start, a date, an RFC 3339 time with its offset or an age (`30d`); 30 days ago by default.
           schema: { type: string }
         - name: until
           in: query
@@ -2254,8 +2256,10 @@ paths:
         - name: since
           in: query
           required: false
-          description: Only records at or after this time. Ignored with `after`.
-          schema: { type: string, format: date-time }
+          description: |
+            Only records at or after this time, a date or an RFC 3339 time with its offset.
+            `after` wins when given, but `since` is still checked.
+          schema: { type: string }
         - name: after
           in: query
           required: false
@@ -2962,7 +2966,9 @@ components:
           type: array
           items: { $ref: "#/components/schemas/Scope" }
         visibility: { $ref: "#/components/schemas/Visibility" }
-        expires_at: { type: string, format: date-time }
+        expires_at:
+          type: string
+          description: A date or an RFC 3339 time with its offset.
         label: { type: string }
 
     TokenInfo:
@@ -4186,7 +4192,7 @@ components:
           description: One SELECT over sessions, events and llm_calls, at most 16 KiB.
         since:
           type: [string, "null"]
-          description: The window's start, an RFC 3339 time or an age (`30d`); 30 days before `until` by default.
+          description: The window's start, a date, an RFC 3339 time with its offset or an age (`30d`); 30 days before `until` by default.
         until:
           type: [string, "null"]
           description: The window's end; now by default. A window is at most 400 days.

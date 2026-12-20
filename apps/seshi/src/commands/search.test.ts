@@ -363,6 +363,9 @@ describe("the command's pieces", () => {
     expect(timeArg("2026-11-01", "since", now)).toBe("2026-11-01T00:00:00.000Z");
     expect(timeArg("2026-11-01T09:30:00+01:00", "since", now)).toBe("2026-11-01T08:30:00.000Z");
     expect(() => timeArg("soon", "since", now)).toThrow(/--since/);
+    expect(() => timeArg("7", "since", now)).toThrow(/--since/);
+    expect(() => timeArg("2026-11-01junk", "until", now)).toThrow(/--until/);
+    expect(() => timeArg("2026-11-01T10:00:00", "since", now)).toThrow(/with its offset/);
   });
 
   it("prints a session per result and a line per match", () => {

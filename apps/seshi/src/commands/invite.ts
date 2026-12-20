@@ -52,7 +52,7 @@ export async function run(ctx: CommandContext): Promise<number> {
   }
   let expires: string | undefined;
   try {
-    expires = values.expires ? expiresAt(values.expires, new Date()) : undefined;
+    expires = values.expires !== undefined ? expiresAt(values.expires, new Date()) : undefined;
   } catch (err) {
     return helpOrUsageError(ctx, json, (err as Error).message, USAGE);
   }

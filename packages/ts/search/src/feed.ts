@@ -1,3 +1,4 @@
+import { parseTime } from "@seshi/config";
 import type { AllChangesPage, ReadChangesOptions } from "@seshi/model";
 import { changeStamp, isOwner, keys, parseChangeKey } from "@seshi/store";
 import type { FeedPosition, IndexReader } from "./backend";
@@ -34,14 +35,13 @@ export function decodeFeedCursor(cursor: string): FeedPosition {
   return { stamp, owner, name };
 }
 
-const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
-
 /** Where `since` starts: before the first entry stamped at that time. */
 function sincePosition(since: string): FeedPosition {
-  if (!RFC3339.test(since) || !Number.isFinite(Date.parse(since))) {
-    throw new SearchQueryError("since must be an RFC 3339 time");
+  const at = parseTime(since);
+  if (at === undefined) {
+    throw new SearchQueryError("since must be a date or an RFC 3339 time with its offset");
   }
-  return { stamp: changeStamp(since), owner: "", name: "" };
+  return { stamp: changeStamp(new Date(at).toISOString()), owner: "", name: "" };
 }
 
 /** A page of every owner's change feed, read from the index's copy (`IndexReader.feed`); null
@@ -52,12 +52,8 @@ export async function readFeed(
   options: ReadChangesOptions = {},
 ): Promise<AllChangesPage | null> {
   const limit = Math.min(options.limit ?? FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT);
-  const after =
-    options.after !== undefined
-      ? decodeFeedCursor(options.after)
-      : options.since !== undefined
-        ? sincePosition(options.since)
-        : undefined;
+  const since = options.since ? sincePosition(options.since) : undefined;
+  const after = options.after !== undefined ? decodeFeedCursor(options.after) : since;
   const page = await index.feed(after, limit);
   if (page === null) return null;
   const last = page.entries.at(-1);

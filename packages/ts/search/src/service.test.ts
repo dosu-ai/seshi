@@ -418,12 +418,24 @@ describe("checkRequest", () => {
     });
   });
 
+  it("takes a date or a time with its offset", () => {
+    const { query } = checkRequest({
+      q: "x",
+      since: "2026-11-01",
+      until: "2026-11-01T10:00:00+01:00",
+    });
+    expect(query).toMatchObject({ since: Date.UTC(2026, 10, 1), until: Date.UTC(2026, 10, 1, 9) });
+  });
+
   it("refuses what it cannot run", () => {
     const bad = [
       { q: "" },
       { q: "   " },
       { q: "x", owner: "a/b" },
       { q: "x", since: "yesterday" },
+      { q: "x", since: "2026-11-01junk" },
+      // With no offset, the server's time zone would decide.
+      { q: "x", until: "2026-11-01T10:00:00" },
       { q: "x", since: "2026-11-02T00:00:00Z", until: "2026-11-01T00:00:00Z" },
       { q: "x", sort: "random" },
       { q: "x", limit: 0 },
