@@ -200,10 +200,67 @@ it.each(["rejected-by-user", "cancelled"])(
   },
 );
 
-it("refuses timestamp collisions that would lose usage on an ATIF round trip", () => {
+it("keeps steps that share a timestamp, though Seshi can't link their usage", () => {
   const reply = { ...calls, usage, content: [{ type: "text", text: "OK" }] };
   const thread = { id: "T-1", messages: [prompt, reply, { ...reply, messageId: 3 }] };
-  expect(() => ampUpload(thread)).toThrow(/repeated assistant timestamp/);
+  const upload = ampUpload(thread);
+  expect(JSON.parse(upload.transcript).steps).toHaveLength(3);
+  const trace = registry.normalize({ source: upload.format, transcript: upload.transcript });
+  expect(trace.records.filter((r) => r.role === "assistant")).toHaveLength(2);
+  expect(trace.empty ? undefined : (trace.llm_calls ?? [])).toEqual([]);
+});
+
+it("keeps what an interrupted turn said and drops calls that never ran", () => {
+  const { transcript } = ampUpload({
+    id: "T-1",
+    messages: [
+      prompt,
+      {
+        ...calls,
+        state: { type: "cancelled" },
+        content: [
+          { type: "text", text: "Checking" },
+          { type: "tool_use", id: "a", name: "read", input: { path: "one" } },
+          { type: "tool_use", id: "b", name: "read", input: {}, complete: false },
+        ],
+      },
+      {
+        messageId: 3,
+        role: "assistant",
+        state: { type: "error" },
+        content: [{ type: "text", text: "" }],
+      },
+      {
+        messageId: 4,
+        role: "assistant",
+        state: { type: "cancelled" },
+        content: [{ type: "thinking", thinking: "" }],
+      },
+      { ...prompt, messageId: 5, content: [{ type: "text", text: "Try again" }] },
+    ],
+  });
+  const steps = JSON.parse(transcript).steps;
+  expect(steps).toMatchObject([
+    { source: "user" },
+    { source: "agent", message: "Checking", tool_calls: [{ tool_call_id: "a" }] },
+    { source: "agent", message: "" },
+    { source: "agent", reasoning_content: "" },
+    { source: "user", message: "Try again" },
+  ]);
+  expect(steps[1]).not.toHaveProperty("metrics");
+  expect(() =>
+    ampUpload({ id: "T-1", messages: [prompt, { ...calls, usage, state: { type: "streaming" } }] }),
+  ).toThrow(/unfinished assistant message/);
+});
+
+it("leaves off repository metadata it can't read instead of failing", () => {
+  const upload = ampUpload({
+    id: "T-1",
+    env: { initial: { trees: [{ repository: { ref: "refs/heads/main" } }] } },
+    messages: [prompt],
+  });
+  expect(upload).not.toHaveProperty("repo");
+  expect(upload).not.toHaveProperty("branch");
 });
 
 it("refuses partial or overlapping pages", () => {

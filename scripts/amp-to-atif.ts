@@ -3,8 +3,13 @@ import { parseArgs } from "node:util";
 import { isJsonObject, normalizeRemote, repoLabel } from "@seshi/kit";
 import type { AtifStep, Upload } from "@seshi/model";
 
+/** A problem with the export's shape. Its message names positions and fields, never content. */
+export class AmpFormatError extends Error {
+  override name = "AmpFormatError";
+}
+
 function check(condition: unknown, problem: string): asserts condition {
-  if (!condition) throw new Error(problem);
+  if (!condition) throw new AmpFormatError(problem);
 }
 
 function name(value: unknown, field: string): string {
@@ -45,7 +50,7 @@ function toolResult(run: unknown, where: string) {
   else if (status === "error") result = "error" in run ? error : output;
   else if (status === "cancelled" || status === "rejected-by-user")
     result = { status, error, result: output };
-  else throw new Error(`${where}: unknown or unfinished tool status`);
+  else throw new AmpFormatError(`${where}: unknown or unfinished tool status`);
   check(result !== undefined, `${where}: missing tool result`);
   const content =
     typeof result === "string"
@@ -59,9 +64,10 @@ function toolResult(run: unknown, where: string) {
 function stepsOf(messages: unknown[], api: boolean): AtifStep[] {
   const steps: AtifStep[] = [];
   const pending = new Map<string, AtifStep>();
+  // Calls from a finished turn must get a result. An interrupted turn can leave calls unanswered.
+  const owed = new Set<string>();
   const calls = new Set<string>();
   const ids = new Set<string>();
-  const timestamps = new Set<number>();
   for (const [index, msg] of messages.entries()) {
     const at = `message ${index + 1}`;
     check(isJsonObject(msg) && Array.isArray(msg.content) && msg.content.length, `invalid ${at}`);
@@ -84,19 +90,17 @@ function stepsOf(messages: unknown[], api: boolean): AtifStep[] {
       );
       step.timestamp = createdAt;
     }
+    // Esc or a provider error ends a turn early. Keep what it said; it may have no usage.
+    let interrupted = false;
     if (role === "assistant" && state !== undefined) {
-      check(
-        isJsonObject(state) && state.type === "complete",
-        `${at}: unfinished assistant message`,
-      );
+      check(isJsonObject(state), `${at}: invalid assistant state`);
+      interrupted = state.type === "cancelled" || state.type === "error";
+      check(state.type === "complete" || interrupted, `${at}: unfinished assistant message`);
     }
-    if (role === "assistant" && (!api || usage !== undefined)) {
+    if (role === "assistant" && ((!api && !interrupted) || usage !== undefined)) {
       check(usage !== undefined, `${at}: missing assistant usage`);
-      // Seshi's ATIF reader links LLM calls by timestamp. A collision drops both calls.
+      // Seshi's ATIF reader links LLM calls by timestamp. Steps that share one keep no metrics.
       check(step.timestamp, `${at}: missing assistant timestamp`);
-      const time = Date.parse(step.timestamp);
-      check(!timestamps.has(time), `${at}: repeated assistant timestamp`);
-      timestamps.add(time);
       Object.assign(step, usageOf(usage, at));
     }
     const text: string[] = [];
@@ -128,12 +132,15 @@ function stepsOf(messages: unknown[], api: boolean): AtifStep[] {
       } else if (role === "assistant" && block.type === "tool_use") {
         const call = name(block.id, `${where} tool id`);
         check(!calls.has(call), `${where}: duplicate tool id`);
+        calls.add(call);
+        // A call cut off mid-stream never ran.
+        if (interrupted && (block.complete === false || !isJsonObject(block.input))) continue;
         check(
           isJsonObject(block.input) && block.complete !== false,
           `${where}: invalid or incomplete tool input`,
         );
-        calls.add(call);
         pending.set(call, step);
+        if (!interrupted) owed.add(call);
         step.tool_calls ??= [];
         step.tool_calls.push({
           tool_call_id: call,
@@ -146,18 +153,20 @@ function stepsOf(messages: unknown[], api: boolean): AtifStep[] {
         const owner = pending.get(call);
         check(owner, `${where}: no pending call for tool result`);
         pending.delete(call);
+        owed.delete(call);
         owner.observation ??= { results: [] };
         owner.observation.results.push({ source_call_id: call, ...toolResult(block.run, where) });
       } else {
-        throw new Error(`${where}: unsupported or malformed ${role} block`);
+        throw new AmpFormatError(`${where}: unsupported or malformed ${role} block`);
       }
     }
     if (role === "user" && !text.length) continue;
+    if (interrupted && !text.length && !reasoning.length && !step.tool_calls) continue;
     step.message = text.join("\n");
     if (reasoning.length) step.reasoning_content = reasoning.join("\n");
     steps.push(step);
   }
-  check(!pending.size, `incomplete thread: ${pending.size} unanswered tool calls`);
+  check(!owed.size, `incomplete thread: ${owed.size} unanswered tool calls`);
   return steps;
 }
 
@@ -206,8 +215,9 @@ export function ampUpload(thread: unknown, pages?: unknown): Upload {
     : Array.isArray(thread.repositories)
       ? thread.repositories[0]
       : undefined;
-  if (isJsonObject(repo)) {
-    const label = repoLabel(normalizeRemote(name(repo.url, "repository URL")));
+  // Repository metadata is optional. Leave it off rather than fail the thread over it.
+  if (isJsonObject(repo) && typeof repo.url === "string" && repo.url.trim()) {
+    const label = repoLabel(normalizeRemote(repo.url));
     if (label) upload.project = upload.repo = label;
     if (repo.ref) upload.branch = name(repo.ref, "repository ref").replace(/^refs\/heads\//, "");
     if (repo.sha) upload.commit = name(repo.sha, "repository sha");

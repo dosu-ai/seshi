@@ -76,20 +76,23 @@ because threads can move between pages while you read them.
 
 The script saves only a version and per-thread message counts in `state/seshi/amp-sync.json` under
 the sandbox directory. It replaces this private file atomically after each completed submission.
-Two syncs can't run at once in the same sandbox. Resetting the sandbox clears the checkpoint
+Two syncs can't run at once in the same sandbox. A run claims the sandbox in
+`amp-sync.json.pid`; a claim from before the last boot or older than a day is ignored. Resetting the sandbox clears the checkpoint
 along with the sessions. If you lose only the checkpoint, the next sync resends full exports.
 Seshi recognizes [retries and continuations](server.md#post-v1sessions).
 
 | Count | Meaning |
 | --- | --- |
 | `skipped` | Same count, empty thread or the current Amp thread identified by `AMP_THREAD_ID` or `AMP_CURRENT_THREAD_ID`. A rename, same-length edit or late usage alone won't trigger an export. |
-| `deferred` | Amp reports a non-idle agent or the exported count differs from the listing. Sync checks again next time. |
+| `deferred` | Amp reports a non-idle agent. Sync checks again next time. |
+| `mismatched` | The export's message count differs from the listing's. Sync imports the export anyway and remembers the listed count. |
 | `accepted` | Seshi accepted the full document. It stores only the new part of an extended session. A retry can return the original `stored` answer. |
 | `filtered`, `dropped` | Seshi kept no new trace, for example for a short exchange. Sync remembers this count and tries again when the thread grows. |
 | `conflict` | The count shrank or Seshi refused a rewrite of stored history. Sync never replaces a session. |
-| `failed` | The CLI export, conversion or upload failed. Pending tool calls and unfinished assistant messages can cause this. |
+| `failed` | The CLI export, conversion or upload failed. A finished turn with an unanswered tool call or a message still streaming can cause this. |
 
 Failures and conflicts leave that thread's checkpoint unchanged and cause a nonzero exit.
+Each one prints the thread ID and a short reason on stderr, without transcript text.
 If there are no counts, check the token, `amp` on `PATH`, the checkpoint and
 `bun run seshi local --dir "$HOME/.seshi-amp/store" status`. A malformed checkpoint stops
 sync before it reads messages. Move it aside to start over.
@@ -112,8 +115,8 @@ Reply with just the counts. On nonzero exit or missing counts, say “check sync
 ```
 
 Check the saved prompt and next run in the thread's automation menu. Pause or delete it there.
-The script keeps exports in memory, discards Amp's stderr and prints only one line of counts.
-The redirect also hides startup errors. The model doesn't need the IDs, transcripts or raw
+The script keeps exports in memory, discards Amp's stderr and prints only one line of counts
+on stdout. The redirect hides the per-thread reasons and startup errors. The model doesn't need the IDs, transcripts or raw
 errors. A prompt doesn't restrict filesystem access: use a trusted environment and don't share
 the thread or sandbox.
 
@@ -166,7 +169,9 @@ For `GET /api/v2/threads/{id}/messages`, pass `--thread-id "$id"` and pipe in on
 response or a JSON array of pages in cursor order, oldest first. The converter rejects an
 outstanding `nextCursor` and repeated message IDs. It can't detect a missing first page.
 API messages omit usage, so their steps have no metrics. For CLI exports the converter
-requires usage and distinct assistant timestamps to keep metrics linked on a seshi round trip.
+requires usage on finished assistant messages. Interrupted turns (`cancelled` or `error`) keep
+their text and answered calls, without usage. Seshi can't link usage for assistant steps that
+share a timestamp, so those steps import without metrics.
 
 `--upload` prints a `POST /v1/sessions` body instead of the document. It sends nothing.
 The envelope includes the first repository, branch, commit and `amp.creator` label when

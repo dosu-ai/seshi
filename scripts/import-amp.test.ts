@@ -118,6 +118,7 @@ it.skipIf(process.platform === "win32")(
       discovered: 3,
       skipped: 1,
       deferred: 0,
+      mismatched: 0,
       accepted: 2,
       failed: 0,
       conflict: 0,
@@ -181,11 +182,9 @@ it.skipIf(process.platform === "win32")(
     );
     const partial = await run();
     expect(partial.code).toBe(1);
-    expect(partial.err).toBe("");
+    expect(partial.err).toBe(`import-amp: ${second}: upload failed\n`);
     expect(JSON.parse(partial.out)).toMatchObject({ failed: 1, filtered: 1 });
     expect(JSON.parse(readFileSync(checkpoint, "utf8")).threads).toEqual({ [first]: 1 });
-    pages.push(Response.json({ threads: [row(first), row(second, 2)] }));
-    expect(JSON.parse((await run()).out)).toMatchObject({ deferred: 1, skipped: 1 });
     pages.push(Response.json({ threads: [row(first), row(second)] }));
     expect(JSON.parse((await run()).out)).toMatchObject({ accepted: 1, skipped: 1 });
     expect(uploads.map((u) => u.session_id)).toEqual([first, second, second]);
@@ -202,11 +201,18 @@ it.skipIf(process.platform === "win32")(
     expect(existsSync(checkpoint)).toBe(false);
     writeFileSync(`${checkpoint}.pid`, String(process.pid));
     expect((await run()).err).toContain("locked");
-    writeFileSync(`${checkpoint}.pid`, "0");
+    const claim = { pid: process.pid, started: Date.now() };
+    writeFileSync(`${checkpoint}.pid`, JSON.stringify(claim));
+    expect((await run()).err).toContain("locked");
+    // A claim from before this boot, or a day old, belongs to a run that was killed.
+    writeFileSync(`${checkpoint}.pid`, JSON.stringify({ ...claim, started: 0 }));
+    pages.push(Response.json({ threads: [] }));
+    expect((await run()).code).toBe(0);
+    expect(existsSync(`${checkpoint}.pid`)).toBe(false);
     writeFileSync(checkpoint, JSON.stringify({ version: 1, threads: { [first]: -1 } }));
     expect((await run()).code).toBe(1);
     expect(existsSync(`${checkpoint}.pid`)).toBe(false);
-    expect(cursors).toEqual([null, "same"]);
+    expect(cursors).toEqual([null, "same", null]);
     env.AMP_THREADS_TOKEN = "";
     expect((await run()).err).toContain("AMP_THREADS_TOKEN");
     expect(existsSync(join(dir, "calls"))).toBe(false);
@@ -288,7 +294,9 @@ it.skipIf(process.platform === "win32")(
     );
     const result = await run(`${first}\n${second}`);
     expect(result.code).toBe(1);
-    expect(result.err).toBe("");
+    expect(result.err).toBe(
+      `import-amp: ${first}: export failed\nimport-amp: ${second}: seshi refused a rewrite of stored history\n`,
+    );
     expect(JSON.parse(result.out)).toEqual({
       accepted: 0,
       filtered: 0,
@@ -299,5 +307,25 @@ it.skipIf(process.platform === "win32")(
     answers.push(Response.redirect(`${env.SESHI_SERVER}/elsewhere`, 307));
     expect((await run(second)).code).toBe(1);
     expect(uploads).toHaveLength(2);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "imports an idle thread whose listed count differs from its export and names conflicts",
+  async () => {
+    const { pages, uploads, checkpoint, run } = sandbox();
+    pages.push(Response.json({ threads: [row(first, 3)] }));
+    const mismatched = await run();
+    expect(mismatched.code).toBe(0);
+    expect(JSON.parse(mismatched.out)).toMatchObject({ mismatched: 1, accepted: 1 });
+    expect(uploads).toHaveLength(1);
+    expect(JSON.parse(readFileSync(checkpoint, "utf8")).threads).toEqual({ [first]: 3 });
+    pages.push(Response.json({ threads: [row(first, 2)] }));
+    const shrunk = await run();
+    expect(shrunk.code).toBe(1);
+    expect(shrunk.err).toBe(
+      `import-amp: ${first}: thread has fewer messages than last time (edited?)\n`,
+    );
+    expect(uploads).toHaveLength(1);
   },
 );

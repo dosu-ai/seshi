@@ -1,11 +1,12 @@
 import { rmSync } from "node:fs";
+import { uptime } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { LockTimeout, processAlive, readText, withLock, writePrivateFile } from "@seshi/capture";
 import { HttpSeshi } from "@seshi/client";
 import { isJsonObject, jsonText } from "@seshi/kit";
 import { SessionConflict } from "@seshi/model";
-import { ampUpload } from "./amp-to-atif";
+import { AmpFormatError, ampUpload } from "./amp-to-atif";
 
 const USAGE = `usage: seshi local exec -- bun scripts/import-amp.ts [--ids <file> | --stdin [--replace | --rebuild]]
 Sync new and growing unarchived threads using AMP_THREADS_TOKEN and the signed-in Amp CLI.
@@ -61,6 +62,30 @@ async function listThreads(token: string) {
     cursors.add(cursor);
     url.searchParams.set("cursor", cursor);
   }
+}
+
+// A run that was killed leaves its pid file behind, and a restarted container reuses low pids.
+// Only trust a claim from this boot that is younger than a day.
+const CLAIM_MAX_MS = 24 * 60 * 60_000;
+
+function claimHeld(text: string | undefined): boolean {
+  if (text === undefined) return false;
+  let pid: number;
+  let started: number | undefined;
+  try {
+    const data: unknown = JSON.parse(text);
+    if (isJsonObject(data)) {
+      pid = Number(data.pid);
+      started = Number(data.started);
+    } else pid = Number(data);
+  } catch {
+    return false;
+  }
+  if (pid === process.pid || !processAlive(pid)) return false;
+  if (started === undefined) return true;
+  const now = Date.now();
+  const boot = now - uptime() * 1000;
+  return Number.isFinite(started) && started >= boot && now - started < CLAIM_MAX_MS;
 }
 
 async function approvedIds(file: string) {
@@ -125,26 +150,34 @@ try {
     fetch: (url, options) => fetch(url, { ...options, redirect: "error" }),
   });
   const counts = { accepted: 0, filtered: 0, dropped: 0, conflict: 0, failed: 0 };
-  const sync = { discovered: 0, skipped: 0, deferred: 0 };
+  const sync = { discovered: 0, skipped: 0, deferred: 0, mismatched: 0 };
+  // Name the thread and what went wrong on stderr, but never echo CLI, JSON or server text:
+  // those can all contain transcript content. Format errors only name positions and fields.
+  function report(id: string | undefined, why: string) {
+    console.error(`import-amp: ${id ?? "stdin"}: ${why}`);
+  }
   async function submit(expected?: string, listedCount?: number) {
+    let step = "export failed";
     try {
-      const thread: unknown = expected
-        ? JSON.parse(await exportThread(expected))
-        : await Bun.stdin.json();
-      // Don't commit a cursor for a different snapshot than the one listed.
+      const text = expected ? await exportThread(expected) : await Bun.stdin.text();
+      step = "export is not JSON";
+      const thread: unknown = JSON.parse(text);
+      step = "upload failed";
+      // The listing and the export may not count messages the same way. The agent is idle, so
+      // the export is current: import it and note the difference.
       if (
         listedCount !== undefined &&
         isJsonObject(thread) &&
-        thread.id === expected &&
         Array.isArray(thread.messages) &&
         thread.messages.length !== listedCount
       ) {
-        sync.deferred++;
-        return false;
+        sync.mismatched++;
       }
       const upload = ampUpload(thread);
-      if (!THREAD_ID.test(upload.session_id) || (expected && upload.session_id !== expected))
-        throw new Error("wrong thread");
+      if (!THREAD_ID.test(upload.session_id) || (expected && upload.session_id !== expected)) {
+        step = "export is for a different thread";
+        throw new Error(step);
+      }
       const { status } = await local.ingest({
         ...upload,
         visibility: "owner",
@@ -158,9 +191,13 @@ try {
       else throw new Error("unknown status");
       return true;
     } catch (error) {
-      // CLI, JSON and server errors can all contain transcript text.
-      if (error instanceof SessionConflict) counts.conflict++;
-      else counts.failed++;
+      if (error instanceof SessionConflict) {
+        counts.conflict++;
+        report(expected, "seshi refused a rewrite of stored history");
+      } else {
+        counts.failed++;
+        report(expected, error instanceof AmpFormatError ? error.message : step);
+      }
       return false;
     }
   }
@@ -177,9 +214,8 @@ try {
     problem = "check the sandbox's state/seshi/amp-sync.json";
     // withLock expires after ten seconds. Hold it only while claiming this local run.
     await withLock(path, () => {
-      const pid = Number(readText(pidFile));
-      if (pid !== process.pid && processAlive(pid)) throw new LockTimeout(path);
-      writePrivateFile(pidFile, String(process.pid));
+      if (claimHeld(readText(pidFile))) throw new LockTimeout(path);
+      writePrivateFile(pidFile, JSON.stringify({ pid: process.pid, started: Date.now() }));
     });
     try {
       const threads = readCheckpoint(path);
@@ -199,6 +235,7 @@ try {
           sync.deferred++;
         } else if (count < previous) {
           counts.conflict++;
+          report(id, "thread has fewer messages than last time (edited?)");
         } else if (await submit(id, count)) {
           threads[id] = count;
           writePrivateFile(path, jsonText({ version: 1, threads }));
