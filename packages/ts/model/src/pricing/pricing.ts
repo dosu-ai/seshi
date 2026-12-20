@@ -162,10 +162,16 @@ function count(n: number | undefined): number {
 }
 
 /** The formats whose usage is Anthropic's own: `input_tokens` leaves out the tokens read from and
- * written to the cache (pi and its fork Oh My Pi count every provider's calls that way). OpenAI's
+ * written to the cache (pi and its fork Oh My Pi count every provider's calls that way, and so does
+ * Cursor's Cloud Agents API). OpenAI's
  * (Codex), the OpenTelemetry GenAI conventions' (OTLP sources, the Claude Console) and Datadog's
  * count them inside `input_tokens`. */
-const CACHE_APART_FORMATS: ReadonlySet<string> = new Set(["claude-code", "pi", "omp"]);
+const CACHE_APART_FORMATS: ReadonlySet<string> = new Set([
+  "claude-code",
+  "pi",
+  "omp",
+  "cursor-cloud-api",
+]);
 
 /** Whether `usage`'s `input_tokens` counts its cache reads and writes, for a call recorded in
  * `format`. Input smaller than the cache tokens cannot hold them, whatever the format says; with

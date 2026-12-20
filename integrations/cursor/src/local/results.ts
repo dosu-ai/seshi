@@ -34,6 +34,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { type CaptureHost, keptSessionDir, type TranscriptComposer } from "@seshi/kit";
+import { isKeptUsage, type KeptUsage, usageLine } from "./usage";
 
 /** The most of one result kept, in characters: the head and the tail, with the cut marked. This
  * bounds what waits on the machine and what is redacted before upload; the normalizer keeps what
@@ -451,6 +452,24 @@ function readKept(dir: string): { file: string; result: KeptResult }[] {
   return out;
 }
 
+/** The usage the `stop` hook kept (`./usage`), in the order it came. */
+function readUsage(dir: string): { file: string; entry: KeptUsage }[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const out: { file: string; entry: KeptUsage }[] = [];
+  for (const name of names.filter((n) => n.endsWith(".json")).sort()) {
+    try {
+      const entry = JSON.parse(readFileSync(join(dir, name), "utf8")) as unknown;
+      if (isKeptUsage(entry)) out.push({ file: name, entry });
+    } catch {}
+  }
+  return out;
+}
+
 const removeAll = (dir: string, names: readonly string[]) => {
   for (const name of names) rmSync(join(dir, name), { force: true });
 };
@@ -461,8 +480,14 @@ export function composedPath(sessionId: string, host: CaptureHost): string | und
 }
 
 /** Nothing for `composeCursorTranscript` to do: the transcript and the kept results are as they
- * were when it last ran. */
-export function composedIsCurrent(sessionId: string, transcript: string, host: CaptureHost) {
+ * were when it last ran, and nothing it left waiting has waited `WAIT_MS` (a turn's usage, which
+ * goes at the end once no prompt follows it). */
+export function composedIsCurrent(
+  sessionId: string,
+  transcript: string,
+  host: CaptureHost,
+  now: number = Date.now(),
+) {
   const dir = keptSessionDir(host, "cursor", sessionId);
   if (!dir) return false;
   const state = readState(join(dir, "compose.json"));
@@ -471,12 +496,16 @@ export function composedIsCurrent(sessionId: string, transcript: string, host: C
     state.seen !== undefined &&
     total === state.seen.size &&
     (statOf(join(dir, "results"))?.mtimeMs ?? 0) === state.seen.results &&
-    sizeOf(join(dir, "transcript.jsonl")) === state.size
+    sizeOf(join(dir, "transcript.jsonl")) === state.size &&
+    !Object.values(state.waiting).some((since) => now - since >= WAIT_MS)
   );
 }
 
 /** Bring the file uploaded for a Cursor session up to date: the transcript's new complete lines,
- * each call in them that a kept result answers given that result's tool id and followed by it.
+ * each call in them that a kept result answers given that result's tool id and followed by it,
+ * and each generation's kept usage as a line of its own at the end of its turn: after the lines
+ * the transcript held when `stop` ran (all of the turn's, as Cursor writes them before the hook
+ * runs), so that the upload `stop` starts carries the turn and its usage together.
  * It only ever appends, except when the transcript no longer starts with what was composed (Cursor
  * rewrote it), when it starts over, as the transcript itself would have, with the results not yet
  * taken: a taken result is removed once composed. A result kept after its call was composed, or one
@@ -517,8 +546,20 @@ export function composeCursorTranscript(
   const bytes = readRange(transcript, state.offset, total);
   const complete = bytes.subarray(0, bytes.lastIndexOf(0x0a) + 1);
   const groups = groupsOf(readKept(resultsDir));
-  const used = new Set<Group>();
+  const usages = readUsage(resultsDir);
   let text = "";
+  const placed = new Set<string>();
+  /** Places the usage kept when the transcript was no longer than `at` bytes; with `last`, also
+   * usage that does not say how long it was. */
+  const place = (at: number, last = false) => {
+    for (const { file, entry } of usages) {
+      if (placed.has(file)) continue;
+      if (entry.offset === undefined ? !last : entry.offset > at) continue;
+      placed.add(file);
+      text += `${usageLine(entry)}\n`;
+    }
+  };
+  const used = new Set<Group>();
   let tailAt = state.tailAt;
   let tail = state.tail;
   for (let start = 0; start < complete.length; ) {
@@ -527,11 +568,13 @@ export function composeCursorTranscript(
     tail = hash(complete.subarray(start, end + 1));
     const line = complete.subarray(start, end).toString("utf8");
     start = end + 1;
+    if (usages.length > placed.size) place(tailAt);
     text +=
       line.trim() === "" || groups.length === 0
         ? `${line}\n`
         : composeLine(line, groups, used).text;
   }
+  place(state.offset + complete.length, true);
   // Results that came before the last one taken were for calls already written, and one left
   // waiting past WAIT_MS has no call coming: none of the lines still to come is theirs.
   const latest = Math.max(-1, ...[...used].map((g) => g.order));
@@ -541,6 +584,17 @@ export function composeCursorTranscript(
     const since = Math.min(...g.files.map((f) => state.waiting[f] ?? now));
     if (used.has(g) || g.order < latest || now - since >= WAIT_MS) done.push(...g.files);
     else for (const f of g.files) waiting[f] = since;
+  }
+  // Usage kept when the transcript was longer than it is now (Cursor rewrote it): after what is
+  // composed, once WAIT_MS has passed.
+  for (const { file, entry } of usages) {
+    const since = state.waiting[file] ?? now;
+    if (!placed.has(file) && now - since >= WAIT_MS) {
+      placed.add(file);
+      text += `${usageLine(entry)}\n`;
+    }
+    if (placed.has(file)) done.push(file);
+    else waiting[file] = since;
   }
   if (text) appendFileSync(out, text, { mode: 0o600 });
   const next: ComposeState = {
@@ -562,7 +616,7 @@ export function composeCursorTranscript(
 
 export const cursorComposer: TranscriptComposer = {
   update: (sessionId, transcript, host) => composeCursorTranscript(sessionId, transcript, host),
-  current: composedIsCurrent,
+  current: (sessionId, transcript, host) => composedIsCurrent(sessionId, transcript, host),
   path(sessionId, host) {
     const path = composedPath(sessionId, host);
     return path && sizeOf(path) !== undefined ? path : undefined;

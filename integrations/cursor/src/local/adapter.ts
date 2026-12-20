@@ -1,12 +1,13 @@
 import { lettaAdapter } from "@seshi/formats";
 import type { FormatAdapter, JsonObject } from "@seshi/kit";
+import { withCursorUsage } from "./calls";
 import { cursorRecordTime } from "./timestamp";
 import { cursorToolSizes } from "./tool-sizes";
 
 const isObject = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-export const CURSOR_FORMAT: FormatAdapter = lettaAdapter({
+const LETTA: FormatAdapter = lettaAdapter({
   source: "cursor",
   // 2: real times from user messages' `<timestamp>` tags, not the library's 2026-01-01 ones.
   revision: 2,
@@ -22,3 +23,11 @@ export const CURSOR_FORMAT: FormatAdapter = lettaAdapter({
   // The log records no times; user messages carry the wall-clock time they were sent.
   timeOf: cursorRecordTime,
 });
+
+/** Cursor's transcripts, with the usage lines the `stop` hook added made LLM calls
+ * (`./calls`). */
+export const CURSOR_FORMAT: FormatAdapter = {
+  ...LETTA,
+  normalize: (transcript, chunk, hints) =>
+    withCursorUsage(LETTA.normalize(transcript, chunk, hints), transcript),
+};
