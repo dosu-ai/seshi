@@ -90,8 +90,12 @@ function callOf(id: string, rows: readonly Json[]): LlmCall {
     ...(read !== undefined ? { cache_read_input_tokens: read } : {}),
     ...(write !== undefined ? { cache_creation_input_tokens: write } : {}),
   };
-  const at = rows.map((r) => r.at).find((a) => typeof a === "string");
-  if (typeof at === "string") call.ended_at = at;
+  // When the turn's last generation ended.
+  const ends = rows
+    .map((r) => r.at)
+    .filter((a): a is string => typeof a === "string" && !Number.isNaN(Date.parse(a)));
+  const at = ends.sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1);
+  if (at) call.ended_at = at;
   return call;
 }
 
@@ -130,7 +134,8 @@ export function withCursorUsage(
     const id =
       typeof first.generation_id === "string" && first.generation_id !== ""
         ? first.generation_id
-        : `cursor-turn-${turn}`;
+        : // Unique across the session's chunks: when the hook kept it.
+          `cursor-usage-${typeof first.at === "string" ? first.at : `turn-${turn}`}`;
     let named = false;
     for (let i = from; i < to; i++) {
       const record = records[i] as NormalizedRecord;

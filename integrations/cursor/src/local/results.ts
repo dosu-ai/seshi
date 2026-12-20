@@ -452,6 +452,14 @@ function readKept(dir: string): { file: string; result: KeptResult }[] {
   return out;
 }
 
+function listNames(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
 /** The usage the `stop` hook kept (`./usage`), in the order it came. */
 function readUsage(dir: string): { file: string; entry: KeptUsage }[] {
   let names: string[];
@@ -545,6 +553,10 @@ export function composeCursorTranscript(
   }
   const bytes = readRange(transcript, state.offset, total);
   const complete = bytes.subarray(0, bytes.lastIndexOf(0x0a) + 1);
+  // Taken before reading: a result or usage kept while this runs changes it again, so the next
+  // check composes once more instead of taking the session as current.
+  const seenResults = statOf(resultsDir)?.mtimeMs ?? 0;
+  const listed = new Set(listNames(resultsDir));
   const groups = groupsOf(readKept(resultsDir));
   const usages = readUsage(resultsDir);
   let text = "";
@@ -609,7 +621,12 @@ export function composeCursorTranscript(
   writePrivate(statePath, JSON.stringify(next));
   removeAll(resultsDir, done);
   next.done = [];
-  next.seen = { size: total, results: statOf(resultsDir)?.mtimeMs ?? 0 };
+  // What this run removed changed the folder too: that is taken as seen, unless a file it did not
+  // read is there (kept while it ran). The time is read before the listing, so a file kept after
+  // the listing changes the folder after it.
+  const after = statOf(resultsDir)?.mtimeMs ?? 0;
+  const unread = listNames(resultsDir).some((name) => !listed.has(name));
+  next.seen = { size: total, results: unread ? seenResults : after };
   writePrivate(statePath, JSON.stringify(next));
   return out;
 }

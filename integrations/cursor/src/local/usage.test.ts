@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CURSOR_FORMAT } from "./adapter";
 import { cursorModel } from "./calls";
 import { CURSOR_CAPTURE } from "./capture";
-import { composeCursorTranscript, WAIT_MS } from "./results";
+import { composeCursorTranscript, cursorComposer, WAIT_MS } from "./results";
 import { redactCursorToolCalls } from "./tool-calls";
 import { USAGE_LINE } from "./usage";
 
@@ -66,7 +66,7 @@ beforeEach(() => {
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 /** Runs the `stop` hook and writes what it keeps, as `seshi hook cursor stop` does. */
-function stop(extra: Record<string, unknown>) {
+function stop(extra: Record<string, unknown>, at = AT) {
   const result = hookHandler(CURSOR_CAPTURE, "stop")?.parse(
     { ...STOP, transcript_path: transcript, ...extra },
     host,
@@ -78,7 +78,7 @@ function stop(extra: Record<string, unknown>) {
   mkdirSync(join(dir, "results"), { recursive: true });
   const name = `${String(++n).padStart(14, "0")}-test.json`;
   // The hook dates what it keeps.
-  writeFileSync(join(dir, "results", name), JSON.stringify({ ...kept.entry, at: AT }));
+  writeFileSync(join(dir, "results", name), JSON.stringify({ ...kept.entry, at }));
   return kept.entry;
 }
 
@@ -168,14 +168,41 @@ describe("Cursor's token usage", () => {
     expect(named(records)).toEqual([undefined, "gen-2"]);
   });
 
-  it("adds up the generations of one turn", () => {
+  it("adds up the generations of one turn, ending when the last one did", () => {
     writeFileSync(transcript, `${LINES.join("\n")}\n`);
+    const later = "2026-11-19T21:16:30.000Z";
+    stop({ ...TOKENS, generation_id: "gen-1b", output_tokens: 4 }, later);
     stop(TOKENS);
-    stop({ ...TOKENS, generation_id: "gen-1b", output_tokens: 4 });
     const { llm_calls } = normalize(compose());
     expect(llm_calls).toHaveLength(1);
-    expect(llm_calls?.[0]?.id).toBe("gen-1");
+    expect(llm_calls?.[0]?.id).toBe("gen-1b");
     expect(llm_calls?.[0]?.usage?.output_tokens).toBe(3504);
+    expect(llm_calls?.[0]?.ended_at).toBe(later);
+  });
+
+  it("names a call without a generation id by when its usage was kept, unique across chunks", () => {
+    const anonymous = { ...TOKENS, generation_id: "" };
+    writeFileSync(transcript, `${LINES.join("\n")}\n`);
+    stop(anonymous);
+    const first = compose();
+    appendFileSync(transcript, `${PROMPT}\n${REPLY}\n`);
+    stop(anonymous, "2026-11-19T21:20:30.000Z");
+    const second = compose().slice(first.length);
+    const ids = [
+      ...(normalize(first).llm_calls ?? []),
+      ...(normalize(second, { offset: Buffer.byteLength(first), session_id: ID }).llm_calls ?? []),
+    ].map((c) => c.id);
+    expect(ids).toEqual([`cursor-usage-${AT}`, "cursor-usage-2026-11-19T21:20:30.000Z"]);
+  });
+
+  it("composes again when usage was kept while it composed", () => {
+    writeFileSync(transcript, `${LINES.join("\n")}\n`);
+    compose();
+    expect(cursorComposer.current?.(ID, transcript, host)).toBe(true);
+    stop(TOKENS);
+    expect(cursorComposer.current?.(ID, transcript, host)).toBe(false);
+    expect(compose()).toContain(USAGE_LINE);
+    expect(cursorComposer.current?.(ID, transcript, host)).toBe(true);
   });
 
   it("places usage that does not say where the transcript ended after what is composed", () => {
