@@ -170,6 +170,27 @@ describe("the sources a binary can poll", () => {
 });
 
 describe("a run", () => {
+  it("stores historical repositories separately for each session without replacing earlier ones", async () => {
+    let runs = 0;
+    const s = make(
+      connector(async (ctx) => {
+        const history = ctx.repositoryHistory;
+        if (!history) throw new Error("source repository history missing");
+        if (++runs === 1) {
+          await history.remember("a", ["acme/app"]);
+          await history.remember("a", ["acme/api", "acme/app"]);
+        } else {
+          expect(await history.read("a")).toEqual(["acme/app", "acme/api"]);
+          expect(await history.read("b")).toEqual([]);
+          expect(ctx.checkpoint.read()).toBeNull();
+        }
+        return {};
+      }),
+    );
+    expect((await s.run("dd-prod")).outcome).toBe("ok");
+    expect((await s.run("dd-prod")).outcome).toBe("ok");
+  });
+
   it("submits through the pipeline, saves the checkpoint, and the next run starts from it", async () => {
     const seen: unknown[] = [];
     const s = make(
@@ -441,6 +462,17 @@ describe("rewind (X4.9)", () => {
     expect(await readCheckpoint(store, "dd-prod")).toBeNull();
     // Nothing to remove is fine.
     expect((await s.rewind("dd-prod")).before).toBeNull();
+  });
+
+  it("applies a connector's policy-only reset without changing the stored checkpoint on a dry run", async () => {
+    const s = make(
+      connector(async () => undefined, { reset: (cursor) => ({ kept: cursor.kept }) }),
+    );
+    await writeCheckpoint(store, "dd-prod", { page: 3, kept: "repo" }, null);
+    const preview = await s.rewind("dd-prod", { dryRun: true });
+    expect(preview.after).toEqual({ kept: "repo" });
+    expect((await s.rewind("dd-prod")).before).toEqual({ page: 3, kept: "repo" });
+    expect((await readCheckpoint(store, "dd-prod"))?.value.cursor).toEqual(preview.after);
   });
 
   it("rewinds to a time through the connector", async () => {
