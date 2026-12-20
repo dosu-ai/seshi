@@ -6,10 +6,10 @@ import {
   type RecordLabels,
 } from "@seshi/formats";
 import { defineIntegration, type FormatAdapter, type JsonObject } from "@seshi/kit";
-import { PI_CAPTURE } from "./capture";
+import { OMP_CAPTURE, PI_CAPTURE } from "./capture";
 import { piCalls } from "./pi-calls";
 
-export { PI_CAPTURE } from "./capture";
+export { OMP_CAPTURE, PI_CAPTURE } from "./capture";
 export { piCalls, piUsage } from "./pi-calls";
 
 const isObject = (value: unknown): value is JsonObject =>
@@ -73,4 +73,20 @@ export const pi = defineIntegration({
   name: "pi",
   formats: [PI_FORMAT],
   capture: PI_CAPTURE,
+});
+
+/** Oh My Pi's sessions: pi's format, filed as `omp`. Not detected, since a sample of its log
+ * reads as pi's; capture and `seshi upload` name it. */
+export const OMP_FORMAT: FormatAdapter = lettaAdapter({
+  source: "omp",
+  parser: "pi",
+  revision: 1,
+  inject: injected,
+  calls: piCalls,
+});
+
+export const omp = defineIntegration({
+  name: "omp",
+  formats: [OMP_FORMAT],
+  capture: OMP_CAPTURE,
 });

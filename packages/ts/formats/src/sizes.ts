@@ -24,10 +24,12 @@ export function base64Bytes(data: string): number {
 const RENAMED = /^(.*)__\d+$/s;
 
 /** `records` with each tool result's `size`: its length before every cut, and the bytes of its
- * binary parts, as `source` says for its call. */
+ * binary parts, as `source` says for its call. `limit` is the cap normalization cut results to
+ * (`null` for none). */
 export function withToolSizes(
   records: readonly NormalizedRecord[],
-  source?: SourceToolSizes,
+  source: SourceToolSizes | undefined,
+  limit: number | null,
 ): NormalizedRecord[] {
   const taken = new Map<string, number>();
   return records.map((record) => {
@@ -43,7 +45,9 @@ export function withToolSizes(
       taken.set(id, n + 1);
       extra = source?.get(id)?.[n];
     }
-    const size: ToolResultSize = { chars: originalChars(record.content) + (extra?.cut ?? 0) };
+    const size: ToolResultSize = {
+      chars: originalChars(record.content, limit) + (extra?.cut ?? 0),
+    };
     if (extra?.bytes) size.bytes = extra.bytes;
     return { ...record, size } as NormalizedRecord;
   });

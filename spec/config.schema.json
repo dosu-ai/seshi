@@ -688,7 +688,7 @@
       "additionalProperties": false
     },
     "limits": {
-      "description": "Size caps: past max_upload_bytes a session is refused (422), past the record caps it is stored as several traces, past the OTLP caps a request is refused (413); and how much ingest one instance takes in at once (429).",
+      "description": "Size caps: past max_upload_bytes a session is refused (422), past the record caps it is stored as several traces, past the OTLP caps a request is refused (413), past max_tool_chars a tool result in an agent's log is cut; and how much ingest one instance takes in at once (429).",
       "default": {},
       "type": "object",
       "properties": {
@@ -785,6 +785,13 @@
               "maximum": 9007199254740991
             }
           ]
+        },
+        "max_tool_chars": {
+          "default": 1048576,
+          "description": "Characters (code points) normalization keeps of one tool result, in a log format read through @letta-ai/trajectory (every agent's log and ATIF; OTLP spans are kept as sent), and of one tool call's arguments (never fewer than 20,000): a safety cap against a runaway output (search cuts what it indexes; model review reads it all, in windows). Past it a result keeps its head and tail with the cut marked, and its size before the cut is kept. Applies to sessions stored after a change; 0 for no cap, else at least 1024.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         }
       },
       "additionalProperties": false
@@ -922,7 +929,7 @@
                 "maximum": 10
               },
               "max_input_chars": {
-                "description": "Record text per model call; a longer envelope is split by turn (F3.7). 100000 by default, 40000 for typesafe unless long_context = true.",
+                "description": "Record text per model call; a longer envelope is split by turn (F3.7). 100000 by default, 40000 for typesafe unless long_context = true, 400000 for openrouter-decisions with langchain/raven-1.",
                 "type": "integer",
                 "minimum": 1000,
                 "maximum": 9007199254740991
@@ -951,7 +958,8 @@
                       "openai-compatible",
                       "typesafe",
                       "openai-decisions",
-                      "gemini-decisions"
+                      "gemini-decisions",
+                      "openrouter-decisions"
                     ]
                   },
                   "model": {
@@ -970,7 +978,7 @@
                     "minLength": 1
                   },
                   "api_key": {
-                    "description": "The provider key. Required for anthropic and the decision models (typesafe, openai-decisions, gemini-decisions), and for openai-compatible without a base_url.",
+                    "description": "The provider key. Required for anthropic and the decision models (typesafe, openai-decisions, gemini-decisions, openrouter-decisions), and for openai-compatible without a base_url.",
                     "x-seshi-secret": true,
                     "anyOf": [
                       {
@@ -1105,7 +1113,8 @@
                       "openai-compatible",
                       "typesafe",
                       "openai-decisions",
-                      "gemini-decisions"
+                      "gemini-decisions",
+                      "openrouter-decisions"
                     ]
                   },
                   "model": {
@@ -1124,7 +1133,7 @@
                     "minLength": 1
                   },
                   "api_key": {
-                    "description": "The provider key. Required for anthropic and the decision models (typesafe, openai-decisions, gemini-decisions), and for openai-compatible without a base_url.",
+                    "description": "The provider key. Required for anthropic and the decision models (typesafe, openai-decisions, gemini-decisions, openrouter-decisions), and for openai-compatible without a base_url.",
                     "x-seshi-secret": true,
                     "anyOf": [
                       {
@@ -2194,6 +2203,167 @@
             ],
             "additionalProperties": false,
             "description": "Cursor Cloud agents (F7), polled through the Cloud Agents API."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "devin-cloud"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              "enabled": {
+                "default": true,
+                "description": "false keeps the source configured but idle.",
+                "type": "boolean"
+              },
+              "visibility": {
+                "description": "Visibility of the sessions it writes (X5.10); default_visibility when unset.",
+                "type": "string",
+                "enum": [
+                  "org",
+                  "owner"
+                ]
+              },
+              "filter": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "min_chars": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "require_user": {
+                    "type": "boolean"
+                  },
+                  "require_reply": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "This source's session filter rules; the rest come from [filter]."
+              },
+              "labels": {
+                "description": "Labels put on every session the source stores (keys [a-z0-9][a-z0-9._-]{0,63}, values up to 512 characters, at most 32). They win over labels the data carries.",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "token": {
+                "x-seshi-secret": true,
+                "description": "A member's Devin personal access token (cog_…): the poller reads the Devin Cloud sessions that member started.",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "env": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "the environment variable to read"
+                      }
+                    },
+                    "required": [
+                      "env"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "file": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "the file to read"
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "org_id": {
+                "type": "string",
+                "pattern": "^org-[A-Za-z0-9]+$",
+                "description": "The Devin organization whose sessions are read (org-…): a token reaches every organization its member is in."
+              },
+              "api_url": {
+                "description": "Devin's API base URL, instead of https://api.devin.ai (a test server).",
+                "type": "string",
+                "format": "uri"
+              },
+              "interval": {
+                "description": "How often it polls.",
+                "default": "5m",
+                "x-seshi-format": "duration",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                ]
+              },
+              "lookback": {
+                "description": "How far back the first poll looks for sessions with new activity.",
+                "default": "25h",
+                "x-seshi-format": "duration",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(\\d+)(ms|s|m|h|d|w)$"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                ]
+              },
+              "max_sessions": {
+                "default": 20,
+                "description": "Sessions after which a poll reads no more; the rest wait for the next poll.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200
+              },
+              "full_output": {
+                "default": false,
+                "description": "Also download each command's full output and each edited file, which Devin's replay only links to, through a call outside Devin's published API.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "token",
+              "org_id"
+            ],
+            "additionalProperties": false,
+            "description": "Devin Cloud sessions, replayed through Devin's ACP endpoint."
           },
           {
             "type": "object",

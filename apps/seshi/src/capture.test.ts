@@ -191,6 +191,51 @@ describe("service entries", () => {
     expect(launchdPlist(["/opt/seshi"], "/l")).not.toContain("EnvironmentVariables");
   });
 
+  it("carries Oh My Pi's renamed folder, PI_CONFIG_DIR, to the service's sweep", async () => {
+    const env = { PI_CONFIG_DIR: ".work-omp" };
+    const unit = readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    expect(unit).toContain('Environment="PI_CONFIG_DIR=.work-omp"\n');
+    const windows = await installService({ ...context("win32"), env });
+    expect(windows.notes).toEqual([expect.stringMatching(/^PI_CONFIG_DIR is set here/)]);
+  });
+
+  it("carries Oh My Pi's profile, an empty OMP_PROFILE included, which overrides PI_PROFILE", async () => {
+    const unitFor = async (env: Record<string, string>) =>
+      readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    expect(await unitFor({ OMP_PROFILE: "work" })).toContain('Environment="OMP_PROFILE=work"\n');
+    const legacy = await unitFor({ OMP_PROFILE: "", PI_PROFILE: "old" });
+    expect(legacy).toContain('Environment="OMP_PROFILE="\n');
+    expect(legacy).toContain('Environment="PI_PROFILE=old"\n');
+    expect(await unitFor({ PI_PROFILE: "" })).not.toContain("PI_PROFILE");
+  });
+
+  it("carries the grok CLI's moved folder, GROK_HOME, to the service's sweep", async () => {
+    const env = { GROK_HOME: "/home/a/grok" };
+    const unit = readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    expect(unit).toContain('Environment="GROK_HOME=/home/a/grok"\n');
+    const windows = await installService({ ...context("win32"), env });
+    expect(windows.notes).toEqual([expect.stringMatching(/^GROK_HOME is set here/)]);
+  });
+
+  it("carries the variables pi, Devin and OpenCode find their sessions by", async () => {
+    const env = {
+      XDG_DATA_HOME: "/home/a/data",
+      PI_CODING_AGENT_DIR: "/home/a/pi",
+      PI_CODING_AGENT_SESSION_DIR: "/home/a/pi-sessions",
+      DEVIN_SESSIONS_DIR: "/home/a/devin",
+      OPENCODE_DB: "/home/a/opencode.db",
+    };
+    const unit = readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    for (const [name, value] of Object.entries(env)) {
+      expect(unit).toContain(`Environment="${name}=${value}"\n`);
+    }
+    // Windows: a task carries nothing, so each is named; OpenCode reads XDG_DATA_HOME there too.
+    const windows = await installService({ ...context("win32"), env });
+    expect(windows.notes).toEqual(
+      Object.keys(env).map((name) => expect.stringMatching(new RegExp(`^${name} is set here`))),
+    );
+  });
+
   it("installs and removes a launchd agent", async () => {
     const report = await installService(context("darwin"));
     expect(report).toMatchObject({ changed: true, problems: [] });
@@ -206,11 +251,21 @@ describe("service entries", () => {
     expect(existsSync(report.entry)).toBe(false);
   });
 
+  it("installs a systemd user unit and restarts it, so a reinstall takes effect", async () => {
+    await installService(context("linux"));
+    expect(calls).toEqual([
+      ["systemctl", "--user", "daemon-reload"],
+      ["systemctl", "--user", "enable", "seshi-uploader.service"],
+      ["systemctl", "--user", "restart", "seshi-uploader.service"],
+    ]);
+  });
+
   it("installs and removes a systemd user unit, reporting a failed command", async () => {
     const report = await installService(context("linux", 1));
     expect(report.problems).toEqual([
       "systemctl --user daemon-reload exited 1: boom",
-      "systemctl --user enable --now seshi-uploader.service exited 1: boom",
+      "systemctl --user enable seshi-uploader.service exited 1: boom",
+      "systemctl --user restart seshi-uploader.service exited 1: boom",
     ]);
     expect(existsSync(join(home, ".config", "systemd", "user", "seshi-uploader.service"))).toBe(
       true,
@@ -278,6 +333,7 @@ describe("a running uploader", () => {
               server: "https://s.example",
               mode: "oidc",
               session: { issued_at: expires, expires_at: expires },
+              generation: `renewed-${expires}`,
               signed_in_at: "2026-12-01T00:00:00Z",
             },
           },
@@ -459,7 +515,9 @@ describe("seshi capture install --dry-run", () => {
     mkdirSync(at("config", "opencode"), { recursive: true });
     writeFileSync(at("config", "opencode", "cli.json"), JSON.stringify({ plugins: [] }));
     mkdirSync(at("config", "devin"), { recursive: true });
+    mkdirSync(at(".grok"));
     mkdirSync(at(".pi", "agent"), { recursive: true });
+    mkdirSync(at(".omp", "agent"), { recursive: true });
   }
 
   beforeEach(() => {
@@ -501,6 +559,8 @@ describe("seshi capture install --dry-run", () => {
       "cursor",
       "devin",
       "droid",
+      "grok",
+      "omp",
       "opencode",
       "pi",
     ]);
@@ -563,7 +623,7 @@ describe("seshi capture install --dry-run", () => {
     const cursor = plan.agents.find((a) => a.agent === "cursor");
     expect(cursor?.error).toContain("not valid JSON");
     expect(cursor?.files).toEqual([]);
-    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(8);
+    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(10);
 
     const before = tree();
     const run = await seshi(["capture", "install", "--dry-run", "--json"]);
@@ -640,6 +700,20 @@ describe("seshi capture install --dry-run", () => {
     expect(existsSync(statePath())).toBe(false);
   });
 
+  it("uninstalls grok, and counts its hooks, when its config.toml can't be read", async () => {
+    mkdirSync(at(".grok"));
+    const install = await seshi(["capture", "install", "grok", "--command", COMMAND.join(" ")]);
+    expect(install.code, install.err).toBe(0);
+    writeFileSync(at(".grok", "config.toml"), "[ui.status_line\n");
+    const status = await seshi(["capture", "status", "--json"]);
+    const grok = JSON.parse(status.out).agents.find((a: { agent: string }) => a.agent === "grok");
+    expect(grok).toMatchObject({ installed: true });
+    expect(grok.status.notes.join("\n")).toContain("seshi's status line is not checked");
+    const run = await seshi(["capture", "uninstall", "grok"]);
+    expect(run.code, run.err).toBe(0);
+    expect(existsSync(at(".grok", "hooks", "seshi.json"))).toBe(false);
+  });
+
   it("reports an OpenCode TUI config that is not JSON, in a plan and in install, writing nothing for it", async () => {
     mkdirSync(at("config", "opencode"), { recursive: true });
     mkdirSync(at(".pi", "agent"), { recursive: true });
@@ -705,6 +779,8 @@ describe("seshi capture install --dry-run", () => {
       "cursor",
       "devin",
       "droid",
+      "grok",
+      "omp",
       "opencode",
     ]);
     await expect(planCaptureInstall(context(), { agents: ["vim"] })).rejects.toThrow(
@@ -784,6 +860,23 @@ describe("seshi capture install --dry-run", () => {
     expect((await seshi(["capture", "install", "pi"])).out).toContain(`blocked pi: ${piNote()}`);
     expect(tree()).toEqual(before);
     expect(existsSync(statePath())).toBe(false);
+  });
+
+  it("gives a blocked agent whose hooks ran from elsewhere only the reason it is blocked", async () => {
+    foreignPi();
+    mkdirSync(dirname(statePath()), { recursive: true });
+    const now = new Date().toISOString();
+    writeFileSync(
+      statePath(),
+      JSON.stringify({
+        schema: "seshi/capture-state/1",
+        agents: { pi: { installed_at: now, hooks_at: now } },
+        sessions: {},
+      }),
+    );
+    const plan = await planCaptureInstall(context(), { command: COMMAND });
+    expect(plan.agents).toEqual([expect.objectContaining({ agent: "pi", blocked: true })]);
+    expect(plan.agents[0]?.notes).toEqual([expect.stringContaining(piNote())]);
   });
 
   it("installs the others beside a blocked agent, records only them, and fails as its preview does", async () => {
@@ -910,6 +1003,16 @@ describe("seshi capture's arguments", () => {
         now,
       ),
     ).toEqual({ agent: "claude-code", id: "s9" });
+    // grok gives the commands it runs its session's id.
+    expect(
+      resolveSession(
+        { positionals: [], session: true },
+        state,
+        { GROK_SESSION_ID: "g-1" },
+        "/",
+        now,
+      ),
+    ).toEqual({ agent: "grok", id: "g-1" });
     // Copilot gives the agent's shell commands its session's id.
     const inCopilot = { COPILOT_AGENT_SESSION_ID: "cp-3" };
     expect(resolveSession({ positionals: [], session: true }, state, inCopilot, "/", now)).toEqual({

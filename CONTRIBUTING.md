@@ -42,10 +42,11 @@ A Bun workspace, laid out as in the design decisions (X3,
 | `integrations/` | Everything specific to one agent or vendor (`claude-code`, `claude-platform`, `codex`, `cursor`, `datadog-trajectory`, `gemini-cli`, `opencode`, `pi`), each exporting one `Integration` from `@seshi/kit`, with its fixtures in `testdata/`. Two carry an editor add-on beside it: `claude-code/plugin` (the Claude desktop app's chip) and `cursor/extension` (Cursor's status bar; `bun run ext:build`) |
 | `spec/` | The cross-language contract: `layout.md` (the object layout), `openapi.yaml` (the HTTP API), `schemas/` (the trace, the envelope, the stored objects), the config schemas, and `testdata/` (the record sets and goldens every language must pass) |
 | `tests/` | Tests that cross packages, and the fixture and golden tooling (`tests/tooling/`) |
-| `scripts/` | Repository scripts: the layer check, the generators below, the hook timing check, the release build, npm packages and smoke test (`scripts/release/`), the install scripts (`scripts/install/`), the brand outliner (`scripts/brand/`) |
+| `scripts/` | Repository scripts: the layer check, the generators below, the hook timing check, the release build, npm packages and smoke test (`scripts/release/`), the install scripts (`scripts/install/`), the GitHub Action that `action.yml` at the root runs (`scripts/github-action/`), the brand outliner (`scripts/brand/`) |
 | `deploy/compose/` | The Docker kit: Compose files that run the published image, with its `.env.example` and README. `scripts/docker-kit-smoke.sh` boots it |
+| `deploy/sandbox/` | The Docker Sandboxes kit: a mixin that installs seshi beside the `claude` and `codex` agents in `sbx`, with example environment files and a demo. `scripts/sandbox-kit-smoke.sh` runs it against the Docker kit |
 | `docs/` | The user docs; [`docs/README.md`](docs/README.md) is the index. `docs/seshi/` holds the design decisions and the build notes |
-| `site/` | The documentation site, published to GitHub Pages: Astro and Starlight, built from `docs/`, `spec/openapi.yaml` and `brand/`. The home page is `site/src/home.mdx`; every other page comes from `docs/`. It has its own `package.json` and lockfile, outside the workspace. `cd site && bun install && bun run dev` serves it |
+| `site/` | The documentation site at https://docs.dosu.dev/seshi/ (deployed from `site/` by Vercel, `site/vercel.json`; also published to GitHub Pages): Astro and Starlight, built from `docs/`, `spec/openapi.yaml` and `brand/`. The home page is `site/src/home.mdx`; every other page comes from `docs/`. It has its own `package.json` and lockfile, outside the workspace. `cd site && bun install && bun run dev` serves it |
 | `brand/` | The brand files and colour tokens ([`brand/README.md`](brand/README.md)) |
 
 Packages are layered, and `bun run check` runs the layer check (`scripts/check-layers.ts`)
@@ -72,10 +73,13 @@ fails when one is stale, so run the generator in the same change as its source:
 ## Tests
 
 Tests sit beside the code (`*.test.ts`). They never call external services: use recorded
-fixtures or local fakes. The S3 store test is the exception CI runs against a live
-S3-compatible endpoint ([RustFS](https://github.com/rustfs/rustfs)); to run it locally, point
-`SESHI_TEST_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY` and `_SECRET_KEY` at any S3-compatible
-service. Without them it skips.
+fixtures or local fakes. The S3 store, LanceDB, and SQL conformance/deploy tests are the exception
+CI runs against a live S3-compatible endpoint ([RustFS](https://github.com/rustfs/rustfs)); to run
+them locally with static keys, point `SESHI_TEST_S3_BUCKET`, `_ACCESS_KEY`, `_SECRET_KEY` (and
+optionally `_ENDPOINT` / `_REGION` / `_SESSION_TOKEN`) at any S3-compatible service or AWS bucket.
+To run them against a live AWS S3 bucket using an EC2 instance profile, ECS task role, or EKS Pod
+Identity without static keys, set `SESHI_TEST_S3_BUCKET`, `SESHI_TEST_S3_REGION`, and
+`SESHI_TEST_S3_USE_ROLE=1`. Without `SESHI_TEST_S3_BUCKET` they skip.
 
 ## Benchmarks
 
@@ -208,7 +212,8 @@ so the subject line follows [Conventional Commits](https://www.conventionalcommi
 `fix(redact): …` releases a patch, `feat(capture): …` a minor, a `BREAKING CHANGE:` footer a
 major. A commit with another shape is not seen by the release pipeline at all; it ships with the
 next one that is. Each release writes the version into `packages/ts/model/package.json`, the
-Python client's `src/seshi/_version.py`, the Docker kit's image tag and `CHANGELOG.md`, tags `vX.Y.Z`, attaches the
+Python client's `src/seshi/_version.py`, the Docker kit's image tag, the Docker Sandboxes kit's
+version pin (`deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml`) and `CHANGELOG.md`, tags `vX.Y.Z`, attaches the
 binaries, install scripts and `SHA256SUMS` to the GitHub release, publishes the npm packages,
-and pushes `ghcr.io/dosu-ai/seshi`. Nobody edits
+and pushes `ghcr.io/dosu-ai/seshi` and `ghcr.io/dosu-ai/seshi-sandbox-kit`. Nobody edits
 a version field by hand.

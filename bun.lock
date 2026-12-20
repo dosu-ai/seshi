@@ -67,6 +67,7 @@
         "@seshi/integration-devin": "workspace:*",
         "@seshi/integration-droid": "workspace:*",
         "@seshi/integration-gemini-cli": "workspace:*",
+        "@seshi/integration-grok": "workspace:*",
         "@seshi/integration-opencode": "workspace:*",
         "@seshi/integration-pi": "workspace:*",
         "@seshi/kit": "workspace:*",
@@ -157,6 +158,14 @@
       "dependencies": {
         "@seshi/formats": "workspace:*",
         "@seshi/kit": "workspace:*",
+      },
+    },
+    "integrations/grok": {
+      "name": "@seshi/integration-grok",
+      "dependencies": {
+        "@seshi/formats": "workspace:*",
+        "@seshi/kit": "workspace:*",
+        "@seshi/model": "workspace:*",
       },
     },
     "integrations/opencode": {
@@ -550,6 +559,8 @@
     "@seshi/integration-droid": ["@seshi/integration-droid@workspace:integrations/droid"],
 
     "@seshi/integration-gemini-cli": ["@seshi/integration-gemini-cli@workspace:integrations/gemini-cli"],
+
+    "@seshi/integration-grok": ["@seshi/integration-grok@workspace:integrations/grok"],
 
     "@seshi/integration-opencode": ["@seshi/integration-opencode@workspace:integrations/opencode"],
 

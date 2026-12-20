@@ -43,8 +43,18 @@ export interface AwsCredentialOptions {
   /** How long a credentials endpoint has to answer; 5 s for a container agent, 1 s for IMDS,
    * by default. */
   timeoutMs?: number;
+  /** Delay before retrying a transient 429/5xx response from IMDSv2; 100 ms by default. */
+  retryDelayMs?: number;
   /** Reads `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`; `readFileSync` by default. */
   readFile?: (path: string) => string;
+}
+
+const IMDS_RETRY_DELAY_MS = 100;
+const RETRYABLE_HTTP = new Set([429, 500, 502, 503, 504]);
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** The JSON both ECS's agent and IMDS answer with. */
@@ -82,7 +92,8 @@ function parse(text: string, what: string, now: () => Date): Renewable<SigningCr
   const expires = typeof Expiration === "string" ? Date.parse(Expiration) : Number.NaN;
   // Keys without an expiry are kept for an hour, then asked for again.
   const lifetime = Number.isFinite(expires) ? expires - at : 60 * 60 * 1000;
-  return { value: credentials, renewAt: renewAt(at, lifetime) };
+  const expiresAt = Number.isFinite(expires) ? expires : at + 60 * 60 * 1000;
+  return { value: credentials, renewAt: renewAt(at, lifetime), expiresAt };
 }
 
 async function call(
@@ -175,6 +186,24 @@ export function containerCredentials(
   }, now);
 }
 
+/** Call IMDS once, retrying a single time on transient 429/5xx responses. Timeouts and
+ * connection errors are not retried so off-EC2 probes still fail fast within `timeout`. */
+async function callImds(
+  fetchImpl: Fetch,
+  url: string,
+  init: RequestInit,
+  what: string,
+  timeout: number,
+  retryDelayMs: number,
+  hint?: string,
+): Promise<Response> {
+  const first = await call(fetchImpl, url, init, what, timeout, hint);
+  if (!RETRYABLE_HTTP.has(first.status)) return first;
+  await first.body?.cancel().catch(() => undefined);
+  await sleep(retryDelayMs);
+  return call(fetchImpl, url, init, what, timeout, hint);
+}
+
 /** The role credentials of an EC2 instance's profile, from IMDSv2: a session token, the role's
  * name, then its keys. `AWS_EC2_METADATA_SERVICE_ENDPOINT` (or `_ENDPOINT_MODE=IPv6`) moves it;
  * `AWS_EC2_METADATA_DISABLED=true` turns it off (undefined). */
@@ -186,6 +215,7 @@ export function instanceCredentials(
   const fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
   const now = options.now ?? (() => new Date());
   const timeout = options.timeoutMs ?? IMDS_TIMEOUT_MS;
+  const retryDelay = options.retryDelayMs ?? IMDS_RETRY_DELAY_MS;
   const root = (
     env.AWS_EC2_METADATA_SERVICE_ENDPOINT ||
     (env.AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE?.toLowerCase() === "ipv6" ? IMDS_IPV6 : IMDS_IPV4)
@@ -194,12 +224,13 @@ export function instanceCredentials(
   return renewing(async () => {
     const session = (
       await text(
-        await call(
+        await callImds(
           fetchImpl,
           `${root}/latest/api/token`,
           { method: "PUT", headers: { "x-aws-ec2-metadata-token-ttl-seconds": IMDS_TOKEN_TTL } },
           what,
           timeout,
+          retryDelay,
           IMDS_HINT,
         ),
         what,
@@ -207,7 +238,7 @@ export function instanceCredentials(
     ).trim();
     const headers = { "x-aws-ec2-metadata-token": session };
     const base = `${root}/latest/meta-data/iam/security-credentials/`;
-    const listed = await call(fetchImpl, base, { headers }, what, timeout);
+    const listed = await callImds(fetchImpl, base, { headers }, what, timeout, retryDelay);
     if (listed.status === 404) {
       await listed.body?.cancel();
       throw new AwsCredentialsError(`${what}: the instance has no IAM role (instance profile)`);
@@ -215,9 +246,171 @@ export function instanceCredentials(
     const role = (await text(listed, what)).split("\n")[0]?.trim();
     if (!role) throw new AwsCredentialsError(`${what}: the instance has no IAM role`);
     // As listed: IAM role names are letters, digits and `+=,.@_-`, all fine in a URL path.
-    const response = await call(fetchImpl, `${base}${role}`, { headers }, what, timeout);
+    const response = await callImds(
+      fetchImpl,
+      `${base}${role}`,
+      { headers },
+      what,
+      timeout,
+      retryDelay,
+    );
     return parse(await text(response, what), `${what} for ${role}`, now);
   }, now);
+}
+
+function nonEmpty(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/** Static access keys read from environment variables (`R2_*` for `r2://`, then `S3_*`, then
+ * `AWS_*`). Each prefix's key id, secret, and (for `S3_*`/`AWS_*`) session token are kept
+ * together so a stray `AWS_SESSION_TOKEN` is never mixed with `S3_*` or `R2_*` keys, and a
+ * half-set pair fails immediately instead of silently falling through to an instance role. */
+export function envAwsCredentials(
+  env: Env,
+  options: { scheme?: "s3" | "r2" } = {},
+): SigningCredentials | undefined {
+  if (options.scheme === "r2") {
+    const id = nonEmpty(env.R2_ACCESS_KEY_ID);
+    const secret = nonEmpty(env.R2_SECRET_ACCESS_KEY);
+    if (id && secret) return { accessKeyId: id, secretAccessKey: secret };
+    if (id || secret) {
+      throw new StoreError("R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY must both be set");
+    }
+  }
+  const s3Id = nonEmpty(env.S3_ACCESS_KEY_ID);
+  const s3Secret = nonEmpty(env.S3_SECRET_ACCESS_KEY);
+  if (s3Id && s3Secret) {
+    const token = nonEmpty(env.S3_SESSION_TOKEN);
+    return {
+      accessKeyId: s3Id,
+      secretAccessKey: s3Secret,
+      ...(token ? { sessionToken: token } : {}),
+    };
+  }
+  if (s3Id || s3Secret) {
+    throw new StoreError("S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY must both be set");
+  }
+  const awsId = nonEmpty(env.AWS_ACCESS_KEY_ID);
+  const awsSecret = nonEmpty(env.AWS_SECRET_ACCESS_KEY);
+  if (awsId && awsSecret) {
+    const token = nonEmpty(env.AWS_SESSION_TOKEN);
+    return {
+      accessKeyId: awsId,
+      secretAccessKey: awsSecret,
+      ...(token ? { sessionToken: token } : {}),
+    };
+  }
+  if (awsId || awsSecret) {
+    throw new StoreError("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must both be set");
+  }
+  return undefined;
+}
+
+export interface AwsCredentialSourceInfo {
+  /** Human-readable description of which credential source applies (no secret values). */
+  source: string;
+  status: "ok" | "fail";
+  detail?: string;
+}
+
+/** Pure introspection of which AWS/S3 credential source `S3Store` would pick for these settings,
+ * for `seshi doctor --config` and diagnostics. Never makes network calls or returns secrets. */
+export function describeAwsCredentialSource(options: {
+  scheme: "s3" | "r2";
+  endpoint?: string;
+  hasConfigCredentials?: boolean;
+  env?: Env;
+}): AwsCredentialSourceInfo {
+  if (options.hasConfigCredentials) {
+    return { source: "config ([store.credentials])", status: "ok" };
+  }
+  const env = options.env ?? process.env;
+  try {
+    const fromEnv = envAwsCredentials(env, { scheme: options.scheme });
+    if (fromEnv) {
+      if (
+        options.scheme === "r2" &&
+        nonEmpty(env.R2_ACCESS_KEY_ID) &&
+        nonEmpty(env.R2_SECRET_ACCESS_KEY)
+      ) {
+        return { source: "environment (R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY)", status: "ok" };
+      }
+      if (nonEmpty(env.S3_ACCESS_KEY_ID) && nonEmpty(env.S3_SECRET_ACCESS_KEY)) {
+        return {
+          source: `environment (S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY${nonEmpty(env.S3_SESSION_TOKEN) ? " + S3_SESSION_TOKEN" : ""})`,
+          status: "ok",
+        };
+      }
+      return {
+        source: `environment (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY${nonEmpty(env.AWS_SESSION_TOKEN) ? " + AWS_SESSION_TOKEN" : ""})`,
+        status: "ok",
+      };
+    }
+  } catch (err) {
+    return {
+      source: "incomplete environment keys",
+      status: "fail",
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  }
+  const aws = options.scheme === "s3" && isAwsEndpoint(options.endpoint);
+  if (!aws) {
+    return {
+      source: "none",
+      status: "fail",
+      detail:
+        options.scheme === "r2"
+          ? "r2:// requires credentials in config or R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY (or S3_* / AWS_*)"
+          : `a role's keys are not sent to non-AWS endpoint ${options.endpoint}; provide credentials or S3_* / AWS_* keys`,
+    };
+  }
+  const profileVar = env.AWS_PROFILE
+    ? "AWS_PROFILE"
+    : env.AWS_DEFAULT_PROFILE
+      ? "AWS_DEFAULT_PROFILE"
+      : undefined;
+  if (profileVar) {
+    return {
+      source: `${profileVar} (${env[profileVar]})`,
+      status: "fail",
+      detail: `seshi does not read profiles from ~/.aws yet; give keys or unset ${profileVar}`,
+    };
+  }
+  if (env.AWS_WEB_IDENTITY_TOKEN_FILE) {
+    return {
+      source: "AWS_WEB_IDENTITY_TOKEN_FILE (EKS IRSA)",
+      status: "fail",
+      detail: "EKS IRSA is not supported yet; use EKS Pod Identity or static keys",
+    };
+  }
+  if (env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI) {
+    return { source: "ECS task role (AWS_CONTAINER_CREDENTIALS_RELATIVE_URI)", status: "ok" };
+  }
+  if (env.AWS_CONTAINER_CREDENTIALS_FULL_URI) {
+    try {
+      containerUrl(env);
+    } catch (err) {
+      return {
+        source: "invalid AWS_CONTAINER_CREDENTIALS_FULL_URI",
+        status: "fail",
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
+    return {
+      source: "container credentials / EKS Pod Identity (AWS_CONTAINER_CREDENTIALS_FULL_URI)",
+      status: "ok",
+    };
+  }
+  if (env.AWS_EC2_METADATA_DISABLED?.toLowerCase() === "true") {
+    return {
+      source: "none (AWS_EC2_METADATA_DISABLED=true)",
+      status: "fail",
+      detail: "no static keys, no container credentials URI, and EC2 instance metadata is disabled",
+    };
+  }
+  return { source: "EC2 instance role (IMDSv2)", status: "ok" };
 }
 
 /** Whether `endpoint` is AWS's own: absent, or a host under `amazonaws.com` (or

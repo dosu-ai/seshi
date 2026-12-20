@@ -8,6 +8,7 @@ import {
   DEFAULT_REVIEW_TIMEOUT_MS,
   filterFor,
   maxInputCharsOf,
+  OPENROUTER_PART_CHARS,
   parseListen,
   type ReviewPolicy,
   resolveSteps,
@@ -447,6 +448,17 @@ describe("sources", () => {
     expect(config.sources[2]).toMatchObject({ ordered_keys: false, format: "atif" });
   });
 
+  it("read Devin Cloud without downloading full output unless asked", () => {
+    const devin = { id: "devin-pat", type: "devin-cloud", token: { env: "DT" }, org_id: "org-1" };
+    expect(ok({ sources: [devin] }).sources[0]).toMatchObject({
+      max_sessions: 20,
+      full_output: false,
+    });
+    expect(ok({ sources: [{ ...devin, full_output: true }] }).sources[0]).toMatchObject({
+      full_output: true,
+    });
+  });
+
   it("take Datadog tags as key:value, a bare site, an http(s) API URL and a page size", () => {
     expect(
       ok({
@@ -835,6 +847,51 @@ describe("review", () => {
     ]);
   });
 
+  it("takes openrouter-decisions as a decision model, with its own defaults", () => {
+    const raven = { provider: "openrouter-decisions", api_key: "or-key" };
+    const config = ok({
+      review: {
+        policies: [
+          { id: "r", decision: raven, redactor: { provider: "anthropic", api_key: "sk-ant" } },
+        ],
+      },
+    });
+    const policy = config.review.policies[0] as ReviewPolicy;
+    expect(resolveSteps(policy).decision).toMatchObject({
+      provider: "openrouter-decisions",
+      model: "langchain/raven-1",
+      base_url: "https://openrouter.ai/api/v1",
+      timeout_ms: 10_000,
+      thresholds: { drop: 0.7, redact: 0.5 },
+    });
+    expect(maxInputCharsOf(policy)).toBe(OPENROUTER_PART_CHARS);
+    expect(maxInputCharsOf({ ...policy, max_input_chars: 50_000 })).toBe(50_000);
+    // Only raven-1 was evaluated at 400k-character parts; another model gets the usual default.
+    const other = { ...policy, decision: { ...policy.decision, model: "typesafe/jev-router" } };
+    expect(maxInputCharsOf(other)).toBe(DEFAULT_MAX_INPUT_CHARS);
+    expect(maxInputCharsOf({ ...other, max_input_chars: 30_000 })).toBe(30_000);
+    expect(
+      maxInputCharsOf({ ...policy, decision: { ...policy.decision, model: "langchain/raven-1" } }),
+    ).toBe(OPENROUTER_PART_CHARS);
+    expect(
+      messages({
+        review: {
+          policies: [
+            { id: "a", decision: raven },
+            {
+              id: "b",
+              decision: { provider: "openrouter-decisions" },
+              redactor: { provider: "anthropic", api_key: "k" },
+            },
+          ],
+        },
+      }),
+    ).toEqual([
+      "review.policies.0.redactor: openrouter-decisions makes decisions only; name the redactor's provider",
+      "review.policies.1.decision: openrouter-decisions needs an api_key (review is off until a provider key is given)",
+    ]);
+  });
+
   it("refuses typesafe as a redactor, and decision-model keys on an LLM", () => {
     const ts = { provider: "typesafe", api_key: "ts-key" };
     expect(
@@ -882,7 +939,7 @@ describe("review", () => {
       "review.policies.0.redactor: typesafe makes decisions only; name the redactor's provider",
       "review.policies.1.decision: typesafe needs an api_key (review is off until a provider key is given)",
       "review.policies.2.decision: typesafe writes no text, so max_tokens does not apply",
-      "review.policies.3.decision: thresholds apply to decision models only (typesafe, openai-decisions, gemini-decisions): an LLM answers with its own label",
+      "review.policies.3.decision: thresholds apply to decision models only (typesafe, openai-decisions, gemini-decisions, openrouter-decisions): an LLM answers with its own label",
       "review.policies.4.decision: long_context applies to typesafe only",
       "review.policies.5.decision.thresholds.redact: Too small: expected number to be >0",
       "review.policies.6.decision: thresholds.redact (0.95) is above thresholds.drop (0.85): a likely drop would be allowed",

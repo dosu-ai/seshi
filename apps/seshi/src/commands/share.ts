@@ -217,7 +217,7 @@ export async function run(ctx: CommandContext, verb: "share" | "unshare"): Promi
   try {
     const target = await targetOf(ctx, parsed);
     if (typeof target === "string") return helpOrUsageError(ctx, json, target, usage(verb));
-    const account = openAccount(ctx);
+    const account = await openAccount(ctx);
     const style = await styleFor(ctx, { json, theme: account.cli.theme });
     backend = await openBackend(ctx, account, {
       ...(parsed.server ? { server: parsed.server } : {}),

@@ -37,8 +37,10 @@ Format = Literal[
     "cursor",
     "devin",
     "droid",
+    "grok",
     "opencode",
     "pi",
+    "omp",
     "gemini-cli",
     "atif",
     "datadog-trajectory",
@@ -63,7 +65,16 @@ Scope = Literal[
 TokenKind = Literal["org", "admin", "device", "service", "invite"]
 OwnerBasis = Literal["verified", "claimed", "service"]
 CallerKind = Literal["person", "device", "service", "admin", "static", "local"]
-SourceKind = Literal["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "claude-compliance"]
+SourceKind = Literal[
+    "upload",
+    "hook",
+    "otlp",
+    "datadog",
+    "s3",
+    "cursor-cloud",
+    "devin-cloud",
+    "claude-compliance",
+]
 RenderFormat = Literal["seshi", "letta", "otlp", "atif"]
 """How a trace is returned: `seshi` (`Trace`), `letta` (`LettaTrace`), `otlp` (`OtlpTrace`) or
 `atif` (`AtifDocument`)."""
@@ -589,8 +600,9 @@ class AssistantRecord(Response):
 
 
 class ToolResultSize(Response):
-    """How big a tool's result was before normalization cut it to fit (`content` keeps about
-    2,500 characters, its start and end): what the agent's context took in."""
+    """How big a tool's result was before normalization cut it to fit (`content` keeps it whole
+    up to the server's `limits.max_tool_chars`, past which its start and end; about 2,500
+    characters on older traces): what the agent's context took in."""
 
     chars: int
     """Its length in Unicode code points before normalization's cut and a capture hook's (Cursor

@@ -1,0 +1,13 @@
+{
+  "name": "seshi",
+  "owner": {
+    "name": "Dosu"
+  },
+  "plugins": [
+    {
+      "name": "seshi",
+      "source": "./integrations/droid/plugin",
+      "description": "Session Capture for Factory Droid: the capture hooks and the /session-capture skill."
+    }
+  ]
+}

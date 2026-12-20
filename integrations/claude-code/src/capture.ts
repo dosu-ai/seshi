@@ -141,13 +141,13 @@ function agentOfPath(path: string): string | undefined {
   if (parts.includes(".copilot")) return "Copilot";
   if (parts.at(-3) === "session-state" && parts.at(-1) === "events.jsonl") return "Copilot";
   if (parts.includes("agent-transcripts") || parts.includes(".cursor")) return "Cursor";
-  if (parts.includes(".grok")) return "Grok Build";
+  if (parts.includes(".grok")) return "the grok CLI";
   if (parts.includes(".gemini")) return "Gemini CLI";
   if (parts.includes(".factory")) return "Factory Droid";
   return undefined;
 }
 
-/** Which other agent ran one of Claude Code's hooks (Devin, Cursor, Grok Build and Copilot read
+/** Which other agent ran one of Claude Code's hooks (Devin, Cursor, the grok CLI and Copilot read
  * its settings), and how that shows; undefined when it is Claude Code. A transcript in Claude
  * Code's projects folder decides first: a session started from another agent's shell inherits
  * that agent's variables. */
@@ -161,7 +161,8 @@ export function otherAgent(
   if (path && inClaudeProjects(path)) return undefined;
   if (env.DEVIN_PROJECT_DIR) return "Devin (DEVIN_PROJECT_DIR is set)";
   if (env.COPILOT_CLI) return "Copilot (COPILOT_CLI is set)";
-  if (env.GROK_HOOK_EVENT || env.GROK_SESSION_ID) return "Grok Build (its GROK_ variables are set)";
+  if (env.GROK_HOOK_EVENT || env.GROK_SESSION_ID)
+    return "the grok CLI (its GROK_ variables are set)";
   if ("cursor_version" in object) return "Cursor (the payload has cursor_version)";
   if (!stringField(object, "session_id") && stringField(object, "sessionId")) {
     return "an agent that names its session sessionId";

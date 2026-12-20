@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import type { Identity } from "@seshi/model";
-import { managedOrgKey, openAccount, serverOf } from "../account/account";
+import { credentialLocation, managedOrgKey, openAccount, serverOf } from "../account/account";
 import { openBackend, ServerBackend } from "../backend";
 import { EXIT } from "../cli/exit";
 import { failWith } from "../cli/failures";
@@ -40,7 +40,7 @@ function lines(
   out.push(
     login?.mode === "proxy"
       ? `  credential  ${identity.kind ?? "?"} (${via}), never kept on this machine`
-      : `  credential  ${identity.kind ?? "?"} (${via}), kept in the ${login?.stored_in ?? "?"}`,
+      : `  credential  ${identity.kind ?? "?"} (${via}), kept in ${credentialLocation(login?.stored_in ?? "?")}`,
   );
   if (identity.role) out.push(`  role        ${identity.role}`);
   if (identity.scopes) out.push(`  scopes      ${identity.scopes.join(", ")}`);
@@ -59,7 +59,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     return helpOrUsageError(ctx, json, (err as Error).message, USAGE);
   }
   try {
-    const account = openAccount(ctx);
+    const account = await openAccount(ctx);
     const style = await styleFor(ctx, { json, theme: account.cli.theme });
     const backend = await openBackend(ctx, account, {
       ...(values.server ? { server: values.server } : {}),

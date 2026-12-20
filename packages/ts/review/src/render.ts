@@ -96,6 +96,30 @@ export function splitPart(part: readonly Entry[], minChars = 1_000): Entry[][] |
   return halves.map((h) => [entry.part ? { ...h, part: entry.part } : h]);
 }
 
+/** A part packed again into parts of at most `budget`, in order, a field longer than that cut
+ * into overlapping windows (a window already numbered keeps its number); the part itself when it
+ * fits. */
+export function repacked(part: Entry[], budget: number): Entry[][] {
+  if (part.reduce((n, e) => n + size(e), 0) <= budget) return [part];
+  const out: Entry[][] = [];
+  let current: Entry[] = [];
+  let used = 0;
+  for (const entry of part) {
+    for (const w of windows(entry, budget)) {
+      const piece = entry.part ? { ...w, part: entry.part } : w;
+      if (used + size(piece) > budget && current.length > 0) {
+        out.push(current);
+        current = [];
+        used = 0;
+      }
+      current.push(piece);
+      used += size(piece);
+    }
+  }
+  if (current.length > 0) out.push(current);
+  return out;
+}
+
 export function partsOf(records: readonly NormalizedRecord[], budget: number): Entry[][] {
   const entries = entriesOf(records);
   const turns: Entry[][] = [];

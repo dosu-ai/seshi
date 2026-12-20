@@ -1,0 +1,176 @@
+---
+/** Categorized documentation directory modeled after clean top-ruled topic lists. */
+import { withBase } from "./links.ts";
+
+interface DocLink {
+  readonly label: string;
+  readonly href: string;
+}
+
+interface DocSection {
+  readonly title: string;
+  readonly description: string;
+  readonly links: readonly DocLink[];
+}
+
+const sections: DocSection[] = [
+  {
+    title: "Capture & CLI",
+    description: "Install hooks, control opt-out and retraction, and inspect local state.",
+    links: [
+      { label: "Install Seshi", href: "/install/" },
+      { label: "Agent-guided setup", href: "/agent-setup/" },
+      { label: "Capture sessions", href: "/capture/" },
+      { label: "CLI reference", href: "/cli/" },
+    ],
+  },
+  {
+    title: "Search, SQL & AI",
+    description: "Query team transcripts with full-text search, SQL analytics, and MCP.",
+    links: [
+      { label: "Search and SQL", href: "/search/" },
+      { label: "MCP server", href: "/agents/" },
+      { label: "Session costs", href: "/cost/" },
+    ],
+  },
+  {
+    title: "Deploy & Operate",
+    description: "Run the server, configure serverless buckets, and roll out via MDM.",
+    links: [
+      { label: "Server architecture", href: "/server/" },
+      { label: "Serverless mode", href: "/serverless/" },
+      { label: "Configuration reference", href: "/config/" },
+      { label: "Fleet deployment (MDM)", href: "/fleet/" },
+    ],
+  },
+  {
+    title: "Security & Privacy",
+    description: "Strip secrets before storage and review sensitive prose with models.",
+    links: [
+      { label: "Redaction rules & packs", href: "/redaction/" },
+      { label: "Model review", href: "/model-review/" },
+    ],
+  },
+  {
+    title: "Data Sources",
+    description: "Ingest cloud and server-side sessions without installing laptop hooks.",
+    links: [
+      { label: "OTLP ingest", href: "/otlp/" },
+      { label: "Datadog sync", href: "/datadog/" },
+      { label: "S3 bucket sync", href: "/s3-sync/" },
+      { label: "Cursor Cloud sync", href: "/cursor-cloud/" },
+      { label: "Devin Cloud sync", href: "/devin-cloud/" },
+      { label: "Claude Compliance sync", href: "/claude-compliance/" },
+    ],
+  },
+  {
+    title: "Developers & API",
+    description: "Build custom uploaders, readers, and analytics on open trace schemas.",
+    links: [
+      { label: "HTTP API reference", href: "/api/" },
+      { label: "Client libraries (TS & Python)", href: "/client/" },
+      { label: "Trace formats", href: "/formats/" },
+    ],
+  },
+];
+---
+
+<section aria-labelledby="explore-heading" class="seshi-dir not-content">
+  <div class="seshi-dir-head">
+    <h2 id="explore-heading">Browse by topic</h2>
+    <a class="seshi-dir-all" href={withBase("/overview/")}>Full documentation index &rarr;</a>
+  </div>
+  <div class="seshi-dir-grid">
+    {sections.map((section) => (
+      <div class="seshi-dir-card">
+        <h3>{section.title}</h3>
+        <p>{section.description}</p>
+        <ul>
+          {section.links.map((link) => (
+            <li>
+              <a href={withBase(link.href)}>{link.label}</a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))}
+  </div>
+</section>
+
+<style>
+  .seshi-dir {
+    margin-top: clamp(2.5rem, 5vw, 3.75rem);
+  }
+  .seshi-dir-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 1.25rem;
+  }
+  .seshi-dir-head h2 {
+    margin: 0;
+    font-size: var(--sl-text-h2);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--sl-color-white);
+  }
+  .seshi-dir-all {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--sl-color-text-accent);
+    text-decoration: none;
+  }
+  .seshi-dir-all:hover {
+    text-decoration: underline;
+  }
+  .seshi-dir-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.75rem var(--seshi-column-gap);
+  }
+  @media (max-width: 60rem) {
+    .seshi-dir-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 40rem) {
+    .seshi-dir-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .seshi-dir-card {
+    padding-top: 1rem;
+    border-top: 1px solid var(--sl-color-hairline);
+  }
+  .seshi-dir-card h3 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--sl-color-white);
+  }
+  .seshi-dir-card p {
+    margin: 0.35rem 0 0.85rem;
+    font-size: 0.875rem;
+    line-height: 1.55;
+    color: var(--sl-color-gray-3);
+  }
+  .seshi-dir-card ul {
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+  .seshi-dir-card li + li {
+    margin-top: 0.35rem;
+  }
+  .seshi-dir-card li a {
+    font-size: 0.875rem;
+    font-weight: 550;
+    color: var(--sl-color-text-accent);
+    text-decoration: none;
+  }
+  .seshi-dir-card li a:hover {
+    text-decoration: underline;
+  }
+</style>

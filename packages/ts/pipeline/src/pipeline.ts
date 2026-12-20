@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { type FormatRegistry, NormalizeError } from "@seshi/formats";
 import {
   type AppliedEnvelope,
+  DEFAULT_MAX_TOOL_CHARS,
   type DroppedPrefix,
   EMPTY_PREFIX_SHA256,
   type Envelope,
@@ -637,10 +638,10 @@ export class Pipeline {
       (repo === undefined ? undefined : this.toolCallsRedactedFor?.(repo)) ??
       (storedRepo && storedRepo !== repo ? this.toolCallsRedactedFor?.(storedRepo) : undefined);
     if (entry === undefined) return base;
-    return withToolCallsRedacted(
-      base,
-      envelope.parent_session_id !== undefined ? { subagent: true } : {},
-    );
+    return withToolCallsRedacted(base, {
+      subagent: envelope.parent_session_id !== undefined,
+      grok: envelope.format === "grok",
+    });
   }
 
   /** Refuse a session in a repository the org's exclude list names: nothing of it is stored. */
@@ -1162,6 +1163,12 @@ export class Pipeline {
     }
   }
 
+  /** `[limits] max_tool_chars` as normalization takes it: `null` for no cap. */
+  private maxToolChars(): number | null {
+    const max = this.limits.max_tool_chars ?? DEFAULT_MAX_TOOL_CHARS;
+    return max === 0 ? null : max;
+  }
+
   private normalize(
     format: string,
     text: string,
@@ -1174,8 +1181,11 @@ export class Pipeline {
         source: format,
         transcript: text,
         ...(offset > 0 ? { chunk: { offset, session_id: sessionId } } : {}),
-        // A log with no times of its own carries on from the session's last stored record.
-        ...(offset > 0 && after ? { hints: { after: new Date(after) } } : {}),
+        hints: {
+          // A log with no times of its own carries on from the session's last stored record.
+          ...(offset > 0 && after ? { after: new Date(after) } : {}),
+          max_tool_chars: this.maxToolChars(),
+        },
       });
       return outcome.empty ? { records: outcome.records } : outcome;
     } catch (err) {

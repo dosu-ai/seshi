@@ -34,7 +34,7 @@ export function newInput(
   history: readonly NormalizedRecord[],
   input: readonly NormalizedRecord[],
 ): NormalizedRecord[] {
-  const past: History = { keys: [], records: [], skipped: [], pending: [] };
+  const past: History = { keys: [], events: [], records: [], skipped: [], pending: [] };
   remember(past, history);
   return matchInput(past, input).fresh;
 }
@@ -44,6 +44,8 @@ export function newInput(
  * (reasoning) said just before `records[i]`, and `pending` those said since the last one. */
 interface History {
   keys: string[];
+  /** For each compared record, the kind of event whose input it came from, if any. */
+  events: (string | undefined)[];
   records: NormalizedRecord[];
   skipped: NormalizedRecord[][];
   pending: NormalizedRecord[];
@@ -133,7 +135,7 @@ function matchInput(
   return { fresh: [...input], seen: [...input] };
 }
 
-function remember(history: History, records: readonly NormalizedRecord[]): void {
+function remember(history: History, records: readonly NormalizedRecord[], event?: string): void {
   for (const record of records) {
     if (record.role === "meta") continue;
     if (!compared(record)) {
@@ -141,6 +143,7 @@ function remember(history: History, records: readonly NormalizedRecord[]): void 
       continue;
     }
     history.keys.push(keyOf(record));
+    history.events.push(event);
     history.records.push(record);
     history.skipped.push(history.pending);
     history.pending = [];
@@ -206,10 +209,67 @@ function mergeTool(keep: SpanPart, other: SpanPart): SpanPart {
   return out;
 }
 
+/** Gives each reply and tool call that names a `reply_scope` its request's response id. An
+ * event is logged when the thing ends, so they are taken in order of their ends: on a tie, use
+ * producer order if available, otherwise a turn's start, request, then what answers it. */
+function pairReplies(parts: SpanPart[]): SpanPart[] {
+  if (!parts.some((part) => part.reply_scope !== undefined)) return parts;
+  const RANK = { other: 0, request: 1, reply: 2, tool: 2 } as const;
+  const kindOf = (part: SpanPart): keyof typeof RANK => {
+    if (part.llm_call !== undefined) return part.output ? "other" : "request";
+    if (part.output !== undefined) return "reply";
+    return part.tool !== undefined ? "tool" : "other";
+  };
+  const scoped = parts.flatMap((part) => {
+    if (part.reply_scope === undefined) return [];
+    const end = endOf(part);
+    const scope = part.reply_scope;
+    // Use one ordering per tied group even when only some events have a sequence.
+    return [{ part, scope, end, key: JSON.stringify([scope, end]), kind: kindOf(part) }];
+  });
+  const incomplete = new Set(
+    scoped.filter((s) => s.part.reply_sequence === undefined).map((s) => s.key),
+  );
+  scoped.sort((a, b) => {
+    const time = compareNanos(a.end, b.end);
+    if (time) return time;
+    if (a.scope !== b.scope) return a.scope < b.scope ? -1 : 1;
+    if (!incomplete.has(a.key)) {
+      const order = (a.part.reply_sequence ?? 0) - (b.part.reply_sequence ?? 0);
+      if (order) return order;
+    }
+    return RANK[a.kind] - RANK[b.kind];
+  });
+  /** The last request of each scope, and whether a reply answered it. */
+  const last = new Map<string, { request: SpanPart; answered: boolean }>();
+  const paired = new Map<SpanPart, string>();
+  const pair = (request: SpanPart, part: SpanPart) => {
+    const id = request.response_id ?? `${request.trace_id}-${request.span_id}`;
+    paired.set(request, id);
+    paired.set(part, id);
+  };
+  for (const { part, scope, kind } of scoped) {
+    const before = last.get(scope);
+    if (kind === "request") last.set(scope, { request: part, answered: false });
+    else if (kind === "reply") {
+      if (!before || before.answered) continue;
+      before.answered = true;
+      pair(before.request, part);
+    } else if (kind === "tool") {
+      // Made by that request, answered or not.
+      if (before) pair(before.request, part);
+    } else last.delete(scope);
+  }
+  return parts.map((part) => {
+    const id = paired.get(part);
+    return id === undefined ? part : { ...part, response_id: id };
+  });
+}
+
 function distinct(parts: readonly SpanPart[]): SpanPart[] {
   const bySpan = new Map<string, SpanPart>();
   for (const part of parts) bySpan.set(`${part.trace_id}-${part.span_id}`, part);
-  const ordered = [...bySpan.values()].sort(byStart);
+  const ordered = pairReplies([...bySpan.values()]).sort(byStart);
   const byResponse = new Map<string, SpanPart>();
   const dropped = new Set<SpanPart>();
   const merged = new Map<SpanPart, SpanPart>();
@@ -319,10 +379,18 @@ export function assembleSpanParts(
   let seq = 0;
   const outputs = new Map<SpanPart, NormalizedRecord[]>();
   const toolInfo = new Map<string, { duration_ms?: number; ok?: boolean }>();
+  /** A tool call's record, and the response id of the request that made it (`reply_scope`). */
+  const madeBy = new Map<NormalizedRecord, string>();
 
   for (const part of parts) {
     const thread = part.thread ?? "";
-    const history = histories.get(thread) ?? { keys: [], records: [], skipped: [], pending: [] };
+    const history = histories.get(thread) ?? {
+      keys: [],
+      events: [],
+      records: [],
+      skipped: [],
+      pending: [],
+    };
     histories.set(thread, history);
     if (part.input) {
       const kept: NormalizedRecord[] = [];
@@ -342,8 +410,14 @@ export function assembleSpanParts(
           messages.push(record);
         }
       }
-      const { fresh, seen } = matchInput(history, messages);
-      remember(history, fresh);
+      // Right after a message from the same kind of event, an event's message is new whatever
+      // its words: the tool calls between them never enter the history to tell them apart.
+      const event = part.input_event;
+      const { fresh, seen } =
+        event !== undefined && history.events.at(-1) === event
+          ? { fresh: [...messages], seen: [...messages] }
+          : matchInput(history, messages);
+      remember(history, fresh, event);
       kept.push(...fresh);
       sent.push(...seen);
       inputs.set(
@@ -380,19 +454,15 @@ export function assembleSpanParts(
         const declared = called.get(id);
         let at = endOf(part);
         if (declared === undefined) {
-          segments.push({
-            at: startOf(part),
-            phase: 0,
-            seq: seq++,
-            records: [
-              {
-                role: "assistant",
-                content: null,
-                tool_calls: [{ id, name: tool.name, args: tool.args ?? "{}" }],
-                timestamp: part.started_at,
-              },
-            ],
-          });
+          const call: NormalizedRecord = {
+            role: "assistant",
+            content: null,
+            tool_calls: [{ id, name: tool.name, args: tool.args ?? "{}" }],
+            timestamp: part.started_at,
+          };
+          if (part.reply_scope !== undefined && part.response_id !== undefined)
+            madeBy.set(call, part.response_id);
+          segments.push({ at: startOf(part), phase: 0, seq: seq++, records: [call] });
         } else {
           const after = (BigInt(declared) + 1n).toString();
           if (compareNanos(at, after) < 0) at = after;
@@ -488,6 +558,16 @@ export function assembleSpanParts(
       (record as { llm_call?: string }).llm_call = call.id;
       used.set(call.id, call);
       if (record.role === "assistant") at++;
+    }
+  }
+
+  // A request answered by a tool call alone still has a record to stand for it.
+  if (madeBy.size > 0) {
+    const byResponse = new Map<string, LlmCall>();
+    for (const [part, call] of fixed) if (part.response_id) byResponse.set(part.response_id, call);
+    for (const [record, response] of madeBy) {
+      const call = byResponse.get(response);
+      if (call) label([record], call);
     }
   }
 

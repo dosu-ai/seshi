@@ -10,18 +10,35 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { appendLog, LOG_MAX_BYTES, LockTimeout, withLock, writePrivateFile } from "./files";
+import {
+  appendLog,
+  LOG_MAX_BYTES,
+  LocalLock,
+  LockTimeout,
+  withLock,
+  writePrivateFile,
+} from "./files";
 import { type CapturePaths, captureDir, capturePaths } from "./paths";
+import { DEFAULT_RULES, decide } from "./rules";
 import { appendSpool, readSpool, removeSpool, spoolCount } from "./spool";
 import {
+  backfillSkips,
   type CaptureState,
   emptyState,
   endPause,
+  forgetBackfillsGone,
   isPaused,
+  keepPlaces,
+  keptPlaces,
   MAX_PAUSES,
+  newPlaces,
   newSecret,
   pauseWindows,
+  placeKey,
   readState,
+  recordBackfillSkip,
+  type SessionState,
+  STATE_SCHEMA,
   StateUnreadable,
   sessionKey,
   stateFacts,
@@ -71,6 +88,19 @@ describe("where capture keeps its files (F9.1)", () => {
 });
 
 describe("the state file (F9.5)", () => {
+  it("only shares pi off decisions when both session and file match", () => {
+    const st = emptyState();
+    const entry = { agent: "pi", session_id: "one", first_seen: "", path: join(dir, "one") };
+    st.sessions["pi:one"] = { ...entry, toggle: "off" };
+    const other = { ...entry, agent: "omp" };
+    expect(stateFacts(st, "omp", other, new Date()).toggle).toBe("off");
+    expect(
+      stateFacts(st, "omp", { ...other, path: join(dir, "two") }, new Date()).toggle,
+    ).toBeUndefined();
+    expect(
+      stateFacts(st, "omp", { ...other, session_id: "two" }, new Date()).toggle,
+    ).toBeUndefined();
+  });
   it("is empty until written, then private", async () => {
     expect(readState(paths)).toEqual(emptyState());
     await updateState(paths, (s) => {
@@ -195,6 +225,24 @@ describe("the state file (F9.5)", () => {
     expect(stateFacts(emptyState(), "a", undefined, now)).toEqual({ paused: false, uploaded: 0 });
   });
 
+  it("holds a subagent through every record of an excluded session above it", () => {
+    const excluded = { at: "x", message: "the org excludes acme/app" };
+    const state: CaptureState = {
+      schema: STATE_SCHEMA,
+      agents: {},
+      sessions: {
+        "a:g": { agent: "a", session_id: "g", first_seen: "x", places: { "/g": "kg" } },
+        "a:p": { agent: "a", session_id: "p", first_seen: "x", parent_session_id: "g", excluded },
+        "a:c": { agent: "a", session_id: "c", first_seen: "x", parent_session_id: "p" },
+      },
+    };
+    const facts = stateFacts(state, "a", state.sessions["a:c"], new Date());
+    expect(facts.keptOut).toEqual([{ folder: "/g", key: "kg", above: true }]);
+    // The grandparent's folder moved: a release leaves the excluded parent, and so this, held.
+    const held = decide({ rules: DEFAULT_RULES, place: { cwd: "/g" }, moved: "/g", ...facts });
+    expect(held.keptHeld).toBe("above");
+  });
+
   it("names an upload after its retractions, and makes long random secrets", () => {
     expect(uploadId({ session_id: "s1" })).toBe("s1");
     expect(uploadId({ session_id: "s1", generation: 2 })).toBe("s1~2");
@@ -238,6 +286,12 @@ describe("files", () => {
     expect(await withLock(target, () => "got it", { timeoutMs: 1000 })).toBe("got it");
     writeFileSync(`${target}.~lock`, "alive");
     await expect(withLock(target, () => "never", { timeoutMs: 50 })).rejects.toThrow(LockTimeout);
+  });
+
+  it("waits rather than spinning if it cannot read the stale lock's owner", () => {
+    const path = join(dir, "blocked.~lock");
+    mkdirSync(path);
+    expect(new LocalLock(path).clearIfStale(1, Date.now() + 1000)).toBe("held");
   });
 
   it("rolls the log over past its size", () => {
@@ -314,5 +368,126 @@ describe("one uploader per machine", () => {
     expect(takeOverStaleLock(paths, late, now)).toBe(false);
     expect(next?.held()).toBe(true);
     expect(() => statSync(`${paths.uploaderLock}.takeover`)).toThrow();
+  });
+});
+
+describe("a session a backfill skipped (recordBackfillSkip)", () => {
+  const skipped: SessionState = {
+    agent: "fake",
+    session_id: "s",
+    first_seen: "x",
+    backfill_skipped: "x",
+    visibility: "owner",
+    excluded: { at: "x", message: "excluded", entry: "acme/app", from: "config" },
+    denied: { "/app": { key: "k" } },
+  };
+
+  it("records one seshi does not know yet as it is", () => {
+    const state = emptyState();
+    recordBackfillSkip(state, skipped);
+    expect(state.sessions["fake:s"]).toEqual(skipped);
+  });
+
+  it("leaves one a hook or the sweep recorded meanwhile theirs, with what the backfill was told", () => {
+    const state = emptyState();
+    state.sessions["fake:s"] = { agent: "fake", session_id: "s", first_seen: "y", path: "/t" };
+    recordBackfillSkip(state, skipped);
+    expect(state.sessions["fake:s"]).toEqual({
+      agent: "fake",
+      session_id: "s",
+      first_seen: "y",
+      path: "/t",
+      visibility: "owner",
+      excluded: skipped.excluded,
+      denied: skipped.denied,
+    });
+    // Already sent to the team: its visibility stays.
+    state.sessions["fake:s"] = { agent: "fake", session_id: "s", first_seen: "y", sent: true };
+    recordBackfillSkip(state, skipped);
+    expect(state.sessions["fake:s"]?.visibility).toBeUndefined();
+  });
+});
+
+describe("forgetting skipped backfills' records of chats gone from a store", () => {
+  it("forgets only those recorded before the store was read, unchanged since", () => {
+    const record = (id: string, at: string): SessionState => ({
+      agent: "fake",
+      session_id: id,
+      first_seen: at,
+      backfill_skipped: at,
+    });
+    const state = emptyState();
+    state.sessions["fake:gone"] = record("gone", "t1");
+    state.sessions["fake:there"] = record("there", "t1");
+    state.sessions["fake:again"] = record("again", "t1");
+    const uploaded = { ...record("retracting", "t1"), sent: true, secret: "test-secret" };
+    state.sessions["fake:retracting"] = uploaded;
+    state.sessions["other:gone"] = { ...record("gone", "t1"), agent: "other" };
+    // Kept out by the exclude list: a listing that misses it (seshi's copy newer than the store)
+    // must not let a later run judge it as new.
+    state.sessions["fake:excluded"] = {
+      ...record("excluded", "t1"),
+      excluded: { at: "t1", message: "the org excludes acme/app", entry: "acme/app" },
+    };
+    const before = backfillSkips(state);
+    // Meanwhile another run records a chat it found, and one again.
+    state.sessions["fake:new"] = record("new", "t2");
+    state.sessions["fake:again"] = record("again", "t2");
+    // Turned off after the listing began: its secret must survive to retract the server copy.
+    state.sessions["fake:retracting"] = { ...uploaded, retract: "pending" };
+    forgetBackfillsGone(state, before, new Map([["fake", new Set(["there"])]]));
+    expect(Object.keys(state.sessions).sort()).toEqual([
+      "fake:again",
+      "fake:excluded",
+      "fake:new",
+      "fake:retracting",
+      "fake:there",
+      "other:gone",
+    ]);
+    expect(state.sessions["fake:retracting"]?.secret).toBe("test-secret");
+  });
+});
+
+describe("where a session's folders were (places)", () => {
+  it("records which repo and checkout a folder is in once: the first stays", () => {
+    const at = (root: string, checkouts: string[] = []) =>
+      placeKey({ repo: { root }, checkoutFolders: checkouts.map((checkout) => ({ checkout })) });
+    expect(placeKey({})).toBeUndefined();
+    // A folder a worktree's link leads out to: in no repo, still by its checkout.
+    expect(placeKey({ checkoutFolders: [{ checkout: "/app" }] })).toBeDefined();
+    // The checkout, not the folder's names in it.
+    const names = [
+      { checkout: "/app", cwd: "/app/link" },
+      { checkout: "/app", cwd: "/app/actual", real: "/elsewhere" },
+    ];
+    expect(placeKey({ repo: { root: "/w" }, checkoutFolders: names })).toBe(at("/w", ["/app"]));
+    const session: SessionState = { agent: "fake", session_id: "s", first_seen: "x" };
+    expect(keepPlaces(session, { "/w": at("/w", ["/app"]) as string })).toBe(true);
+    // A later reading of the folder (the worktree gone, a repo around it) changes nothing.
+    expect(newPlaces(session, { "/w": at("/home") as string })).toBeUndefined();
+    expect(keepPlaces(session, { "/w": at("/home") as string })).toBe(false);
+    expect(newPlaces(session, { "/w": at("/home") as string, "/v": at("/v") as string })).toEqual({
+      "/v": at("/v"),
+    });
+    expect(session.places).toEqual({ "/w": at("/w", ["/app"]) });
+  });
+
+  it("reads a session's own and its parents', and nothing of another session's", () => {
+    const state: CaptureState = { schema: "seshi/capture-state/1", agents: {}, sessions: {} };
+    const with_ = (id: string, places: Record<string, string>, parent?: string) => {
+      const session: SessionState = {
+        agent: "fake",
+        session_id: id,
+        first_seen: "x",
+        ...(parent ? { parent_session_id: parent } : {}),
+        places,
+      };
+      state.sessions[sessionKey("fake", id)] = session;
+      return session;
+    };
+    with_("root", { "/a": "root-a", "/b": "b" });
+    const child = with_("child", { "/a": "child-a", "/b": "b" }, "root");
+    with_("other", { "/c": "c" });
+    expect(keptPlaces(state, "fake", child)).toEqual({ "/a": ["child-a", "root-a"], "/b": ["b"] });
   });
 });

@@ -14,6 +14,7 @@ any other writer must follow the rules below.
   tokens/<id>.json                                        hashed seshi tokens (X5.9)
   sources/<source_id>/
     checkpoint.json                                       a poller's cursor (X7)
+    repository-history/<key_hash>.json                    a pruned Devin session's repositories
     dropped/<stamp>-<key_hash>.json                       an envelope model review dropped (X6.4)
     failed/<stamp>-<key_hash>.json                        an envelope that failed (X4.8)
     health/<yyyy-mm-dd>/<instance>.json                   outcome counters, per instance (X4.8)
@@ -95,6 +96,7 @@ worker by mistake) never silently lose each other's update:
 | `seshi.json` | Created with `If-None-Match: *`; a later org claim with `If-Match` |
 | `metadata.json` | `If-None-Match: *` for a new session, else `If-Match` the ETag read; on `412` re-read and retry |
 | `sources/<id>/checkpoint.json` | `If-Match` (first one `If-None-Match`); on `412` the worker discards its run (X7.3). `seshi reprocess` removes or rewrites it with `If-Match` too |
+| `sources/<id>/repository-history/<key_hash>.json` | `If-Match` the version read (first one `If-None-Match`); on `412` re-read and retry. A write only adds names |
 | `tokens/<id>.json` | Created with `If-None-Match: *`; changes (revoke) with `If-Match` |
 | `assembly/pending/<archive_id>` | Touched unconditionally; deleted with `If-Match`, so a batch that arrived meanwhile keeps it |
 | `review/<n>.json`, drop and failure records | Created with `If-None-Match: *` |
@@ -184,7 +186,8 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
 Records may carry `id` (the record's id in its source), `llm_call` (the call in `llm_calls`
 that produced it), and on tool results `withheld` (`sensitive-file` or `secret-output` from the
 rules, `review` when model review withheld it), `duration_ms` and `size` (the result's size
-before normalization cut it to 2,500 characters: `chars`, its length in code points, and
+before normalization cut it to `limits.max_tool_chars` (1 MiB of characters by default; 2,500
+for sessions stored before seshi kept tool output whole): `chars`, its length in code points, and
 `bytes`, the decoded size of its binary parts when the source says; absent on a withheld
 result; a tool result event carries it too); the meta record may carry
 `agent_version`; a Droid harness notice may carry `synthetic` on its assistant or reasoning record; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
@@ -393,6 +396,11 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
   unfinished listing resumes), `watch_from` and `hold` (with `ordered_keys`), `listed_at`,
   and `epoch` (which reading of the source this is: set when a manifest starts, moved on by
   every rewind; whole objects' idempotency keys carry it).
+- `sources/<id>/repository-history/<key_hash>.json`: a `devin-cloud` source's archive, one per
+  session (the key_hash of its session id): a JSON array of the repositories it named, written
+  when 90 idle days take it out of the checkpoint, and read when it or a child of it comes back,
+  for the exclude and redaction lists. Kept as the checkpoint is: not pruned, and left when the
+  source is removed.
 - `config/seshi.toml` and the files beside it: serverless laptops' shared settings (F11.6),
   and, on a server with `server.runtime_config = store`, its runtime config: the data-policy
   sections (`default_visibility`, `filter`, `redaction`, `review`, `records`, `capture`) under

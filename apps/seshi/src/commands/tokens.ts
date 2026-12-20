@@ -202,7 +202,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     } else if (positionals.length > 0) {
       throw new UsageError("tokens ls takes no arguments");
     }
-    account = openAccount(ctx);
+    account = await openAccount(ctx);
     const style = await styleFor(ctx, { json, theme: account.cli.theme });
     backend = await openBackend(ctx, account, values.server ? { server: values.server } : {});
     if (sub === "create") return await create(ctx, json, backend, kind as TokenKind, values, style);

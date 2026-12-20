@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  convertCallouts,
   rewriteHref,
   rewriteLinks,
   type SiteContext,
   sidebarFromIndex,
   splitPage,
+  toMarkdownPage,
   toStarlightPage,
 } from "./docs-source.ts";
 
@@ -93,6 +95,57 @@ describe("splitPage", () => {
   });
 });
 
+describe("convertCallouts", () => {
+  it("converts GitHub-Flavored Markdown alerts to Starlight asides outside code blocks", () => {
+    const md = [
+      "> [!NOTE]",
+      "> First line.",
+      "> Second line.",
+      "",
+      "> [!IMPORTANT]",
+      "> Critical detail.",
+      "",
+      "1. Step one",
+      "   > [!WARNING]",
+      "   > Indented warning.",
+      "",
+      "```md",
+      "> [!WARNING]",
+      "> Inside code fence.",
+      "```not-a-closing-fence",
+      "> [!NOTE]",
+      "> Still inside code fence.",
+      "```",
+    ].join("\n");
+    assert.equal(
+      convertCallouts(md),
+      [
+        ":::note",
+        "First line.",
+        "Second line.",
+        ":::",
+        "",
+        ":::note[Important]",
+        "Critical detail.",
+        ":::",
+        "",
+        "1. Step one",
+        "   :::caution",
+        "   Indented warning.",
+        "   :::",
+        "",
+        "```md",
+        "> [!WARNING]",
+        "> Inside code fence.",
+        "```not-a-closing-fence",
+        "> [!NOTE]",
+        "> Still inside code fence.",
+        "```",
+      ].join("\n"),
+    );
+  });
+});
+
 describe("toStarlightPage", () => {
   it("writes frontmatter Starlight accepts, quoting the title, and an edit link to docs/", () => {
     const page = toStarlightPage("cli.md", '# The "seshi" CLI: commands\n\nEvery command.\n', site);
@@ -107,6 +160,32 @@ describe("toStarlightPage", () => {
         "Every command.\n",
       ].join("\n"),
     );
+  });
+});
+
+describe("toMarkdownPage", () => {
+  const origin = "https://docs.dosu.dev";
+
+  it("keeps the title as a heading and makes every link absolute", () => {
+    const page = toMarkdownPage(
+      "# Install\n\nSee [the CLI](cli.md#flags), [layout](../spec/layout.md) and [above](#top).\n\n\n",
+      site,
+      origin,
+    );
+    assert.equal(
+      page,
+      [
+        "# Install",
+        "",
+        "See [the CLI](https://docs.dosu.dev/seshi/cli/#flags), [layout](https://github.com/dosu-ai/seshi/blob/main/spec/layout.md) and [above](#top).",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("has no frontmatter and leaves code as it is", () => {
+    const page = toMarkdownPage("# CLI\n\n```md\n[z](cli.md)\n```\n", site, origin);
+    assert.equal(page, "# CLI\n\n```md\n[z](cli.md)\n```\n");
   });
 });
 
