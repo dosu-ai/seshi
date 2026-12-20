@@ -12,8 +12,8 @@ licenses: [MIT]
 args:
   version:
     # scripts/release-version.ts rewrites this and the pattern; the Dockerfile pins only this release's digests.
-    default: "0.61.0"
-    pattern: '^0\.61\.0$'
+    default: "0.62.0"
+    pattern: '^0\.62\.0$'
     description: seshi release to install (this kit's release only)
     buildArg: SESHI_VERSION
   server:
