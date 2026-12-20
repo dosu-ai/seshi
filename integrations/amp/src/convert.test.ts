@@ -1,6 +1,6 @@
 import { BUILTIN_FORMATS, FormatRegistry } from "@seshi/formats";
 import { expect, it } from "vitest";
-import { ampUpload } from "./amp-to-atif";
+import { ampUpload } from "./convert";
 
 const registry = new FormatRegistry(BUILTIN_FORMATS);
 const prompt = {

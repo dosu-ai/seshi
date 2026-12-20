@@ -1,6 +1,7 @@
 import type { CaptureAgent } from "@seshi/kit";
 
 export const CAPTURE_AGENTS: Readonly<Record<string, () => Promise<CaptureAgent>>> = {
+  amp: () => import("@seshi/integration-amp/capture").then((m) => m.AMP_CAPTURE),
   antigravity: () =>
     import("@seshi/integration-antigravity/capture").then((m) => m.ANTIGRAVITY_CAPTURE),
   "claude-code": () =>

@@ -13,7 +13,7 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 | [Capture sessions](capture.md) | Capture hooks for Claude Code, Codex, Grok Build, OpenCode, pi, Copilot CLI, Factory Droid, Antigravity, and Devin CLI; status line, opt-out, and retraction. |
 | [Capture in CI](ci.md) | Upload the sessions of agents a CI job runs: a write-only token, Seshi's GitHub Action, steps for other CI systems, and where each agent keeps its sessions. |
 | [CLI reference](cli.md) | Command reference, flags, exit codes, authentication flows, invite links, and local sandbox mode. |
-| [Import Amp threads](amp.md) | Sync or import Amp threads into `seshi local` from a source checkout, on a schedule or by ID, and convert exports to ATIF. |
+| [Import Amp threads](amp.md) | Capture Amp threads live with a plugin, or sync and import them into `seshi local` from a source checkout, on a schedule or by ID, and convert exports to ATIF. |
 
 ## Search and AI
 

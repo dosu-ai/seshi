@@ -1,5 +1,13 @@
 # Sync Amp threads
 
+**To capture new threads as you work, install the plugin:** `seshi capture install amp` writes
+`~/.config/amp/plugins/seshi.ts` (under `$XDG_CONFIG_HOME/amp` when set). Restart Amp to load
+it. When a turn ends, the plugin runs `seshi hook amp Stop`, which exports the thread with
+`amp threads export` and uploads it as ATIF through the normal capture pipeline, so capture
+rules, pause and redaction apply. It uses the same converter as this script, with the thread ID
+as the session ID. The plugin only sees threads run in that Amp install; the sync below covers
+older threads and ones started on the web or another machine.
+
 Run `scripts/import-amp.ts` periodically to search your Amp threads in `seshi local`.
 **The first sync covers all your nonempty, unarchived threads in the token's scope.** Later
 runs list them again but only export new threads and threads with more messages. To limit
@@ -178,6 +186,6 @@ share a timestamp, so those steps import without metrics.
 
 `--upload` prints a `POST /v1/sessions` body instead of the document. It sends nothing.
 The envelope includes the first repository, branch, commit and `amp.creator` label when
-available. For API pages, `ampUpload(thread, pages)` in `scripts/amp-to-atif.ts` takes a thread
+available. For API pages, `ampUpload(thread, pages)` in `integrations/amp/src/convert.ts` takes a thread
 list entry to supply that metadata. `parentThreadID` becomes `parent_session_id`; confirm
 the relationship and access to both threads before supplying it.

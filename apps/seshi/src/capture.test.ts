@@ -499,6 +499,7 @@ describe("seshi capture install --dry-run", () => {
     writeFileSync(join(legacy(), "SKILL.md"), `${SKILL_MARKER}\n`);
     writeFileSync(join(legacy(), "notes.md"), "mine\n");
     mkdirSync(at(".codex"));
+    mkdirSync(at("config", "amp"), { recursive: true });
     mkdirSync(at(".copilot"));
     mkdirSync(at(".factory"));
     writeFileSync(
@@ -552,6 +553,7 @@ describe("seshi capture install --dry-run", () => {
       service: { planned: true },
     });
     expect(report.agents.map((a: CaptureAgentPlan) => a.agent)).toEqual([
+      "amp",
       "antigravity",
       "claude-code",
       "codex",
@@ -593,6 +595,7 @@ describe("seshi capture install --dry-run", () => {
       at(".factory", "seshi-statusline.json"),
       at("config", "opencode", "cli.json"),
       at(".pi", "agent", "extensions", "seshi.ts"),
+      at("config", "amp", "plugins", "seshi.ts"),
     ]) {
       expect(written.map(([p]) => p)).toContain(path);
     }
@@ -623,7 +626,7 @@ describe("seshi capture install --dry-run", () => {
     const cursor = plan.agents.find((a) => a.agent === "cursor");
     expect(cursor?.error).toContain("not valid JSON");
     expect(cursor?.files).toEqual([]);
-    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(10);
+    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(11);
 
     const before = tree();
     const run = await seshi(["capture", "install", "--dry-run", "--json"]);
@@ -772,6 +775,7 @@ describe("seshi capture install --dry-run", () => {
     const found = await planCaptureInstall(context(), { command: COMMAND });
     expect(found.agents.map((a) => a.agent)).toEqual(["pi"]);
     expect(found.skipped).toEqual([
+      "amp",
       "antigravity",
       "claude-code",
       "codex",

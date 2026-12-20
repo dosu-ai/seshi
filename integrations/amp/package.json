@@ -1,0 +1,22 @@
+{
+  "name": "@seshi/integration-amp",
+  "private": true,
+  "description": "Amp: the thread export converter, and live capture through an Amp plugin.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts"
+    },
+    "./capture": {
+      "bun": "./src/capture.ts"
+    },
+    "./convert": {
+      "bun": "./src/convert.ts"
+    }
+  },
+  "dependencies": {
+    "@seshi/formats": "workspace:*",
+    "@seshi/kit": "workspace:*",
+    "@seshi/model": "workspace:*"
+  }
+}
