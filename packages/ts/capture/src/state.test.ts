@@ -7,7 +7,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { hostname, tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -286,6 +286,18 @@ describe("files", () => {
     expect(await withLock(target, () => "got it", { timeoutMs: 1000 })).toBe("got it");
     writeFileSync(`${target}.~lock`, "alive");
     await expect(withLock(target, () => "never", { timeoutMs: 50 })).rejects.toThrow(LockTimeout);
+  });
+
+  it("keeps a stale lock whose owner runs, unless it was written before this boot", () => {
+    const path = join(dir, "owned.~lock");
+    writeFileSync(path, `pid-${process.pid}-token`);
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(path, old, old);
+    expect(new LocalLock(path).clearIfStale(1000, Date.now())).toBe("held");
+    // After a restart, the pid it names can belong to an unrelated process.
+    const beforeBoot = new Date(Date.now() - uptime() * 1000 - 60_000);
+    utimesSync(path, beforeBoot, beforeBoot);
+    expect(new LocalLock(path).clearIfStale(1000, Date.now())).toBe("gone");
   });
 
   it("waits rather than spinning if it cannot read the stale lock's owner", () => {

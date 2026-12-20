@@ -1,6 +1,15 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Upload } from "@seshi/model";
 import { expect, it, onTestFinished } from "vitest";
 
@@ -199,19 +208,21 @@ it.skipIf(process.platform === "win32")(
     pages.push(Response.json(page), Response.json(page));
     expect((await run()).code).toBe(1);
     expect(existsSync(checkpoint)).toBe(false);
-    writeFileSync(`${checkpoint}.pid`, String(process.pid));
+    const lock = `${checkpoint}.~lock`;
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(lock, `pid-${process.pid}-other`);
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
     expect((await run()).err).toContain("locked");
-    const claim = { pid: process.pid, started: Date.now() };
-    writeFileSync(`${checkpoint}.pid`, JSON.stringify(claim));
-    expect((await run()).err).toContain("locked");
-    // A claim from before this boot, or a day old, belongs to a run that was killed.
-    writeFileSync(`${checkpoint}.pid`, JSON.stringify({ ...claim, started: 0 }));
+    // A killed run's lock names a pid that is gone.
+    writeFileSync(lock, "pid-999999999-killed");
+    utimesSync(lock, old, old);
     pages.push(Response.json({ threads: [] }));
     expect((await run()).code).toBe(0);
-    expect(existsSync(`${checkpoint}.pid`)).toBe(false);
+    expect(existsSync(lock)).toBe(false);
     writeFileSync(checkpoint, JSON.stringify({ version: 1, threads: { [first]: -1 } }));
     expect((await run()).code).toBe(1);
-    expect(existsSync(`${checkpoint}.pid`)).toBe(false);
+    expect(existsSync(lock)).toBe(false);
     expect(cursors).toEqual([null, "same", null]);
     env.AMP_THREADS_TOKEN = "";
     expect((await run()).err).toContain("AMP_THREADS_TOKEN");

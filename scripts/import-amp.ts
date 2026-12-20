@@ -1,12 +1,10 @@
-import { rmSync } from "node:fs";
-import { uptime } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { LockTimeout, processAlive, readText, withLock, writePrivateFile } from "@seshi/capture";
+import { LockTimeout, readText, withLock, writePrivateFile } from "@seshi/capture";
 import { HttpSeshi } from "@seshi/client";
 import { isJsonObject, jsonText } from "@seshi/kit";
 import { SessionConflict } from "@seshi/model";
-import { AmpFormatError, ampUpload } from "./amp-to-atif";
+import { AmpFormatError, ampUpload, isCount } from "./amp-to-atif";
 
 const USAGE = `usage: seshi local exec -- bun scripts/import-amp.ts [--ids <file> | --stdin [--replace | --rebuild]]
 Sync new and growing unarchived threads using AMP_THREADS_TOKEN and the signed-in Amp CLI.
@@ -14,10 +12,6 @@ Override sync with one thread ID per line (--ids) or one full CLI export (--stdi
 Only use --replace for edited history or --rebuild for late usage. See docs/amp.md.`;
 
 const THREAD_ID = /^T-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-
-function validCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
 
 function readCheckpoint(path: string): Record<string, number> {
   const text = readText(path);
@@ -27,7 +21,7 @@ function readCheckpoint(path: string): Record<string, number> {
     throw new Error("invalid checkpoint");
   const threads: Record<string, number> = {};
   for (const [id, count] of Object.entries(data.threads)) {
-    if (!THREAD_ID.test(id) || !validCount(count)) throw new Error("invalid checkpoint entry");
+    if (!THREAD_ID.test(id) || !isCount(count)) throw new Error("invalid checkpoint entry");
     threads[id] = count;
   }
   return threads;
@@ -50,7 +44,7 @@ async function listThreads(token: string) {
     for (const row of page.threads) {
       if (!isJsonObject(row) || typeof row.id !== "string" || !THREAD_ID.test(row.id))
         throw new Error("invalid thread");
-      if (!isJsonObject(row.stats) || !validCount(row.stats.messageCount))
+      if (!isJsonObject(row.stats) || !isCount(row.stats.messageCount))
         throw new Error("missing message count");
       const busy = isJsonObject(row.agentState) && row.agentState.state !== "idle";
       threads.set(row.id, { count: row.stats.messageCount, busy });
@@ -62,30 +56,6 @@ async function listThreads(token: string) {
     cursors.add(cursor);
     url.searchParams.set("cursor", cursor);
   }
-}
-
-// A run that was killed leaves its pid file behind, and a restarted container reuses low pids.
-// Only trust a claim from this boot that is younger than a day.
-const CLAIM_MAX_MS = 24 * 60 * 60_000;
-
-function claimHeld(text: string | undefined): boolean {
-  if (text === undefined) return false;
-  let pid: number;
-  let started: number | undefined;
-  try {
-    const data: unknown = JSON.parse(text);
-    if (isJsonObject(data)) {
-      pid = Number(data.pid);
-      started = Number(data.started);
-    } else pid = Number(data);
-  } catch {
-    return false;
-  }
-  if (pid === process.pid || !processAlive(pid)) return false;
-  if (started === undefined) return true;
-  const now = Date.now();
-  const boot = now - uptime() * 1000;
-  return Number.isFinite(started) && started >= boot && now - started < CLAIM_MAX_MS;
 }
 
 async function approvedIds(file: string) {
@@ -210,40 +180,38 @@ try {
     if (!ampToken) throw new Error("missing token");
     // `local reset --seed` clears state/seshi together with the stored sessions.
     const path = join(dir, "state", "seshi", "amp-sync.json");
-    const pidFile = `${path}.pid`;
     problem = "check the sandbox's state/seshi/amp-sync.json";
-    // withLock expires after ten seconds. Hold it only while claiming this local run.
-    await withLock(path, () => {
-      if (claimHeld(readText(pidFile))) throw new LockTimeout(path);
-      writePrivateFile(pidFile, JSON.stringify({ pid: process.pid, started: Date.now() }));
-    });
-    try {
-      const threads = readCheckpoint(path);
-      problem = "could not list Amp threads; check AMP_THREADS_TOKEN and connectivity";
-      const listed = await listThreads(ampToken);
-      sync.discovered = listed.size;
-      problem = "could not save state/seshi/amp-sync.json";
-      for (const [id, { count, busy }] of listed) {
-        const previous = threads[id] ?? 0;
-        if (
-          id === process.env.AMP_THREAD_ID ||
-          id === process.env.AMP_CURRENT_THREAD_ID ||
-          count === previous
-        ) {
-          sync.skipped++;
-        } else if (busy) {
-          sync.deferred++;
-        } else if (count < previous) {
-          counts.conflict++;
-          report(id, "thread has fewer messages than last time (edited?)");
-        } else if (await submit(id, count)) {
-          threads[id] = count;
-          writePrivateFile(path, jsonText({ version: 1, threads }));
+    // Hold the lock for the whole run. It names this pid, so it stays held while we run and
+    // a killed run's lock is cleared once it is stale.
+    await withLock(
+      path,
+      async () => {
+        const threads = readCheckpoint(path);
+        problem = "could not list Amp threads; check AMP_THREADS_TOKEN and connectivity";
+        const listed = await listThreads(ampToken);
+        sync.discovered = listed.size;
+        problem = "could not save state/seshi/amp-sync.json";
+        for (const [id, { count, busy }] of listed) {
+          const previous = threads[id] ?? 0;
+          if (
+            id === process.env.AMP_THREAD_ID ||
+            id === process.env.AMP_CURRENT_THREAD_ID ||
+            count === previous
+          ) {
+            sync.skipped++;
+          } else if (busy) {
+            sync.deferred++;
+          } else if (count < previous) {
+            counts.conflict++;
+            report(id, "thread has fewer messages than last time (edited?)");
+          } else if (await submit(id, count)) {
+            threads[id] = count;
+            writePrivateFile(path, jsonText({ version: 1, threads }));
+          }
         }
-      }
-    } finally {
-      rmSync(pidFile, { force: true });
-    }
+      },
+      { timeoutMs: 0 },
+    );
   }
   const manual = stdin || ids !== undefined;
   console.log(JSON.stringify(manual ? counts : { ...sync, ...counts }));

@@ -17,8 +17,12 @@ function name(value: unknown, field: string): string {
   return value;
 }
 
+export function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 function tokens(value: unknown, field: string): number {
-  check(typeof value === "number" && Number.isSafeInteger(value) && value >= 0, `invalid ${field}`);
+  check(isCount(value), `invalid ${field}`);
   return value;
 }
 
@@ -61,6 +65,8 @@ function toolResult(run: unknown, where: string) {
   return { content, extra: { is_error: status !== "done" } };
 }
 
+const SOURCES = { assistant: "agent", user: "user", info: "system" } as const;
+
 function stepsOf(messages: unknown[], api: boolean): AtifStep[] {
   const steps: AtifStep[] = [];
   const pending = new Map<string, AtifStep>();
@@ -80,7 +86,7 @@ function stepsOf(messages: unknown[], api: boolean): AtifStep[] {
     check(role === "assistant" || role === "user" || role === "info", `${at}: unknown role`);
     const step: AtifStep = {
       step_id: steps.length + 1,
-      source: role === "assistant" ? "agent" : role === "info" ? "system" : "user",
+      source: SOURCES[role],
       message: "",
     };
     if (createdAt !== undefined) {
@@ -133,12 +139,10 @@ function stepsOf(messages: unknown[], api: boolean): AtifStep[] {
         const call = name(block.id, `${where} tool id`);
         check(!calls.has(call), `${where}: duplicate tool id`);
         calls.add(call);
+        const complete = isJsonObject(block.input) && block.complete !== false;
         // A call cut off mid-stream never ran.
-        if (interrupted && (block.complete === false || !isJsonObject(block.input))) continue;
-        check(
-          isJsonObject(block.input) && block.complete !== false,
-          `${where}: invalid or incomplete tool input`,
-        );
+        if (interrupted && !complete) continue;
+        check(complete, `${where}: invalid or incomplete tool input`);
         pending.set(call, step);
         if (!interrupted) owed.add(call);
         step.tool_calls ??= [];

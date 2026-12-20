@@ -76,8 +76,8 @@ because threads can move between pages while you read them.
 
 The script saves only a version and per-thread message counts in `state/seshi/amp-sync.json` under
 the sandbox directory. It replaces this private file atomically after each completed submission.
-Two syncs can't run at once in the same sandbox. A run claims the sandbox in
-`amp-sync.json.pid`; a claim from before the last boot or older than a day is ignored. Resetting the sandbox clears the checkpoint
+Two syncs can't run at once in the same sandbox: a run holds `amp-sync.json.~lock` until it
+exits. A lock left by a run that was killed, or from before the last boot, is cleared. Resetting the sandbox clears the checkpoint
 along with the sessions. If you lose only the checkpoint, the next sync resends full exports.
 Seshi recognizes [retries and continuations](server.md#post-v1sessions).
 
