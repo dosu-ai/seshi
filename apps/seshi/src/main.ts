@@ -138,6 +138,8 @@ export function start(): void {
   void main(process.argv.slice(2)).then(async (code) => {
     settled = true;
     if (code === undefined) return;
+    // The code to exit with if a flush never answers and the event loop empties first.
+    process.exitCode = code;
     await Promise.all([flushed(process.stdout), flushed(process.stderr)]);
     process.exit(code);
   });
