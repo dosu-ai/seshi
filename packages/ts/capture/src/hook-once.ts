@@ -1,7 +1,7 @@
 /**
  * An agent can run two copies of seshi's hook for one event, a plugin's and install's, each with
- * the same payload at about the same moment. The first call captures; the other still answers
- * the agent, but captures nothing again.
+ * the same payload at about the same moment. The first call captures and answers; the agent shows
+ * what each prints, so the other does neither.
  */
 import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
