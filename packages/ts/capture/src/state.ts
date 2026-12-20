@@ -198,6 +198,8 @@ export interface CaptureState {
     last_sweep?: string;
     /** Sessions with something not yet uploaded, as of the last run. */
     queued?: number;
+    /** First pass that left work queued since the last empty queue. Absent on older state. */
+    queued_since?: string;
     /** Sessions held with something not yet uploaded, by key (`Decision.held`), as of the last
      * run. */
     held?: string[];

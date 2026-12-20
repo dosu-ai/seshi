@@ -457,6 +457,9 @@ class Runner {
   // --- invariants after every step -------------------------------------------------------
 
   private async invariants(): Promise<void> {
+    // The server writes its health counts in the background: wait for them, or the bucket walk
+    // below can list a write's temp file just before the store renames it away.
+    await this.world.server.instance?.pipeline.health.flush();
     const state = this.state();
     const problems: string[] = [];
     for (const [key, s] of Object.entries(state.sessions)) {

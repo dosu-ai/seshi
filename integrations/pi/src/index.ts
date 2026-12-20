@@ -1,4 +1,5 @@
 import {
+  firstJsonlField,
   type Injected,
   lettaAdapter,
   OMITTED_TEXT,
@@ -7,6 +8,7 @@ import {
 } from "@seshi/formats";
 import { defineIntegration, type FormatAdapter, type JsonObject } from "@seshi/kit";
 import { OMP_CAPTURE, PI_CAPTURE } from "./capture";
+import { withEmptyChunks } from "./chunks";
 import { piCalls } from "./pi-calls";
 
 export { OMP_CAPTURE, PI_CAPTURE } from "./capture";
@@ -51,23 +53,25 @@ function injected(transcript: string): Injected {
   return { transcript: lines.join("\n"), labels };
 }
 
-export const PI_FORMAT: FormatAdapter = lettaAdapter({
-  source: "pi",
-  // 2: extensions' custom messages stored as synthetic user records, flagged ones left out.
-  // 3: each assistant message's model and token usage kept as its LLM call.
-  revision: 3,
-  detect: {
-    record: (row) =>
-      (row.type === "session" && typeof row.id === "string" && typeof row.cwd === "string") ||
-      // Droid's message lines take this shape too, and carry a `seq`.
-      (row.type === "message" &&
-        isObject(row.message) &&
-        typeof row.message.role === "string" &&
-        !("seq" in row)),
-  },
-  inject: injected,
-  calls: piCalls,
-});
+export const PI_FORMAT: FormatAdapter = withEmptyChunks(
+  lettaAdapter({
+    source: "pi",
+    // 2: extensions' custom messages stored as synthetic user records, flagged ones left out.
+    // 3: each assistant message's model and token usage kept as its LLM call.
+    revision: 3,
+    detect: {
+      record: (row) =>
+        (row.type === "session" && typeof row.id === "string" && typeof row.cwd === "string") ||
+        // Droid's message lines take this shape too, and carry a `seq`.
+        (row.type === "message" &&
+          isObject(row.message) &&
+          typeof row.message.role === "string" &&
+          !("seq" in row)),
+    },
+    inject: injected,
+    calls: piCalls,
+  }),
+);
 
 export const pi = defineIntegration({
   name: "pi",
@@ -77,13 +81,23 @@ export const pi = defineIntegration({
 
 /** Oh My Pi's sessions: pi's format, filed as `omp`. Not detected, since a sample of its log
  * reads as pi's; capture and `seshi upload` name it. */
-export const OMP_FORMAT: FormatAdapter = lettaAdapter({
-  source: "omp",
-  parser: "pi",
-  revision: 1,
-  inject: injected,
-  calls: piCalls,
-});
+export const OMP_FORMAT: FormatAdapter = withEmptyChunks(
+  lettaAdapter({
+    source: "omp",
+    parser: "pi",
+    // 2: the Oh My Pi version that started the session, as the meta record's `agent_version`.
+    revision: 2,
+    inject: injected,
+    calls: piCalls,
+    // From the first model's `runtime`, which Oh My Pi writes on its `model_change` lines.
+    agentVersion: (transcript) =>
+      firstJsonlField(transcript, (row) =>
+        isObject(row.runtime) && typeof row.runtime.version === "string"
+          ? row.runtime.version
+          : undefined,
+      ),
+  }),
+);
 
 export const omp = defineIntegration({
   name: "omp",
