@@ -4102,17 +4102,48 @@ describe("a worktree removed before its session is uploaded", () => {
     expect(server.uploads).toHaveLength(1);
     expect(session()).not.toHaveProperty("denied");
     // A hook's word goes too: its skip records it, its capture takes it back.
-    for (const kind of ["seen", "capture"] as const) {
+    const spool = (
+      entry:
+        | { kind: "seen"; denied: Record<string, { key: string }> }
+        | {
+            kind: "capture";
+            places?: Record<string, string>;
+          },
+    ) =>
       appendSpool(paths, {
         v: 1,
-        ...(kind === "seen" ? { kind, denied: { [wt]: { key: "k" } } } : { kind, event: "Stop" }),
+        ...(entry.kind === "capture" ? { ...entry, event: "Stop" } : entry),
         at: clock.toISOString(),
         agent: "fake",
         session_id: "s1",
       });
-      await uploader().pass({ sweep: false });
-      expect(session().denied).toEqual(kind === "seen" ? { [wt]: { key: "k" } } : undefined);
+    spool({ kind: "seen", denied: { [wt]: { key: "k" } } });
+    await uploader().pass({ sweep: false });
+    expect(session().denied).toEqual({ [wt]: { key: "k" } });
+    spool({ kind: "capture", places: { [wt]: "k" } });
+    await uploader().pass({ sweep: false });
+    expect(session()).not.toHaveProperty("denied");
+  });
+
+  it("keeps a denial still in the spool when a capture after it never read its folder as that repo", async () => {
+    const { wt } = worktree();
+    writeFileSync(transcript(), at(wt, "one"));
+    // The hook skipped it there, then (the worktree gone, that skip not drained yet) captured it.
+    for (const entry of [
+      { kind: "seen" as const, denied: { [wt]: { key: "k" } }, places: { [wt]: "k" } },
+      { kind: "capture" as const, event: "Stop" },
+      { kind: "capture" as const, event: "Stop", places: { [wt]: "another" } },
+    ]) {
+      appendSpool(paths, {
+        v: 1,
+        ...entry,
+        at: clock.toISOString(),
+        agent: "fake",
+        session_id: "s1",
+      });
     }
+    await uploader().pass({ sweep: false });
+    expect(session().denied).toEqual({ [wt]: { key: "k" } });
   });
 
   it("records no denial by a repo at a session's folder other than the one recorded", async () => {

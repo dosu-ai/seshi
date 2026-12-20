@@ -68,6 +68,7 @@ import {
   keepPlaces,
   keptPlaces,
   labelsOpen,
+  liftDenials,
   markExcluded,
   newPlaces,
   newSecret,
@@ -930,7 +931,7 @@ export class Uploader {
         // A hook left it out by its repo: recorded.
         if (entry.kind === "seen" && entry.places) session.left_out ??= entry.at;
         if (entry.kind === "seen" && entry.denied) addDenials(session, entry.denied);
-        if (entry.kind === "capture") delete session.denied;
+        if (entry.kind === "capture") liftDenials(session, entry.places);
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
         for (const folder of entry.folders ?? []) seenIn(session, folder);
         if (entry.cwd) seenIn(session, entry.cwd);

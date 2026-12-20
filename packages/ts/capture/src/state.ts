@@ -455,6 +455,16 @@ export function addDenials(session: SessionState, denials: Record<string, Denial
   session.denied = { ...session.denied, ...denials };
 }
 
+/** Drop `session`'s denials a captured hook entry, its folders read as `places`, saw lifted: its
+ * folder still reads as the repo the rule was recorded in. One whose folder it did not read so
+ * (gone, another repo) stays: the hook judged it without the denial, still in the spool. */
+export function liftDenials(session: SessionState, places: Record<string, string> | undefined) {
+  if (session.denied === undefined) return;
+  const kept = Object.entries(session.denied).filter(([f, d]) => places?.[f] !== d.key);
+  if (kept.length > 0) session.denied = Object.fromEntries(kept);
+  else delete session.denied;
+}
+
 function sameDenial(a: Denial | undefined, b: Denial): boolean {
   return a?.key === b.key && a.path === b.path;
 }
