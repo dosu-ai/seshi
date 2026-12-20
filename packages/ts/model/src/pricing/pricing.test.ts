@@ -152,7 +152,9 @@ describe("inputHoldsCache", () => {
     // pi and its fork Oh My Pi take cached tokens out of every provider's input, OpenAI's included.
     expect(inputHoldsCache(usage, "pi", "gpt-5.5")).toBe(false);
     expect(inputHoldsCache(usage, "omp", "gpt-5.5")).toBe(false);
-    for (const format of ["codex", "datadog-trajectory", "claude-platform", "otlp"]) {
+    // Cursor's Cloud Agents API leaves the cache out of a run's `inputTokens`; its hooks do not.
+    expect(inputHoldsCache(usage, "cursor-cloud-api")).toBe(false);
+    for (const format of ["cursor", "codex", "datadog-trajectory", "claude-platform", "otlp"]) {
       expect(inputHoldsCache(usage, format)).toBe(true);
     }
   });

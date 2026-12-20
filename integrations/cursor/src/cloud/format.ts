@@ -16,14 +16,22 @@
  * `<epoch ms>-<n>`, which dates every record. What it does not carry: the contents of a file the
  * agent read (a `read_file` result has its path, size and line count only), and shell output
  * past its last ~5,000 characters (`interleavedOutput` keeps the tail after an "earlier output
- * omitted" note). */
+ * omitted" note).
+ *
+ * A run's usage entry becomes one LLM call that every assistant and reasoning record of the run
+ * names: the run's tokens and what Cursor says it cost (`cost.rawCostCents`, which its API sends
+ * though its docs leave it out). The run is the finest grain Cursor reports; neither the run nor
+ * the agent names the model, so the call has none. */
 
 import type {
   AssistantMessageRecord,
   AssistantToolCallRecord,
+  LlmCall,
   MetaRecord,
   NormalizedRecord,
+  NormalizedTranscript,
   ReasoningRecord,
+  TokenUsage,
   ToolResultRecord,
   UserRecord,
 } from "@seshi/model";
@@ -47,7 +55,10 @@ export interface CursorRunLine {
   run_id: string;
   /** The run from Get A Run (`status`, `createdAt`, `durationMs`, `git`, …), as Cursor sent it. */
   run: Record<string, unknown>;
-  /** The run's entry of `GET /v1/agents/{id}/usage`, when Cursor gave one. */
+  /** The run's entry of `GET /v1/agents/{id}/usage`, when Cursor gave one: `{ id, usageUuid,
+   * usage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens }, cost:
+   * { rawCostCents, chargedCents } }`. `inputTokens` leaves out the cache reads and writes, and
+   * `totalTokens` is all four added up. */
   usage?: Record<string, unknown>;
   events: CursorStreamEvent[];
 }
@@ -185,7 +196,44 @@ export function resultText(result: unknown, truncated: unknown): { content: stri
   return { content, ok };
 }
 
-function runRecords(line: CursorRunLine): NormalizedRecord[] {
+const tokens = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
+
+/** The run's usage entry as an LLM call, or undefined when Cursor recorded no usage for it (it
+ * reports such a run with every count 0). */
+export function runCall(line: CursorRunLine): LlmCall | undefined {
+  const entry = isObject(line.usage) ? line.usage : undefined;
+  if (!entry) return undefined;
+  const counts = isObject(entry.usage) ? entry.usage : {};
+  const usage: TokenUsage = {};
+  const input = tokens(counts.inputTokens);
+  const output = tokens(counts.outputTokens);
+  const read = tokens(counts.cacheReadTokens);
+  const write = tokens(counts.cacheWriteTokens);
+  if (input !== undefined) usage.input_tokens = input;
+  if (output !== undefined) usage.output_tokens = output;
+  if (read !== undefined) usage.cache_read_input_tokens = read;
+  if (write !== undefined) usage.cache_creation_input_tokens = write;
+  const total = (input ?? 0) + (output ?? 0) + (read ?? 0) + (write ?? 0);
+  // Worked out rather than taken: Cursor's SDK once counted the cache twice in `totalTokens`.
+  if (Object.keys(usage).length > 0) usage.total_tokens = total;
+  const cents = isObject(entry.cost) ? entry.cost.rawCostCents : undefined;
+  const cost =
+    typeof cents === "number" && Number.isFinite(cents) && cents >= 0 ? cents / 100 : undefined;
+  if (total === 0 && !cost) return undefined;
+  const call: LlmCall = { id: line.run_id };
+  const started = text(line.run.createdAt);
+  if (started) call.started_at = started;
+  const duration = line.run.durationMs;
+  if (typeof duration === "number" && Number.isFinite(duration) && duration >= 0) {
+    call.duration_ms = duration;
+  }
+  call.usage = usage;
+  if (cost !== undefined) call.cost_usd = cost;
+  return call;
+}
+
+function runRecords(line: CursorRunLine, call?: string): NormalizedRecord[] {
   const records: NormalizedRecord[] = [];
   const created = text(line.run.createdAt) ?? new Date(0).toISOString();
   let last = created;
@@ -273,7 +321,12 @@ function runRecords(line: CursorRunLine): NormalizedRecord[] {
       synthetic: true,
     } as UserRecord);
   }
-  return records;
+  if (!call) return records;
+  return records.map((r) =>
+    r.role === "assistant" || r.role === "reasoning"
+      ? ({ ...r, llm_call: call } as unknown as NormalizedRecord)
+      : r,
+  );
 }
 
 function metaOf(first: CursorRunLine): MetaRecord {
@@ -286,14 +339,21 @@ function metaOf(first: CursorRunLine): MetaRecord {
 }
 
 /** The log's records: a meta record (for the whole log, not a chunk), then each run's user
- * message, the agent's thinking and words, and its tool calls with their results. */
-export function normalizeCursorCloud(
+ * message, the agent's thinking and words, and its tool calls with their results; and each run's
+ * usage as an LLM call its records name. */
+export function normalizeCursorCloudTranscript(
   transcript: string,
   options: { partial?: boolean } = {},
-): NormalizedRecord[] {
+): NormalizedTranscript {
   const lines = parseLines(transcript);
   const records: NormalizedRecord[] = [];
-  for (const line of lines) records.push(...runRecords(line));
+  const calls: LlmCall[] = [];
+  for (const line of lines) {
+    const call = runCall(line);
+    const own = runRecords(line, call?.id);
+    if (call && own.some((r) => r.role === "assistant" || r.role === "reasoning")) calls.push(call);
+    records.push(...own);
+  }
   if (!options.partial) {
     if (!records.some((r) => r.role === "user")) {
       throw new CursorCloudFormatError("missing_user_records", "no run has a user message yet");
@@ -303,5 +363,13 @@ export function normalizeCursorCloud(
     }
     records.unshift(metaOf(lines[0] as CursorRunLine));
   }
-  return records;
+  return calls.length > 0 ? { records, llm_calls: calls } : { records };
+}
+
+/** The log's records alone (`normalizeCursorCloudTranscript`). */
+export function normalizeCursorCloud(
+  transcript: string,
+  options: { partial?: boolean } = {},
+): NormalizedRecord[] {
+  return normalizeCursorCloudTranscript(transcript, options).records;
 }

@@ -109,6 +109,8 @@ Seshi populates `repo` from the agent's normalized repository (`github.com/acme/
 
 Sessions use the `cursor-cloud-api` format ([formats.md](formats.md)): one JSONL line per run containing the Get A Run payload, token usage, and Cursor stream events (excluding heartbeats and redundant text, thinking, and token deltas). From this payload, Seshi builds the user's message, the agent's thinking and replies, and every tool call with its arguments, result, and event timestamp.
 
+Each run's usage entry (`usage = true`, the default) becomes one LLM call that the run's assistant and reasoning records name: its input, output, cache read, and cache write tokens, and its cost from Cursor's `cost.rawCostCents` (sent by the API though not in its documentation; `chargedCents`, what Cursor billed after included usage, is not used). Cursor reports usage per run, not per model request, and names no model for a run, so the call has no model and is priced from Cursor's cost alone. Runs stored before this change keep no calls: the server keeps no raw logs, so their usage was not stored.
+
 If a run's stream contains no user message (none observed so far), Seshi inserts a synthetic placeholder user turn: `[this run's prompt is not in Cursor's stream]`.
 
 **Omissions from Cursor's API:**
