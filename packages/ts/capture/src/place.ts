@@ -443,7 +443,7 @@ export function inFolder(checkout: string, path: string | undefined, platform: N
 }
 
 /** What `gitFolderId` reads of a file. */
-export type FileStamp = Pick<BigIntStats, "ino" | "birthtimeNs" | "ctimeNs">;
+export type FileStamp = Pick<BigIntStats, "ino" | "birthtimeNs" | "ctimeNs" | "mtimeNs">;
 
 function stampOf(path: string): FileStamp | undefined {
   try {
@@ -456,8 +456,9 @@ function stampOf(path: string): FileStamp | undefined {
 /** Identity on disk of a repo's shared git folder, so another repo cloned at the same path doesn't
  * match: its inode, and the inode and birth time of its `description`, which git writes once, when
  * it makes the folder. Where the system keeps no birth time (no `statx`: Bun and libuv give 0, or
- * the ctime), that file's ctime stands in: unlike the folder's, no git command moves it. Not the
- * folder's device, which can change for the same folder (containers, network mounts, WSL).
+ * the ctime), that file's mtime stands in: no git command moves it, nor does a chmod, chown or an
+ * overlay's copy-up, which move its ctime. A real birth time equal to the ctime is its mtime too.
+ * Not the folder's device, which can change for the same folder (containers, network mounts, WSL).
  * Without that file, the folder's own birth time. */
 export function gitFolderId(
   commonDir: string,
@@ -466,7 +467,11 @@ export function gitFolderId(
   const folder = stat(commonDir);
   if (folder === undefined) return undefined;
   const made = stat(join(commonDir, "description"));
-  if (made !== undefined) return `${folder.ino}:${made.ino}:${made.birthtimeNs || made.ctimeNs}`;
+  if (made !== undefined) {
+    const born =
+      made.birthtimeNs && made.birthtimeNs !== made.ctimeNs ? made.birthtimeNs : made.mtimeNs;
+    return `${folder.ino}:${made.ino}:${born}`;
+  }
   return folder.birthtimeNs ? `${folder.ino}:${folder.birthtimeNs}` : `${folder.ino}`;
 }
 

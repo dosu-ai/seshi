@@ -882,10 +882,11 @@ describe("git files", () => {
 
   it("knows a repo by its git folder's description through git's writes, where no birth time is kept", () => {
     // Without `statx`, the birth time read is the ctime, which every git command moves, or 0.
-    const unborn = (ctime: bigint, ino = 7n): FileStamp => ({
+    const unborn = (ctime: bigint, ino = 7n, mtime = ctime): FileStamp => ({
       ino,
       birthtimeNs: ctime,
       ctimeNs: ctime,
+      mtimeNs: mtime,
     });
     const repo = (folder: FileStamp, description: FileStamp) => (path: string) =>
       path.endsWith("description") ? description : folder;
@@ -895,9 +896,18 @@ describe("git files", () => {
     expect(
       gitFolderId(
         "/r/.git",
-        repo({ ino: 7n, birthtimeNs: 0n, ctimeNs: 400n }, { ...made, birthtimeNs: 0n }),
+        repo(
+          { ino: 7n, birthtimeNs: 0n, ctimeNs: 400n, mtimeNs: 400n },
+          { ...made, birthtimeNs: 0n },
+        ),
       ),
     ).toBe(first);
+    // A chmod, chown or overlay copy-up of the file moves its ctime, not its mtime.
+    expect(gitFolderId("/r/.git", repo(unborn(300n), unborn(600n, 9n, 100n)))).toBe(first);
+    // A real birth time, equal to the ctime until a chmod moves the ctime: the same either way.
+    const born = { ino: 9n, birthtimeNs: 100n, ctimeNs: 100n, mtimeNs: 100n };
+    const bornId = gitFolderId("/r/.git", repo(unborn(200n), born));
+    expect(gitFolderId("/r/.git", repo(unborn(200n), { ...born, ctimeNs: 700n }))).toBe(bornId);
     // Another clone at the path, though its folder got the old inode back.
     expect(gitFolderId("/r/.git", repo(unborn(500n), unborn(450n, 9n)))).not.toBe(first);
     // On disk: git's later writes leave it as it was.
