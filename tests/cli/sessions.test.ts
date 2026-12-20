@@ -583,7 +583,7 @@ describe("serverless mode, by its old name [local] (F11.1)", () => {
           local: { config: toml, owner: "me" },
           search: { scope: "visible" },
           theme: "auto",
-          keychain: true,
+          keychain: false,
           capture: { enabled: true, paths: [], remotes: [], exclude: [], redact_tool_calls: [] },
           labels: { paths: [] },
         },

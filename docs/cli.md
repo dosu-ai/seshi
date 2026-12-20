@@ -42,7 +42,7 @@ Exit codes are stable and safe for scripting:
 | Command | Description |
 |---|---|
 | `setup --local [--yes] [--backfill <d> \| all \| --no-backfill] [--json]` | Preview (default) or enable local capture into `~/.local/share/seshi/store` or an existing serverless bucket (`seshi local capture` is a deprecated alias). Exits `6` if a team server is configured and `3` if the target bucket is unwritable. Prompts for optional history backfill on a TTY. |
-| `init --serverless --url <url> [--owner <id>] [--key-from-env] [--admin] [--region] [--endpoint] [--account-id]` | Configure direct-to-bucket serverless mode ([Serverless setup](serverless.md#setting-it-up)). Verifies conditional write support (exits `3` if unsupported), initializes or verifies the layout marker (`seshi/layout/2`, mode `serverless`), saves bucket credentials in the OS keychain (`--key-from-env` reads `AWS_*`, `S3_*`, or `R2_*`), and writes `[serverless]` and `[search]` to CLI config. `--admin` creates a starter `config/seshi.toml` if absent. |
+| `init --serverless --url <url> [--owner <id>] [--key-from-env] [--admin] [--region] [--endpoint] [--account-id]` | Configure direct-to-bucket serverless mode ([Serverless setup](serverless.md#setting-it-up)). Verifies conditional write support (exits `3` if unsupported), initializes or verifies the layout marker (`seshi/layout/2`, mode `serverless`), saves bucket credentials as `bucket <url>` in `credentials.json` (mode `0600`) by default or the OS keychain if enabled (`--key-from-env` reads `AWS_*`, `S3_*`, or `R2_*`), and writes `[serverless]` and `[search]` to CLI config. `--admin` creates a starter `config/seshi.toml` if absent. |
 | `local [up] [-d] [--port <n>] [--dir <path>] [--instance <name>] [--ephemeral\|--rm] [--seed sample\|mixed\|none] [--no-open] [--json]` | Start an isolated loopback development sandbox (`127.0.0.1:7300` by default; `--port 0` for an ephemeral port) running the HTTP API (`/v1/*`), OTLP ingest (`/otlp/v1/*`, 5s quiet period), SQLite search, and Explore UI over a `file://` store under `$XDG_DATA_HOME/seshi/local` (`%LOCALAPPDATA%\seshi\local` on Windows). Never touches `~/.config/seshi`, agent hooks, or the OS keychain. See [Local sandbox subcommands](#local-sandbox-subcommands). |
 | `invite [<owner>] [--email <address>] [--expires <7d>] [--visibility org\|owner] [--server <url>]` | (Admin) Generate a single-use invite link and install command ([Joining with an invite](#joining-with-an-invite)). `--json` returns `{link, id, for, expires_at, commands: {sh, powershell}, warnings}`. |
 | `join <invite link> [--browser\|--device] [--no-capture] [--backfill <d> \| all \| --no-backfill]` | Redeem an invite link, authenticate, run `capture install`, and offer optional history backfill ([Joining with an invite](#joining-with-an-invite)). |
@@ -118,7 +118,7 @@ Exit codes are stable and safe for scripting:
 | `redact backfill (--since <30d> \| --all) [--dry-run]` | Re-redact stored sessions and span records with the active rule set. Exits `8` on concurrent session updates. |
 | `redact sweep [--owner <id>]… [--dry-run]` | Delete unreferenced trace objects older than one hour. Exits `1` if any session fails to sweep. |
 | `review eval [--policy <id>] [--fixtures <path>]` | Evaluate a model review policy against labeled fixtures ([Model review](model-review.md)). Exits `8` on mismatches. |
-| `review key set <provider> [--key -]` | Store a model review provider API key in the local keychain for serverless mode ([Model review keys](serverless.md#model-review-keys)). |
+| `review key set <provider> [--key -]` | Store a model review provider API key with the CLI credentials (`credentials.json` by default, or the OS keychain if enabled) for serverless mode ([Model review keys](serverless.md#model-review-keys)). |
 | `store check [--owner <id>]… [--config] [--set path=value]…` | Read-only audit of all bucket objects against [`spec/layout.md`](../spec/layout.md) invariants ([Checking the bucket](server.md#checking-the-bucket)). Exits `8` if errors are found. |
 | `managed install\|uninstall\|reconcile\|status` | MDM fleet deployment and compliance checks ([Fleet deployment (MDM)](fleet.md)). |
 
@@ -159,9 +159,11 @@ Run `seshi login --server https://seshi.acme.com` to query the server's supporte
 
 ### Credential storage
 
-Secrets are stored in the OS keychain via `Bun.secrets` (macOS Keychain, Windows Credential Manager, or Linux Secret Service) under the `seshi` service name. When no keychain is available, or when `keychain = false` (`SESHI_KEYCHAIN=false`) is set, secrets are stored in `credentials.json` (mode `0600`) beside the CLI config. Non-secret metadata (auth mode, resolved identity, token endpoints, expiry times, and persistent machine ID) is stored in `logins.json`. Secrets are never passed via environment variables.
+By default, Seshi stores credentials in plaintext in `credentials.json` (mode `0600`) beside the CLI config. Set `keychain = true` in the CLI config or `SESHI_KEYCHAIN=true` to use the OS keychain via `Bun.secrets` (macOS Keychain, Windows Credential Manager, or Linux Secret Service) under the `seshi` service name, with `credentials.json` as fallback. On upgrade, Seshi tries once to move old keychain credentials to the file; macOS may prompt during the move. See [credential storage and recovery](config.md#credential-storage).
 
-`seshi logout` removes local credentials (`--all` clears all servers) and prints the active device token ID so an admin can revoke it server-side with `seshi tokens revoke <id>` if needed.
+Keep `logins.json` in the same folder private as well: it can include an IdP's client secret alongside the auth mode, resolved identity, token endpoints, expiry times, and persistent machine ID (kept across logouts so signing in again replaces this machine's device token rather than adding one). Secrets are never passed via environment variables.
+
+`seshi logout` removes local credentials (`--all` clears all servers) and prints the active device token ID so an admin can revoke it server-side with `seshi tokens revoke <id>` if needed. If `seshi logout` warns about leftover keychain entries, remove only the obsolete entries for that server under the `seshi` service.
 
 ### Joining with an invite
 

@@ -5,7 +5,7 @@ import { LlmDecision, labelOf } from "./decision";
 import { matches, type Policy } from "./policy";
 import { FINDINGS_SCHEMA, recordsMessage, redactorSystem } from "./prompts";
 import { type CompletionRequest, type DecisionScores, ProviderError, tokenBound } from "./provider";
-import { type Entry, partsOf, splitPart } from "./render";
+import { type Entry, partsOf, repacked, splitPart } from "./render";
 
 export interface ReviewLogger {
   warn(message: string): void;
@@ -130,7 +130,7 @@ export class ModelReviewer implements Reviewer {
     const shown = await this.fit(
       policy,
       redactorBudget,
-      flagged.map((l) => l.part),
+      flagged.flatMap((l) => repacked(l.part, policy.redactorInputChars)),
     );
     if (!shown.ok) {
       return this.failed(policy, base, shown.failure, parts.length, aligned ? scores : []);

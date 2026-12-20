@@ -154,7 +154,7 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
         working-directory: .
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -302,6 +302,13 @@ jobs:
         env:
           KIT_IMAGE_REPOSITORY: seshi-smoke
           KIT_IMAGE_TAG: latest
+      # Build the sandbox kit (both platforms) and smoke-test it with this checkout's seshi.
+      - name: The Docker Sandboxes kit, with this image's seshi
+        run: sh scripts/sandbox-kit-smoke.sh
+        env:
+          KIT_IMAGE_REPOSITORY: seshi-smoke
+          KIT_IMAGE_TAG: latest
+          SESHI_IMAGE: seshi-smoke
 
   # F8.4: the binary on every platform it ships for, built natively on that platform's runner.
   # Each one is put through scripts/release/smoke.ts: serve, admin init, login with the org key
@@ -606,7 +613,7 @@ jobs:
         with:
           bun-version-file: .bun-version
       # semantic-release runs on Node.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # Every Linux CPU's optional packages, so the server builds for both linux-x64 and
@@ -739,6 +746,44 @@ jobs:
           subject-digest: ${{ steps.push-sql.outputs.digest }}
           push-to-registry: true
 
+  # Publish ghcr.io/<repo>-sandbox-kit for linux/amd64 and linux/arm64 from the release tag.
+  sandbox-kit:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v${{ needs.release.outputs.version }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}-sandbox-kit
+          tags: |
+            type=semver,pattern={{version}},value=v${{ needs.release.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ needs.release.outputs.version }}
+            type=raw,value=latest
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: deploy/sandbox/seshi-sandbox-kit
+          file: deploy/sandbox/seshi-sandbox-kit/seshi-sandbox-kit.yaml
+          platforms: linux/amd64,linux/arm64
+          # The kit frontend puts its annotations on the index only when provenance is asked for.
+          provenance: mode=min
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
   # F8.4, X3.8: the npm packages, built from the release's archives (so npm carries the very
   # binaries GitHub does) and published with provenance: @dosu/seshi-<target> for every target,
   # @dosu/seshi-model, @dosu/seshi-client, then the @dosu/seshi launcher. A package already on the registry
@@ -762,7 +807,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
@@ -807,7 +852,7 @@ jobs:
         with:
           ref: v${{ env.VERSION }}
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Build the wheel and sdist
         run: |
           uv build packages/py/client --out-dir dist/py
@@ -882,7 +927,7 @@ jobs:
         with:
           bun-version-file: .bun-version
           no-cache: ${{ runner.os == 'Windows' }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: bun install --frozen-lockfile
@@ -915,6 +960,28 @@ jobs:
           npm install -g --prefer-online "@dosu/seshi@$VERSION"
           test "$(seshi --version)" = "seshi $VERSION"
           test "$(npx --yes --prefer-online "@dosu/seshi@$VERSION" --version)" = "seshi $VERSION"
+
+  # The Docker Sandboxes kit the release published, at the release's tag, against the server
+  # image the release published, both pulled without a login as a user would, on each
+  # architecture the kit ships for.
+  verify-sandbox-kit:
+    needs: [release, image, sandbox-kit]
+    if: needs.release.outputs.released == 'true'
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v${{ needs.release.outputs.version }}
+          persist-credentials: false
+      - run: sh scripts/sandbox-kit-smoke.sh
+        env:
+          KIT_IMAGE: ghcr.io/${{ github.repository }}-sandbox-kit:${{ needs.release.outputs.version }}
+          EXPECT_VERSION: ${{ needs.release.outputs.version }}
 
   # The Docker kit at the release's tag, against the image the release published, pulled
   # without a login as a user would. The release commit is [skip ci], so this is the one run of

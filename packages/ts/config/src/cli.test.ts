@@ -86,7 +86,7 @@ describe("the CLI's config", () => {
       server: "https://seshi.acme.dev",
       user: "alice@acme.com",
       theme: "dark",
-      keychain: true,
+      keychain: false,
       search: { scope: "visible" },
       capture: {
         enabled: false,
@@ -104,7 +104,7 @@ describe("the CLI's config", () => {
     expect(loaded.file).toBeUndefined();
     expect(loaded.config).toEqual({
       theme: "auto",
-      keychain: true,
+      keychain: false,
       search: { scope: "visible" },
       capture: { enabled: true, paths: [], remotes: [], exclude: [], redact_tool_calls: [] },
       labels: { paths: [] },

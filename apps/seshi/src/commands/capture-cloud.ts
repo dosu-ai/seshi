@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { findRepo } from "@seshi/capture";
 import { applyFileChanges } from "@seshi/kit";
 import { VERSION } from "@seshi/model";
-import { openAccount, serverOf } from "../account/account";
+import { inspectAccount, serverOf } from "../account/account";
 import { normalizeServer } from "../account/logins";
 import { EXIT } from "../cli/exit";
 import { Refused } from "../cli/failures";
@@ -51,7 +51,7 @@ function cloudServer(ctx: CommandContext, args: CloudArgs): string {
   if (args.server !== undefined) return normalizeServer(args.server);
   let named: string | undefined;
   try {
-    named = serverOf(openAccount(ctx));
+    named = serverOf(inspectAccount(ctx));
   } catch {
     named = undefined;
   }

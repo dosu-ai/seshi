@@ -16,7 +16,7 @@ is per machine. Every command that used local mode goes through `openServerless`
 1. loads the laptop's config (the local file, `SESHI_*`, `--set`; `serverless.url` wins over
    the file's `[store]`),
 2. opens the bucket with the key from `[store].credentials`, else the one `seshi init
-   --serverless` stored (keychain name `bucket <url>`), else the environment,
+   --serverless` stored (credential name `bucket <url>`), else the environment,
 3. reads the marker: none is exit 3 `no seshi bucket at <url>: run seshi init --serverless`;
    below `min_version` writes are refused and reads warn; a bucket in server mode warns,
 4. loads the shared settings (`config/`, cached, checked),
