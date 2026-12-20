@@ -69,8 +69,9 @@ export function readUntrustedRepoFile(
   }
   try {
     if (stat.isSymbolicLink()) stat = statSync(path);
-  } catch {
-    return { invalid: "is a link to nothing" };
+  } catch (err) {
+    const loop = (err as NodeJS.ErrnoException).code === "ELOOP";
+    return { invalid: loop ? "is a loop of links" : "is a link to nothing" };
   }
   if (!stat.isFile()) return { invalid: "is not a regular file" };
   if (stat.size > max) return { invalid: `is larger than ${max} bytes` };
