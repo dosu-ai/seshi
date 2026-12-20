@@ -183,7 +183,6 @@ reference at [docs.dosu.dev/seshi](https://docs.dosu.dev/seshi/).
 | pi | ✓ | Footer | `/session-capture` | ✓ |
 | Oh My Pi, OpenClaw | — | — | — | ✓ |
 | Gemini CLI (its JSONL log since v0.39, and the JSON before) | — | — | — | ✓ |
-| Devin Cloud | — | — | — | — |
 
 Grok Build is Cursor's new name. Its editor and CLI keep their settings in `~/.cursor`, which is
 where seshi installs their hooks. The grok CLI is a separate program, xAI's `grok` command, and
@@ -197,6 +196,7 @@ keeps its own in `~/.grok`.
 | The CLIs above that seshi captures, in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, [seshi's GitHub Action or an upload step in CI](docs/ci.md), or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
 | Any agent that writes OpenTelemetry GenAI spans | ✓ | The [OTLP endpoint](docs/otlp.md) |
 | Cursor Cloud Agents | ✓ | A [Cursor Cloud source](docs/cursor-cloud.md) polls Cursor's Cloud Agents API with a Cursor API key |
+| Devin Cloud | ✓ | A [Devin Cloud source](docs/devin-cloud.md) per member replays their sessions through Devin's ACP endpoint with their personal access token |
 | Codex cloud, GitHub Copilot coding agent | — | |
 
 A new agent is an [integration](integrations).
@@ -205,7 +205,7 @@ A new agent is an [integration](integrations).
 
 - [x] Cursor Cloud Agents through Cursor's API (F7, [docs](docs/cursor-cloud.md))
 - [x] Tool results in Grok Build transcripts (from `postToolUse`)
-- [ ] Devin Cloud sync: a source that pulls Devin cloud sessions through Devin's API
+- [x] Devin Cloud sessions through Devin's ACP endpoint ([docs](docs/devin-cloud.md))
 - [x] A Python SDK for the seshi API ([`packages/py/client`](packages/py/client), [docs](docs/client.md#python-seshi))
 - [ ] Publishing the Grok Build status bar extension on Open VSX (it is built and attached to each
       release)
