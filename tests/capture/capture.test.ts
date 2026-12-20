@@ -1914,6 +1914,7 @@ describe("seshi capture install|uninstall|status (F9.6)", () => {
     expect(
       status.agents.map((a: { agent: string; installed: boolean }) => [a.agent, a.installed]),
     ).toEqual([
+      ["amp", false],
       ["antigravity", false],
       ["claude-code", true],
       ["codex", false],
