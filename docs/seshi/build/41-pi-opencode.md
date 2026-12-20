@@ -151,7 +151,8 @@ sessions ran with no model spend, and each agent's folders isolated:
 - OpenCode's desktop app, and whether it loads `~/.config/opencode/plugins`.
 - How long a very long OpenCode session takes to hand over after every turn. It goes whole each
   time, so a debounce may be needed.
-- Oh My Pi and OpenClaw: whether they load pi's extensions from the same place.
+- OpenClaw: whether it loads pi's extensions from the same place. Oh My Pi does not: it reads
+  `~/.omp/agent/extensions`.
 
 ## Follow-ups
 

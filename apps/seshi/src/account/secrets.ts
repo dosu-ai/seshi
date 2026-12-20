@@ -1,14 +1,8 @@
-import {
-  chmodSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname } from "node:path";
+import { rmSync, statSync } from "node:fs";
+import { readText, withLock, writePrivateFile } from "@seshi/capture";
 import { ConfigError } from "@seshi/config";
+
+export { writePrivateFile };
 
 export const KEYCHAIN_SERVICE = "seshi";
 
@@ -21,17 +15,20 @@ export interface SecretBackend {
   delete(name: string): Promise<boolean>;
 }
 
-export function keychainSecrets(service = KEYCHAIN_SERVICE): SecretBackend {
+export function keychainSecrets(
+  service = KEYCHAIN_SERVICE,
+  entry = (name: string) => name,
+): SecretBackend {
   return {
     kind: "keychain",
     async get(name) {
-      return (await Bun.secrets.get({ service, name })) ?? null;
+      return (await Bun.secrets.get({ service, name: entry(name) })) ?? null;
     },
     async set(name, value) {
-      await Bun.secrets.set({ service, name, value });
+      await Bun.secrets.set({ service, name: entry(name), value });
     },
     async delete(name) {
-      return Bun.secrets.delete({ service, name });
+      return Bun.secrets.delete({ service, name: entry(name) });
     },
   };
 }
@@ -69,6 +66,7 @@ export function rememberedSecrets(
     const next = options.stamp?.();
     if (next !== stamp) {
       known.clear();
+      reading.clear();
       stamp = next;
     }
   };
@@ -120,26 +118,13 @@ export function rememberedSecrets(
   };
 }
 
-/** A file's mtime and size, or "-" when it is missing: a `stamp` for `rememberedSecrets`. */
+/** Include the inode: atomic replacements can have equal sizes and timestamps. */
 export function fileStamp(path: string): string {
   try {
     const stat = statSync(path);
-    return `${stat.mtimeMs}:${stat.size}`;
+    return `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
   } catch {
     return "-";
-  }
-}
-
-export function writePrivateFile(path: string, text: string): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(temp, text, { mode: 0o600 });
-  try {
-    chmodSync(temp, 0o600);
-    renameSync(temp, path);
-  } catch (err) {
-    rmSync(temp, { force: true });
-    throw err;
   }
 }
 
@@ -149,8 +134,9 @@ export function parseJsonFile(path: string, text: string): Record<string, unknow
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
-  } catch (err) {
-    throw refuse(err instanceof Error ? err.message : String(err));
+  } catch {
+    // Parser errors can quote the offending token, which may itself be a credential.
+    throw refuse("invalid JSON");
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw refuse(parsed === null ? "null" : Array.isArray(parsed) ? "an array" : typeof parsed);
@@ -165,19 +151,28 @@ export class FileSecrets implements SecretBackend {
 
   constructor(readonly path: string) {}
 
-  private read(): Record<string, string> {
-    let text: string;
-    try {
-      text = readFileSync(this.path, "utf8");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
-      throw err;
+  protected read(): Record<string, string> {
+    const text = readText(this.path);
+    if (text === undefined) return {};
+    const { secrets } = parseJsonFile(this.path, text);
+    // An array would accept named properties but silently drop them on serialization.
+    // Never replace a damaged file or discard the keychain originals on that basis.
+    if (
+      !secrets ||
+      typeof secrets !== "object" ||
+      Array.isArray(secrets) ||
+      Object.values(secrets).some((value) => typeof value !== "string")
+    ) {
+      throw new ConfigError([`${this.path} must contain a secrets object with string values`]);
     }
-    const parsed = parseJsonFile(this.path, text) as { secrets?: Record<string, string> };
-    return parsed.secrets ?? {};
+    return secrets as Record<string, string>;
   }
 
-  private write(secrets: Record<string, string>): void {
+  names(): Set<string> {
+    return new Set(Object.keys(this.read()));
+  }
+
+  protected write(secrets: Record<string, string>): void {
     if (Object.keys(secrets).length === 0) {
       rmSync(this.path, { force: true });
       return;
@@ -193,17 +188,21 @@ export class FileSecrets implements SecretBackend {
   }
 
   async set(name: string, value: string): Promise<void> {
-    const secrets = this.read();
-    secrets[name] = value;
-    this.write(secrets);
+    await withLock(this.path, () => {
+      const secrets = this.read();
+      secrets[name] = value;
+      this.write(secrets);
+    });
   }
 
   async delete(name: string): Promise<boolean> {
-    const secrets = this.read();
-    if (!(name in secrets)) return false;
-    delete secrets[name];
-    this.write(secrets);
-    return true;
+    return withLock(this.path, () => {
+      const secrets = this.read();
+      if (!(name in secrets)) return false;
+      delete secrets[name];
+      this.write(secrets);
+      return true;
+    });
   }
 }
 
@@ -230,10 +229,9 @@ async function tryUnusableBackend<T>(op: () => Promise<T>): Promise<T | undefine
   }
 }
 
-/** The keychain first, the file when the keychain cannot be used. Reads look in both, so a
- * secret written to the file while the keychain was locked is still found. `fellBack` says
- * why the last write went to the file, for a warning. */
-/** Each secret is its own keychain entry, so a long IdP refresh token never pushes a short key
+/** A successful keychain write removes the file value. If a file value exists it wins:
+ * the keychain may still contain a previous user's credential after a denied write.
+ * Each secret is its own keychain entry, so a long IdP refresh token never pushes a short key
  * over a keychain's size limit; one the keychain refuses goes to the file alone. */
 export class FallbackSecrets implements SecretBackend {
   /** Why a secret went to the file, when one did. */
@@ -251,9 +249,9 @@ export class FallbackSecrets implements SecretBackend {
   }
 
   async get(name: string): Promise<string | null> {
-    const value = await tryUnusableBackend(() => this.primary.get(name));
-    if (typeof value === "string") return value;
-    return this.fallback.get(name);
+    const value = await this.fallback.get(name);
+    if (value !== null) return value;
+    return (await tryUnusableBackend(() => this.primary.get(name))) ?? null;
   }
 
   async set(name: string, value: string): Promise<void> {
@@ -269,8 +267,12 @@ export class FallbackSecrets implements SecretBackend {
     this.placed.set(name, this.fallback.kind);
   }
 
+  readonly failedDeletes = new Set<string>();
+
   async delete(name: string): Promise<boolean> {
-    const deleted = (await tryUnusableBackend(() => this.primary.delete(name))) ?? false;
-    return (await this.fallback.delete(name)) || deleted;
+    const deleted = await tryUnusableBackend(() => this.primary.delete(name));
+    if (deleted === undefined) this.failedDeletes.add(name);
+    else this.failedDeletes.delete(name);
+    return (await this.fallback.delete(name)) || !!deleted;
   }
 }

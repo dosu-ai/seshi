@@ -41,6 +41,11 @@ Preconditions:
   "$TMPDIR/seshi-verify/$VERIFY_SESHI_RUN/home/.claude/projects/-verify-app/red-1.jsonl" --agent
   claude-code --json`. Exit 0, and the counts name `aws-access-key`, `credential` and
   `github-token`.
+- **Seshi credential files.** In a separate synthetic transcript, include `Read` calls on
+  `~/.config/seshi/credentials.json` and `~/.config/seshi/logins.json` with fake tool results
+  (including a bucket key encoded as a JSON string). Check `redact test` and the exported
+  session after upload for `sensitive-file` and absence of the planted values. Don't use the
+  run's actual credentials.
 - **Proof.** Run `$C cli --name doctor-red -- doctor --session red-1 --agent claude-code`. The
   Redaction residue check is `ok`.
 

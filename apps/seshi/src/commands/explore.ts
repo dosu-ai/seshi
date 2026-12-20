@@ -82,7 +82,7 @@ export async function startExplore(
   let backend: Backend | undefined;
   let backendError: ReturnType<typeof failureOf> | undefined;
   try {
-    account = openAccount(ctx);
+    account = await openAccount(ctx);
     backend = await openBackend(ctx, account, {
       ...(args.server ? { server: args.server } : {}),
       ...(args.includePrivate ? { includePrivate: true } : {}),

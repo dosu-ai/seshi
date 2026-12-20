@@ -15,13 +15,16 @@ import {
   assumedRoleCredentials,
   CLOUD_PLATFORM_SCOPE,
   credentialsFileToken,
+  envAwsCredentials,
   GCS_READONLY_SCOPE,
   impersonatedServiceAccountToken,
   isAwsEndpoint,
   openStore,
   parseCredentialsFile,
   resolveAzureAccess,
+  roleCredentials,
   type Store,
+  StoreError,
 } from "@seshi/store";
 import type { Logger } from "./log";
 
@@ -133,20 +136,10 @@ export function lanceUri(url: string, access: Access, env: Env): LanceLocation {
   if (scheme === "s3" || scheme === "r2") {
     const r2 = scheme === "r2";
     const s3Keys = keys && "accessKeyId" in keys ? keys : undefined;
-    const fromR2Env =
-      r2 && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY
-        ? { accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY }
-        : undefined;
-    const given = s3Keys ?? fromR2Env;
-    set("aws_access_key_id", given?.accessKeyId ?? env.S3_ACCESS_KEY_ID ?? env.AWS_ACCESS_KEY_ID);
-    set(
-      "aws_secret_access_key",
-      given?.secretAccessKey ?? env.S3_SECRET_ACCESS_KEY ?? env.AWS_SECRET_ACCESS_KEY,
-    );
-    set(
-      "aws_session_token",
-      s3Keys ? s3Keys.sessionToken : (env.S3_SESSION_TOKEN ?? env.AWS_SESSION_TOKEN),
-    );
+    const resolved = s3Keys ?? envAwsCredentials(env, { scheme });
+    set("aws_access_key_id", resolved?.accessKeyId);
+    set("aws_secret_access_key", resolved?.secretAccessKey);
+    set("aws_session_token", resolved?.sessionToken);
     const accountId = access.account_id ?? (r2 ? env.R2_ACCOUNT_ID : undefined);
     const endpoint =
       access.endpoint ??
@@ -437,6 +430,59 @@ export function sqlWorkerEnv(
       lanceUri(url, { ...accessFor(config), credentials: storage }, withoutKeys(env))
     : lanceLocation(config, deployment, env);
   const folder = schemeOf(url) === "file";
+  // Without [search.sql.storage] on an AWS S3 index using an ambient IAM role (ECS task role,
+  // EKS Pod Identity, or EC2 IMDSv2), sql workers run with a stripped environment that does not
+  // carry AWS_CONTAINER_* or AWS_EC2_METADATA_DISABLED. Resolve and renew the role in the parent
+  // and pass short-lived storage options per query, matching the delegated role path above.
+  if (
+    !storage &&
+    schemeOf(url) === "s3" &&
+    !where.storageOptions.aws_access_key_id &&
+    isAwsEndpoint(where.storageOptions.aws_endpoint)
+  ) {
+    let role: AwsCredentialSource | undefined;
+    let roleErr: unknown;
+    try {
+      role = roleCredentials(env, {
+        ...(delegation.fetch ? { fetch: delegation.fetch } : {}),
+        ...(delegation.now ? { now: delegation.now } : {}),
+      });
+    } catch (err) {
+      roleErr = err;
+    }
+    const missing =
+      roleErr ??
+      (!role
+        ? new StoreError(
+            `${url} needs AWS credentials for sql workers (static keys, [search.sql.storage], an ECS task role, EKS Pod Identity, or EC2 instance metadata)`,
+          )
+        : undefined);
+    if (missing) {
+      // Defer the error to SQL query execution so non-SQL commands/roles on a split store+index
+      // still start, while SQL workers never fall back to an unrestricted credential_chain.
+      return {
+        env: extensions ? { [DUCKDB_EXTENSIONS_ENV]: extensions } : {},
+        ownCredential: true,
+        storageOptions: async () => {
+          throw missing;
+        },
+      };
+    }
+    const activeRole = role as AwsCredentialSource;
+    return {
+      env: extensions ? { [DUCKDB_EXTENSIONS_ENV]: extensions } : {},
+      ownCredential: true,
+      storageOptions: async () => {
+        const creds = await activeRole();
+        return {
+          ...where.storageOptions,
+          aws_access_key_id: creds.accessKeyId,
+          aws_secret_access_key: creds.secretAccessKey,
+          ...(creds.sessionToken ? { aws_session_token: creds.sessionToken } : {}),
+        };
+      },
+    };
+  }
   // A folder index needs no secret; a bucket gets one even without keys (the machine's own).
   const out: Record<string, string> = folder
     ? {}

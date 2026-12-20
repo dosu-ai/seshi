@@ -39,6 +39,7 @@ function policy(
     onFailure: "drop",
     retries: 3,
     maxInputChars: 100_000,
+    redactorInputChars: 100_000,
     decision: { provider: new LlmDecision(decision, "judge", 100), timeoutMs: 1_000 },
     redactor: {
       provider: redactor,
@@ -185,6 +186,21 @@ describe("ModelReviewer", () => {
     expect(p.fakes.redactor.requests[0]?.user).not.toContain("first");
     expect(decision.note?.parts).toBe(2);
     expect((decision.records[2] as { content: string }).content).toContain("[redacted:secret]");
+  });
+
+  it("splits a flagged part down to the redactor's size before the redactor sees it", async () => {
+    const p = { ...policy({ maxInputChars: 10_000 }), redactorInputChars: 1_000 };
+    const records = [
+      user(`first Tangerine-1987 ${"a".repeat(600)}`),
+      reply("ok"),
+      user(`second ${"b".repeat(600)}`),
+      reply("ok"),
+    ];
+    const decision = await new ModelReviewer({ policies: [p], ...quick }).review(input(records));
+    if (decision.action !== "redact") throw new Error(`got ${decision.action}`);
+    expect(p.fakes.decision.requests).toHaveLength(1);
+    expect(p.fakes.redactor.requests).toHaveLength(2);
+    expect((decision.records[0] as { content: string }).content).toContain("[redacted:secret]");
   });
 
   it("sends only the judged records' text: no meta record, ids or timestamps", async () => {

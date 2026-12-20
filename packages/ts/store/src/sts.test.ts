@@ -218,4 +218,57 @@ describe("assumedRoleCredentials", () => {
     });
     expect(attempts).toBe(2);
   });
+
+  it("uses the regional STS endpoint from AWS_REGION when options.region is unset, keeps global STS signing us-east-1, and rejects half-set env keys", async () => {
+    const regional = sts(() => new Response(OK));
+    const source = assumedRoleCredentials({
+      roleArn: "arn:aws:iam::123456789012:role/adx-seshi-sql",
+      env: {
+        AWS_ACCESS_KEY_ID: "AKID",
+        AWS_SECRET_ACCESS_KEY: "secret",
+        AWS_REGION: "",
+        AWS_DEFAULT_REGION: "eu-west-1",
+      },
+      fetch: regional.fetch,
+    });
+    await source();
+    expect(regional.seen[0]?.url).toBe("https://sts.eu-west-1.amazonaws.com/");
+
+    // Explicit global STS endpoint keeps signing with us-east-1 even when options.region or
+    // AWS_REGION is set.
+    const global = sts(() => new Response(OK));
+    const globalSource = assumedRoleCredentials({
+      roleArn: "arn:aws:iam::123456789012:role/adx-seshi-sql",
+      region: "eu-west-1",
+      env: {
+        AWS_ACCESS_KEY_ID: "AKID",
+        AWS_SECRET_ACCESS_KEY: "secret",
+        AWS_REGION: "eu-west-1",
+        AWS_ENDPOINT_URL_STS: "https://sts.amazonaws.com",
+      },
+      fetch: global.fetch,
+    });
+    await globalSource();
+    expect(global.seen[0]?.url).toBe("https://sts.amazonaws.com/");
+    expect(global.seen[0]?.headers.authorization).toContain("/us-east-1/sts/aws4_request");
+
+    // Invalid region name is rejected before constructing an STS hostname.
+    const badRegion = assumedRoleCredentials({
+      roleArn: "arn:aws:iam::123456789012:role/adx-seshi-sql",
+      env: {
+        AWS_ACCESS_KEY_ID: "AKID",
+        AWS_SECRET_ACCESS_KEY: "secret",
+        AWS_REGION: "evil.example/",
+      },
+      fetch: regional.fetch,
+    });
+    await expect(badRegion()).rejects.toThrow(/invalid AWS region/);
+
+    const halfSet = assumedRoleCredentials({
+      roleArn: "arn:aws:iam::123456789012:role/adx-seshi-sql",
+      env: { AWS_ACCESS_KEY_ID: "AKID" },
+      fetch: regional.fetch,
+    });
+    await expect(halfSet()).rejects.toThrow(/AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY/);
+  });
 });

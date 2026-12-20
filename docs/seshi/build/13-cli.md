@@ -1,8 +1,8 @@
 # 13 · Session CLI and CLI colours (F8.1–F8.3, B1.4)
 
 Branch `seshi-13-cli`, on `seshi-06-instance`. The CLI signs in to a server (the IdP's device
-flow or the browser with PKCE, the org key, or a pasted token), keeps its credentials in the
-OS keychain with a 0600 file as fallback, and reads, exports and deletes sessions and manages
+flow or the browser with PKCE, the org key, or a pasted token), keeps its credentials in a
+0600 file by default, and reads, exports and deletes sessions and manages
 tokens through `@seshi/client`, or in local mode through the Instance. Admins read the worker
 and source status from a laptop. Colour is quiet, from the brand tokens, and never alone.
 User docs: [docs/cli.md](../../cli.md) (conventions, commands, signing in), docs/server.md
@@ -50,7 +50,7 @@ User docs: [docs/cli.md](../../cli.md) (conventions, commands, signing in), docs
 - **Credentials (`apps/seshi/src/account/`, exported as `seshi/account`)**:
   - `secrets.ts`: `SecretBackend`; `keychainSecrets()` (`Bun.secrets`, service `seshi`);
     `FileSecrets` (`credentials.json`, 0600, atomic temp-then-rename, removed when empty);
-    `FallbackSecrets` (keychain first; a write the keychain refuses goes to the file and
+    opt-in `FallbackSecrets` (keychain first; a write the keychain refuses goes to the file and
     `fellBack` says why; reads look in both); `MemorySecrets` for tests.
   - `logins.ts`: `normalizeServer` (scheme, host, port, path; no query, user info or trailing
     slash); `Logins` keeps `logins.json` (0600, non-secret: mode, owner, role, scopes, the
@@ -72,7 +72,9 @@ User docs: [docs/cli.md](../../cli.md) (conventions, commands, signing in), docs
     user; refuses what is not printable ASCII (05's open item).
   - `cli-file.ts`: sets a top-level key in the CLI config, keeping the rest as written; the
     result is loaded before it is written.
-  - `account.ts` `openAccount(ctx)`: the CLI config, its folder, `Logins`, the secret store.
+  - `account.ts` `await openAccount(ctx)`: the CLI config, its folder, `Logins`, the secret store
+    and [one-time migration](../../config.md#credential-storage). `inspectAccount` reads config
+    without starting a login migration.
 - **`seshi login`**: `--server` (written to the CLI config), `--key <key>|-`, `--token
   <token>|-`, `--user` (written to the CLI config), `--browser|--device`, `--visibility`.
   Default: the IdP when the server has one (device flow, or the browser when the IdP has no
@@ -103,7 +105,7 @@ User docs: [docs/cli.md](../../cli.md) (conventions, commands, signing in), docs
 
 ## Extension points
 
-- **A client command**: `openAccount(ctx)`, `styleFor(ctx, { json, theme: account.cli.theme })`,
+- **A client command**: `await openAccount(ctx)`, `styleFor(ctx, { json, theme: account.cli.theme })`,
   `openBackend(ctx, account, { server, purpose })`, and `failWith(ctx, json, err)` in the catch.
   Throw `Refused(exit, code, message)` for a refusal with its own exit code.
 - **Colour**: `Style` roles only; never a raw escape. Pad before painting. New roles go in
