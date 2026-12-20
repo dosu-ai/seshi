@@ -955,6 +955,18 @@ describe("the upload protocol", () => {
     expect(readState(paths).uploader).not.toHaveProperty("queued_since");
   });
 
+  it("dates the queue from when a hook spooled its entry, not when the pass took it", async () => {
+    writeFileSync(transcript(), line("one") + line("two"));
+    const spooled = new Date(clock.getTime() - 4 * 60_000);
+    hooked("s1", transcript(), spooled);
+    server.failNext = [new StoreError("down")];
+    await uploader().pass();
+    expect(readState(paths).uploader).toMatchObject({
+      queued: 1,
+      queued_since: spooled.toISOString(),
+    });
+  });
+
   it("starts the clock for older state on the next pass, even when nothing changed", async () => {
     writeFileSync(transcript(), line("one") + line("two"));
     hooked();
