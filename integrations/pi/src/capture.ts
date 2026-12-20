@@ -253,9 +253,16 @@ function inOmpFolder(path: string): boolean {
 }
 
 /** Whether a session file bears Oh My Pi's mark: the title line it writes first (`titled`), or a
- * place in its `.omp` folder (versions before June 2026 wrote no title line). */
-function ompMarked(path: string, titled: boolean | undefined): boolean {
-  return titled === true || inOmpFolder(path);
+ * place in its `.omp` folder (versions before June 2026 wrote no title line). In a session folder
+ * pi sweeps too, only the title line counts: the rest there are pi's, `.omp` in the path or not. */
+function ompMarked(path: string, titled: boolean | undefined, host?: CaptureHost): boolean {
+  return titled === true || (inOmpFolder(path) && !(host && inSharedFolder(path, host)));
+}
+
+/** Whether a session file is in a folder both pi's and Oh My Pi's sweeps cover. */
+function inSharedFolder(path: string, host: CaptureHost): boolean {
+  const folders = sessionFolders(host);
+  return below(folders.omp, path) && below(folders.pi, path);
 }
 
 /** Whether `path` is below `dir`. */
@@ -266,10 +273,15 @@ function below(dir: string, path: string): boolean {
 
 /** Which session a pi session file is, from its header line. Oh My Pi's count too, outside its
  * own folder: one pointed at pi's folder (`PI_CODING_AGENT_DIR`) runs pi's extension, whose
- * hooks hand them over as pi's. */
-export function identifyPiSession(path: string, head: string): TranscriptInfo | null {
+ * hooks hand them over as pi's. So do those in a session folder both share, `.omp` in its path
+ * or not. */
+export function identifyPiSession(
+  path: string,
+  head: string,
+  host?: CaptureHost,
+): TranscriptInfo | null {
   const found = sessionHeader(path, head);
-  return found && !inOmpFolder(path) ? found.info : null;
+  return found && (!inOmpFolder(path) || (host && inSharedFolder(path, host))) ? found.info : null;
 }
 
 /** Which session a file pi's or Oh My Pi's hook named, or its sweep took, is: from its header
@@ -302,7 +314,7 @@ export function identifyOmpSession(
 ): TranscriptInfo | null {
   const found = sessionHeader(path, head);
   if (!found) return null;
-  if (ompMarked(path, found.titled)) return found.info;
+  if (ompMarked(path, found.titled, host)) return found.info;
   if (!host) return null;
   const folders = sessionFolders(host);
   return below(folders.omp, path) && !below(folders.pi, path) ? found.info : null;
@@ -311,7 +323,7 @@ export function identifyOmpSession(
 /** In a session folder both sweep, pi's leaves to omp's the files with Oh My Pi's mark. */
 const sweptByOmp = (path: string, head: string, host: CaptureHost) =>
   below(sessionFolders(host).omp, path) &&
-  ompMarked(path, path.endsWith(".jsonl") && headerOf(head)?.titled);
+  ompMarked(path, path.endsWith(".jsonl") && headerOf(head)?.titled, host);
 
 export function locatePiSession(sessionId: string, host: CaptureHost): string | undefined {
   return locateIn(piSessionsDir(host), sessionId);

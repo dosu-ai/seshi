@@ -460,6 +460,15 @@ describe("Oh My Pi", () => {
     const file = join(home, "shared", `2026-05-01T09-00-00-000Z_${FORK}.jsonl`);
     expect(identifyOmpSession(file, `${header}\n`, shared)).toBeNull();
     expect(identifyOmpSession(file, titled, shared)).toMatchObject({ session_id: FORK });
+    // So in one with `.omp` in its path: pi's files there are pi's alone, not omp's as well.
+    const dir = join(home, ".omp", "shared");
+    const inOmp = { ...host, env: { PI_CODING_AGENT_SESSION_DIR: dir } };
+    const pis = join(dir, `2026-05-01T09-00-00-000Z_${FORK}.jsonl`);
+    expect(identifyOmpSession(pis, `${header}\n`, inOmp)).toBeNull();
+    expect(identifyPiSession(pis, `${header}\n`, inOmp)).toMatchObject({ session_id: FORK });
+    expect(PI_CAPTURE.sweep?.[0]?.leaves?.(pis, `${header}\n`, inOmp)).toBe(false);
+    expect(identifyOmpSession(pis, titled, inOmp)).toMatchObject({ session_id: FORK });
+    expect(PI_CAPTURE.sweep?.[0]?.leaves?.(pis, titled, inOmp)).toBe(true);
   });
 
   it("takes a file its own hook or pi's named as that agent's, wherever it is", () => {
