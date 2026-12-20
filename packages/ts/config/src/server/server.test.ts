@@ -448,6 +448,17 @@ describe("sources", () => {
     expect(config.sources[2]).toMatchObject({ ordered_keys: false, format: "atif" });
   });
 
+  it("read Devin Cloud without downloading full output unless asked", () => {
+    const devin = { id: "devin-pat", type: "devin-cloud", token: { env: "DT" }, org_id: "org-1" };
+    expect(ok({ sources: [devin] }).sources[0]).toMatchObject({
+      max_sessions: 20,
+      full_output: false,
+    });
+    expect(ok({ sources: [{ ...devin, full_output: true }] }).sources[0]).toMatchObject({
+      full_output: true,
+    });
+  });
+
   it("take Datadog tags as key:value, a bare site, an http(s) API URL and a page size", () => {
     expect(
       ok({
