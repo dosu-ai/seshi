@@ -10,7 +10,14 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { appendLog, LOG_MAX_BYTES, LockTimeout, withLock, writePrivateFile } from "./files";
+import {
+  appendLog,
+  LOG_MAX_BYTES,
+  LocalLock,
+  LockTimeout,
+  withLock,
+  writePrivateFile,
+} from "./files";
 import { type CapturePaths, captureDir, capturePaths } from "./paths";
 import { DEFAULT_RULES, decide } from "./rules";
 import { appendSpool, readSpool, removeSpool, spoolCount } from "./spool";
@@ -266,6 +273,12 @@ describe("files", () => {
     expect(await withLock(target, () => "got it", { timeoutMs: 1000 })).toBe("got it");
     writeFileSync(`${target}.~lock`, "alive");
     await expect(withLock(target, () => "never", { timeoutMs: 50 })).rejects.toThrow(LockTimeout);
+  });
+
+  it("waits rather than spinning if it cannot read the stale lock's owner", () => {
+    const path = join(dir, "blocked.~lock");
+    mkdirSync(path);
+    expect(new LocalLock(path).clearIfStale(1, Date.now() + 1000)).toBe("held");
   });
 
   it("rolls the log over past its size", () => {

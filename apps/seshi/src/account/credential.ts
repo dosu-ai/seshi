@@ -78,9 +78,9 @@ async function renewSession(
   options: CredentialOptions,
   profile: LoginProfile,
   now: Date,
-): Promise<string> {
+): Promise<Credential> {
   const { server } = profile;
-  const refresh = await options.logins.secret(server, "refresh");
+  const refresh = await options.logins.secret(profile, "refresh");
   if ((!profile.oidc && !profile.github) || !refresh) {
     throw new NotSignedIn(server, `the session for ${server} has expired`);
   }
@@ -92,7 +92,7 @@ async function renewSession(
       exchanged = await exchangeIdToken({ server, fetch: fetchImpl }, { github_token: refresh });
     } catch (err) {
       if (err instanceof ServerError && err.status === 401) {
-        await options.logins.update(server, {}, { refresh: null });
+        await options.logins.update(profile, {}, { refresh: null });
         throw new NotSignedIn(server, `${server} refused the renewed sign-in (${err.message})`);
       }
       throw err;
@@ -114,7 +114,7 @@ async function renewSession(
   } catch (err) {
     if (err instanceof SignInError && err.code === "refresh_refused") {
       // Forget the dead refresh token, so later commands do not ask the IdP again.
-      await options.logins.update(server, {}, { refresh: null });
+      await options.logins.update(profile, {}, { refresh: null });
       throw new NotSignedIn(server, `the IdP no longer renews the session for ${server}`);
     }
     throw err;
@@ -142,9 +142,9 @@ async function saveRenewed(
   now: Date,
   exchanged: Awaited<ReturnType<typeof exchangeIdToken>>,
   rotated?: string,
-): Promise<string> {
-  await options.logins.update(
-    profile.server,
+): Promise<Credential> {
+  const saved = await options.logins.update(
+    profile,
     {
       owner: exchanged.owner,
       role: exchanged.role,
@@ -153,7 +153,8 @@ async function saveRenewed(
     },
     { session: exchanged.session_token, ...(rotated ? { refresh: rotated } : {}) },
   );
-  return exchanged.session_token;
+  if (!saved) throw new NotSignedIn(profile.server, "the login changed during renewal");
+  return { server: saved.server, token: exchanged.session_token, profile: saved };
 }
 
 export function isLoopbackServer(server: string): boolean {
@@ -214,7 +215,7 @@ export async function credentialFor(
     new NotSignedIn(profile.server, `the stored credential for ${profile.server} is gone`);
   switch (profile.mode) {
     case "org_key": {
-      const key = await options.logins.secret(profile.server, "org_key");
+      const key = await options.logins.secret(profile, "org_key");
       if (!key) throw missing();
       const { user } = await resolveUser({
         env: options.env,
@@ -227,7 +228,7 @@ export async function credentialFor(
       // No secret here: the egress proxy adds it to each request (`seshi login --proxy-auth`).
       return { server: profile.server, token: "", profile };
     case "token": {
-      const token = await options.logins.secret(profile.server, "token");
+      const token = await options.logins.secret(profile, "token");
       if (!token) throw missing();
       if (profile.token_expires_at !== undefined && msUntil(profile.token_expires_at, now) <= 0) {
         throw new NotSignedIn(
@@ -239,7 +240,7 @@ export async function credentialFor(
     }
     case "oidc": {
       const device = async (): Promise<Credential | "missing" | "expired"> => {
-        const token = await options.logins.secret(profile.server, "device");
+        const token = await options.logins.secret(profile, "device");
         if (!token) return "missing";
         if (msUntil(profile.device?.expires_at, now) <= 0) return "expired";
         return { server: profile.server, token, profile };
@@ -261,13 +262,12 @@ export async function credentialFor(
         }
         return uploader;
       }
-      const session = await options.logins.secret(profile.server, "session");
+      const session = await options.logins.secret(profile, "session");
       if (session && sessionUsable(profile, purpose, now)) {
         return { server: profile.server, token: session, profile };
       }
-      let renewed: string;
       try {
-        renewed = await renewSession(options, profile, now);
+        return await renewSession(options, profile, now);
       } catch (err) {
         // The device token reads its owner's own sessions (X5.10): enough for a read while the
         // sign-in cannot be renewed, whether the IdP refused or could not be reached.
@@ -279,11 +279,6 @@ export async function credentialFor(
           fallback: `the sign-in for ${profile.server} has run out and could not be renewed${why}; reading with this machine's device token, which sees only your own sessions: run seshi login --server ${profile.server} to see the org's`,
         };
       }
-      return {
-        server: profile.server,
-        token: renewed,
-        profile: options.logins.get(profile.server) ?? profile,
-      };
     }
   }
 }

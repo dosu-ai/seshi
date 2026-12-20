@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { azureKeyFromEnv, type StoreCredentials } from "@seshi/store";
+import { azureKeyFromEnv, envAwsCredentials, type StoreCredentials } from "@seshi/store";
 import type { SecretBackend } from "../account/secrets";
 
 /** A bucket key as `seshi init --serverless` stores it (credential purpose `bucket`): an S3
@@ -85,19 +85,13 @@ export function bucketKeyFromEnv(
     if (!key) return undefined;
     return "accountKey" in key ? { account_key: key.accountKey } : { sas_token: key.sasToken };
   }
-  const r2 = url.startsWith("r2://");
-  const id =
-    (r2 ? env.R2_ACCESS_KEY_ID : undefined) ?? env.S3_ACCESS_KEY_ID ?? env.AWS_ACCESS_KEY_ID;
-  const secret =
-    (r2 ? env.R2_SECRET_ACCESS_KEY : undefined) ??
-    env.S3_SECRET_ACCESS_KEY ??
-    env.AWS_SECRET_ACCESS_KEY;
-  if (!id || !secret) return undefined;
-  const token = env.S3_SESSION_TOKEN ?? env.AWS_SESSION_TOKEN;
+  const scheme = url.startsWith("r2://") ? "r2" : "s3";
+  const creds = envAwsCredentials(env, { scheme });
+  if (!creds) return undefined;
   return {
-    access_key_id: id,
-    secret_access_key: secret,
-    ...(token ? { session_token: token } : {}),
+    access_key_id: creds.accessKeyId,
+    secret_access_key: creds.secretAccessKey,
+    ...(creds.sessionToken ? { session_token: creds.sessionToken } : {}),
   };
 }
 

@@ -33,7 +33,9 @@ Reference for operators: [docs/redaction.md](../../redaction.md).
     - Dosu's `excluded`, `names_only` and `fetched_at` are ignored, as before.
   - `loadPacks(files)` returns `{pack, source}` in config order, the legacy pack where the
     first JSON file was listed.
-- **The built-in pack**, `packages/ts/redact/packs/builtin.toml`, version `seshi/rules/4`.
+- **The built-in pack**, `packages/ts/redact/packs/builtin.toml`, version `seshi/rules/5`.
+  Sensitive files include `seshi/credentials.json` and `seshi/logins.json`: withhold the
+  whole tool result, including keys inside JSON-encoded bucket credentials.
   - The 26 secret rules from `secrets.ts` are listed by id (`private-key`, `credential`,
     `github-token`, …, `entropy`) as `implementation = "builtin"`: reviewed JavaScript, kept
     in code, as F2.2 allows. Each has a description and test strings.
