@@ -82,7 +82,8 @@ export const GROK_EVENTS: readonly string[] = Object.keys(EVENTS);
 
 const SHARED = claudeStyleHooks({ agent: AGENT, events: EVENTS });
 
-const ID = /^[\w.-]+$/;
+/** A session id that names one folder: never `.` or `..`, which would step out of it. */
+const isSessionId = (id: string) => /^[\w.-]+$/.test(id) && id !== "." && id !== "..";
 
 /** A resumed subagent can run in a different session from its own ID. */
 function resumedIn(folder: string): string | undefined {
@@ -131,7 +132,7 @@ function indexParents(root: string, singleGroup?: string) {
     const folder = join(root, group);
     if (!there(folder)) continue;
     for (const parent of sessionsIn(folder)) {
-      if (!ID.test(parent)) continue;
+      if (!isSessionId(parent)) continue;
       const children = join(folder, parent, "subagents");
       if (!there(children)) continue;
       const add = (id: string, resumed: boolean) => {
@@ -176,7 +177,7 @@ function changed(index: ParentIndex) {
  * record says it resumed as `id`. Asked of every session: no summary grok writes is known to prove
  * one is not a subagent. */
 export function parentOf(log: string, id: string): string | undefined {
-  if (!ID.test(id) || id === "." || id === "..") return undefined;
+  if (!isSessionId(id)) return undefined;
   const folder = dirname(dirname(log));
   const root = dirname(folder);
   const grouped = basename(root) === "sessions" || groupFolder(folder) !== undefined;
@@ -266,7 +267,7 @@ export function identifyGrokLog(path: string, head: string): TranscriptInfo | nu
 }
 
 export function locateGrokLog(sessionId: string, host: CaptureHost): string | undefined {
-  if (!ID.test(sessionId)) return undefined;
+  if (!isSessionId(sessionId)) return undefined;
   const root = sessionsDir(host);
   let groups: string[];
   try {

@@ -300,6 +300,9 @@ describe("grok's logs", () => {
   it("are found by session id under GROK_HOME too", () => {
     expect(locateGrokLog(SESSION, host)).toBe(log(SESSION));
     expect(locateGrokLog("../x", host)).toBeUndefined();
+    // `..` would name sessions/updates.jsonl, beside the groups.
+    writeFileSync(join(home, ".grok", "sessions", "updates.jsonl"), first(SESSION));
+    expect(locateGrokLog("..", host)).toBeUndefined();
     const moved = join(home, "grok-home");
     mkdirSync(join(moved, "sessions", GROUP, SESSION), { recursive: true });
     writeFileSync(join(moved, "sessions", GROUP, SESSION, "updates.jsonl"), first(SESSION));
