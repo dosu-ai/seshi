@@ -139,6 +139,8 @@ export const OPENCODE_HOOKS: readonly HookHandler[] = [
     // sends it to the model.
     event: "Command",
     reply,
+    // The plugin takes no answer to mean seshi is missing, and says so in place of the command.
+    repeatable: true,
     parse(payload) {
       const args = stringField(payloadObject(payload, AGENT), "arguments") ?? "";
       const asked = captureCommandPrompt(`/${CAPTURE_COMMAND} ${args}`);
