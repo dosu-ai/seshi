@@ -77,16 +77,16 @@ const rejected = (view: SpanView) =>
   /^(reject|den)/i.test(view.attributes.string("decision") ?? "");
 
 /** The content attributes each kind of event carries, as `refine` reads them. */
-const CONTENT_KEYS: Record<string, readonly string[]> = {
-  user_prompt: ["prompt"],
-  assistant_response: ["response", "reasoning"],
-  tool_result: ["tool_input", "tool_output"],
-  tool_decision: ["tool_input"],
-};
+const CONTENT_KEYS = new Map<string, readonly string[]>([
+  ["user_prompt", ["prompt"]],
+  ["assistant_response", ["response", "reasoning"]],
+  ["tool_result", ["tool_input", "tool_output"]],
+  ["tool_decision", ["tool_input"]],
+]);
 
 function hasContent(view: SpanView, kind: string): boolean {
   if (kind === "tool_decision" && !rejected(view)) return false;
-  return (CONTENT_KEYS[kind] ?? []).some(
+  return (CONTENT_KEYS.get(kind) ?? []).some(
     (key) => nonBlank(view.attributes.string(key)) !== undefined,
   );
 }

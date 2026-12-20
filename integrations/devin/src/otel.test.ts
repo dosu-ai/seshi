@@ -238,6 +238,17 @@ describe("Devin CLI's events", () => {
       .map(([s]) => s.name);
     expect(new Set(present)).toEqual(new Set(["user_prompt", "assistant_response", "tool_result"]));
   });
+  it("take an event named like an Object property for one that says nothing of its content", () => {
+    for (const name of ["constructor", "__proto__", "toString"]) {
+      const request = raw();
+      const record = request.resourceLogs[0].scopeLogs[0].logRecords[0];
+      const event = record.attributes.find((a: { key: string }) => a.key === "event.name");
+      event.value = { stringValue: name };
+      const [span, group] = each(groupsOf(request))[0] ?? [];
+      if (!span || !group) throw new Error("no span");
+      expect(adapter.content(span, group.resource)).toBe("unknown");
+    }
+  });
 });
 
 describe("a Devin session with a subagent and a rejected tool call", () => {
