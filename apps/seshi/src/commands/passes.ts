@@ -1,4 +1,4 @@
-import type { HeldUploaderLock, PassSummary, Uploader } from "@seshi/capture";
+import type { HeldUploaderLock, PassOptions, PassSummary, Uploader } from "@seshi/capture";
 
 /** How long `passUntilSettled` keeps waiting on a busy server before it leaves the rest to
  * the background uploader: the uploader's own retry window. */
@@ -17,6 +17,8 @@ export interface SettleOptions {
   giveUpAt?: number | (() => number);
   /** Aborted: send no more and stop waiting. */
   signal?: AbortSignal;
+  /** Send only the sessions this takes, judged again each pass (`seshi upload --in`). */
+  admits?: PassOptions["admits"];
   /** After each pass, with what it did; for a progress line. */
   onPass?: (summary: PassSummary) => void;
   sleep?: (ms: number) => Promise<void>;
@@ -45,7 +47,10 @@ export async function passUntilSettled(
   const stopped = () => options.signal?.aborted === true;
   for (let passes = 0; passes < maxPasses; ) {
     if (stopped() || !lock.beat()) return undefined;
-    const summary = await uploader.pass({ only });
+    const summary = await uploader.pass({
+      only,
+      ...(options.admits ? { admits: options.admits } : {}),
+    });
     options.onPass?.(summary);
     if (summary.signIn) return summary.signIn;
     if (summary.busyMs !== undefined) {

@@ -1520,6 +1520,8 @@ function notResendable(
   copyNeeded = true,
 ): string | undefined {
   if (s.retract === "pending" || sessionToggle(state, s.agent, s) === "off") return "turned off";
+  if (s.upload_folders)
+    return "pending upload --in, check the session and its parents and run seshi upload again";
   if (!s.sent && !s.excluded) return "never uploaded from here";
   if (copyNeeded && (!s.path || !existsSync(s.path))) return "its transcript is gone";
   return undefined;

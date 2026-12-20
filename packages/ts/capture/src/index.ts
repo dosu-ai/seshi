@@ -86,6 +86,7 @@ export {
 export {
   backfillSkips,
   type CaptureState,
+  clearUploadScope,
   type Denial,
   denialOf,
   emptyState,
@@ -140,6 +141,14 @@ export {
   transcriptFiles,
 } from "./sweep";
 export {
+  ambiguousRoot,
+  climbsAfterName,
+  foldersOf,
+  historyGap,
+  isIn,
+  recordedOutside,
+} from "./upload-scope";
+export {
   type GitIdentity,
   gitIdentity,
   gitIdentityIn,
@@ -150,6 +159,7 @@ export {
   type PreRedactor,
   rebuildKey,
   retractHash,
+  takeHookEntries,
   Uploader,
   type UploaderOptions,
 } from "./uploader";

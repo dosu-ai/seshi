@@ -64,6 +64,8 @@ describe("folders", () => {
     expect(within("/a/b/c", "/a/b/", "linux")).toBe(true);
     expect(within("/a/bc", "/a/b", "linux")).toBe(false);
     expect(within("/A/b", "/a/b", "linux")).toBe(false);
+    // A rule's folder written with a trailing backslash, on any platform.
+    expect(within("/a/b/c", "/a/b\\", "linux")).toBe(true);
   });
 
   it("is case-insensitive on Windows, either slash", () => {
