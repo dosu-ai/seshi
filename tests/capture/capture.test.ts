@@ -2120,10 +2120,12 @@ describe("seshi upload (F8.1)", () => {
     expect(summary.out).toContain(
       `held: claude-code:${SESSION}: a folder of it is gone or no longer in the repo seshi first saw it in; ${release} sends the rest`,
     );
-    // Asked for: accepted where it is now, and sent whole.
+    // Asked for: accepted where it is now, and the rest sent, not the turns already up again.
     const run = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
     expect(run.code, run.err).toBe(0);
     expect(run.out).toContain(`released ${project}: another repo at the same path now`);
+    expect(run.out).not.toContain("resending");
+    expect(state().sessions[`claude-code:${SESSION}`].rebuild).toBeUndefined();
     expect((await daemon()).summary).toMatchObject({ uploaded: 1 });
     expect(await stored()).toMatchObject({ status: "stored" });
     expect((await machine.seshi(["capture", "status"])).out).not.toContain("held:");
@@ -2485,13 +2487,15 @@ describe("seshi upload (F8.1)", () => {
     });
     s.sessions["claude-code:sub-2"] = child("sub-2", { places: { [project]: recorded } });
     writeFileSync(join(stateDir(), "state.json"), JSON.stringify(s), { mode: 0o600 });
-    // The worktree goes.
+    // The worktree goes, and the parent goes on there.
     rmSync(join(project, ".git"), { recursive: true, force: true });
+    appendFileSync(file, TAIL);
     const release = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
     expect(release.code, release.err).toBe(0);
     expect(release.out).toContain(`released ${project}:`);
     expect(release.out).toMatch(/released too, of its conversation: claude-code:sub-2\r?\n/);
-    expect(release.out).toContain("resending 1 session(s)");
+    expect(release.out).toContain("Its uploads resume, judged by the rules where it is now.");
+    expect(release.out).not.toContain("resending");
     expect(release.out).toContain("claude-code:sub-1: not resent, stays held, excluded (acme/app)");
     expect(release.out).not.toContain("still held");
     const after = state().sessions;
@@ -2526,7 +2530,8 @@ describe("seshi upload (F8.1)", () => {
     const release = await machine.seshi(["capture", "resend", "--session", SESSION, "--release"]);
     expect(release.code, release.err).toBe(0);
     expect(release.out).toContain(`released ${project}:`);
-    expect(release.out).toContain("resending 1 session(s)");
+    expect(release.out).toContain("Its uploads resume, judged by the rules where it is now.");
+    expect(release.out).not.toContain("resending");
     expect(release.out).toContain(
       "claude-code:sub-1: not resent, stays held, excluded (acme/tools)",
     );

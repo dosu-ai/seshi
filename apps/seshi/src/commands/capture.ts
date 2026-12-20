@@ -1652,6 +1652,12 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         }
         continue;
       }
+      // Released: the rest goes from where it stopped. A whole resend would build the turns
+      // already sent again under the rules where it is now, without its old repo's redactions.
+      if (args.release && !storeOnly && session.excluded === undefined) {
+        if (session.error?.permanent) delete session.error;
+        continue;
+      }
       if (storeOnly) {
         // Keep its settings until a backfill reads the chat or confirms it is gone.
         delete session.path;
