@@ -407,6 +407,8 @@ Session Capture ⏸
 
 `◉` indicates the session is being captured; `⏸` indicates it is not (turned off, frozen by a pause, paused, or excluded). Up to two actionable issues follow the `·` separator. The status line reads only local files and makes no network requests.
 
+A normal turn shows just `Session Capture ◉`. The status line (including `seshi statusline --json`) shows `3 queued` only once a hook entry has waited five minutes or the uploader has had work left over for five minutes straight, including retries. The number is the full count of hook entries waiting for pickup plus sessions still waiting to upload or retract, not the number of open sessions. `seshi capture status` shows that count right away. Other problems, like `sign in` and `upload failing`, appear as soon as they are reported.
+
 **Behavior by agent:**
 
 - **Claude Code and Grok Build CLI:** Render the status line natively (Grok Build CLI invokes it with `--agent cursor`).

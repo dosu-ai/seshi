@@ -1566,7 +1566,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
       <div class="body">
         <h3>Status indicator reads local state only</h3>
         <dl>
-          <dt>Detail</dt><dd><code>seshi statusline</code> reads a small state file the hook and uploader maintain, with no network call. States: capturing, off for this session, paused (until a time), excluded by a rule (and which level), uploads queued, sign-in needed, upload failing. It prints <code>Session Capture ◉</code> or <code>Session Capture ⏸</code>, plus a short problem after a separator (<a href="#brand">B1.6</a>).</dd>
+          <dt>Detail</dt><dd><code>seshi statusline</code> reads local state and spool filenames, with no network call. States: capturing, off for this session, paused (until a time), excluded by a rule (and which level), uploads queued for at least five minutes, sign-in needed, upload failing. It prints <code>Session Capture ◉</code> or <code>Session Capture ⏸</code>, plus a short problem after a separator (<a href="#brand">B1.6</a>).</dd>
           <dt>Where it shows</dt><dd><ul>
             <li>Claude Code in a terminal: its <code>statusLine</code> command.</li>
             <li>Claude desktop app (Code tab), which has no status line: a mod with a clickable <code>Session Capture ◉/⏸</code> chip in the footer, as in the Session Capture prototype (dosu-ai/dosu PR 13997). Clicking it sets the session toggle below.</li>
@@ -1855,7 +1855,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
         <h3>Status line and chip say <code>Session Capture</code></h3>
         <dl>
           <dt>Decision</dt><dd class="rec">The Claude Code status line and the desktop mod's chip use the literal label <code>Session Capture</code> with <code>◉</code> (capturing) or <code>⏸</code> (off, paused or excluded), as in the prototype (dosu-ai/dosu PR 13997). No brand word or expression name there.</dd>
-          <dt>Problems</dt><dd>Anything that needs action is added after a separator in the same line: <code>Session Capture ◉ · 3 queued</code>, <code>Session Capture ◉ · sign in</code>, <code>Session Capture ◉ · upload failing</code>. The excluding level shows on hover in the chip and in <code>seshi capture status</code>.</dd>
+          <dt>Problems</dt><dd>Anything that needs action is added after a separator in the same line: <code>Session Capture ◉ · 3 queued</code>, <code>Session Capture ◉ · sign in</code>, <code>Session Capture ◉ · upload failing</code>. Show the queue only after a hook entry has waited five minutes or the uploader's queue has stayed nonempty that long. <code>seshi capture status</code> shows the full count immediately. The excluding level shows on hover in the chip and in <code>seshi capture status</code>.</dd>
           <dt>Why</dt><dd>It says what the indicator does, to people who have not heard of seshi, and it matches the desktop chip so both surfaces read the same.</dd>
           <dt>CLI output</dt><dd>No glyph; colour and short state words as in <a href="#brand">B1.4</a>.</dd>
         </dl>
