@@ -8,8 +8,9 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FsStore, STALE_LOCK_MS } from "./fs";
+import { gunzipJson, gzipJsonDeterministic } from "./json";
 import { keys } from "./layout";
-import { probe, publishObject } from "./publish";
+import { deleteUnlessWrittenSince, type Published, probe, publishObject } from "./publish";
 import {
   type DeleteOptions,
   getBytes,
@@ -215,65 +216,83 @@ describe("updateObject", () => {
 });
 
 describe("publishObject", () => {
+  const gz = (text: string) => gzipJsonDeterministic({ text });
+  const content = async (target: Store, key: string) =>
+    gunzipJson<{ text: string }>((await getBytes(target, key)) as Uint8Array).text;
+  const outcome = async (p: Promise<Published>) => (await p).outcome;
+
   it("immutable: the first object wins", async () => {
-    expect(await publishObject(store, "o", enc("same"), "text/plain")).toBe("written");
-    expect(await publishObject(store, "o", enc("same"), "text/plain")).toBe("exists");
-    expect(await publishObject(store, "o", enc("diff"), "text/plain")).toBe("exists");
-    expect(dec(await getBytes(store, "o"))).toBe("same");
+    expect(await outcome(publishObject(store, "o", gz("same"), "application/gzip"))).toBe(
+      "written",
+    );
+    expect(await outcome(publishObject(store, "o", gz("same"), "application/gzip"))).toBe("exists");
+    expect(await outcome(publishObject(store, "o", gz("diff"), "application/gzip"))).toBe("exists");
+    expect(await content(store, "o")).toBe("same");
   });
 
   it("immutable: of writers racing with different bytes, the first wins and none fails", async () => {
     const bodies = Array.from({ length: 6 }, (_, i) => `body-${i}`);
     const outcomes = await Promise.all(
-      bodies.map((b) => publishObject(store, "race", enc(b), "text/plain")),
+      bodies.map((b) => outcome(publishObject(store, "race", gz(b), "application/gzip"))),
     );
     expect(outcomes.filter((o) => o === "written")).toHaveLength(1);
-    const winner = bodies[outcomes.indexOf("written")];
-    expect(dec(await getBytes(store, "race"))).toBe(winner);
+    expect(await content(store, "race")).toBe(bodies[outcomes.indexOf("written")]);
   });
 
-  it("replace: the same bytes are a no-op, different bytes replace", async () => {
-    expect(await publishObject(store, "p", enc("same"), "text/plain", "replace")).toBe("written");
-    expect(await publishObject(store, "p", enc("same"), "text/plain", "replace")).toBe("exists");
-    expect(await publishObject(store, "p", enc("diff"), "text/plain", "replace")).toBe("written");
-    expect(dec(await getBytes(store, "p"))).toBe("diff");
+  it("replace: the same content is kept, different content replaces", async () => {
+    const put = (text: string) =>
+      outcome(publishObject(store, "p", gz(text), "application/gzip", "replace"));
+    expect(await put("same")).toBe("written");
+    expect(await put("same")).toBe("exists");
+    expect(await put("diff")).toBe("written");
+    expect(await content(store, "p")).toBe("diff");
   });
 
-  it("verifies by the ETag when it is the body's MD5, without reading the object back", async () => {
+  it("writes an object it finds again, so a delete judged before then fails", async () => {
+    const first = await publishObject(store, "t", gz("trace"), "application/gzip");
+    const again = await publishObject(store, "t", gz("trace"), "application/gzip");
+    expect(again).toMatchObject({ outcome: "exists" });
+    expect(again.etag).not.toBe(first.etag);
+    // A sweep or a failed publish that judged the object as `first` left it is too late now.
+    expect(await deleteUnlessWrittenSince(store, "t", first.etag)).toBe(false);
+    expect(await content(store, "t")).toBe("trace");
+    expect(await deleteUnlessWrittenSince(store, "t", again.etag)).toBe(true);
+    expect(await store.stat("t")).toBeNull();
+  });
+
+  it("verifies by the ETag when it is the bytes' MD5, without reading the object back", async () => {
     const plain = new Counted(store);
-    expect(await publishObject(plain, "t", enc("trace"), "text/plain")).toBe("written");
-    expect(await publishObject(plain, "t", enc("trace"), "text/plain")).toBe("exists");
-    expect(await publishObject(plain, "r", enc("same"), "text/plain", "replace")).toBe("written");
-    expect(await publishObject(plain, "r", enc("same"), "text/plain", "replace")).toBe("exists");
-    expect(plain.reads).toBe(0);
-  });
-
-  it("does not write a young object it reuses again; an old one it does, for the sweep", async () => {
-    const counted = new Counted(store);
-    expect(await publishObject(counted, "t", enc("trace"), "text/plain")).toBe("written");
-    expect(await publishObject(counted, "t", enc("trace"), "text/plain")).toBe("exists");
-    expect(counted.puts).toBe(1);
-    const old = new Date(Date.now() - 31 * 60 * 1000);
-    utimesSync(join(dir, "t"), old, old);
-    expect(await publishObject(counted, "t", enc("trace"), "text/plain")).toBe("exists");
-    expect(counted.puts).toBe(2);
+    await publishObject(plain, "t", gz("trace"), "application/gzip");
+    await publishObject(plain, "t", gz("trace"), "application/gzip");
+    await publishObject(plain, "r", gz("same"), "application/gzip", "replace");
+    await publishObject(plain, "r", gz("same"), "application/gzip", "replace");
+    // One read each: the object as it was before the write.
+    expect(plain.reads).toBe(4);
   });
 
   it("verifies by reading back when the ETag looks like an MD5 but is not one (S3 SSE-KMS)", async () => {
     const kms = new Counted(store, { kmsEtags: true });
-    expect(await publishObject(kms, "t", enc("trace"), "text/plain")).toBe("written");
-    expect(kms.reads).toBe(1);
-    expect(await publishObject(kms, "t", enc("trace"), "text/plain")).toBe("exists");
-    expect(await publishObject(kms, "r", enc("same"), "text/plain", "replace")).toBe("written");
-    expect(await publishObject(kms, "r", enc("same"), "text/plain", "replace")).toBe("exists");
-    expect(await publishObject(kms, "r", enc("diff"), "text/plain", "replace")).toBe("written");
-    expect(dec(await getBytes(store, "r"))).toBe("diff");
+    expect(await outcome(publishObject(kms, "t", gz("trace"), "application/gzip"))).toBe("written");
+    expect(kms.reads).toBe(2);
+    expect(await outcome(publishObject(kms, "t", gz("trace"), "application/gzip"))).toBe("exists");
+    const put = (text: string) =>
+      outcome(publishObject(kms, "r", gz(text), "application/gzip", "replace"));
+    expect(await put("same")).toBe("written");
+    expect(await put("same")).toBe("exists");
+    expect(await put("diff")).toBe("written");
+    expect(await content(store, "r")).toBe("diff");
   });
 
   it("still fails a write whose bytes did not land, whatever the ETag", async () => {
     const kms = new Counted(store, { kmsEtags: true, corrupt: true });
-    await expect(publishObject(kms, "t", enc("trace"), "text/plain")).rejects.toThrow(
+    await expect(publishObject(kms, "t", gz("trace"), "application/gzip")).rejects.toThrow(
       /verification failed after writing t/,
+    );
+  });
+
+  it("writes only gzip objects", async () => {
+    await expect(publishObject(store, "o", enc("plain"), "text/plain")).rejects.toThrow(
+      /not a gzip object/,
     );
   });
 

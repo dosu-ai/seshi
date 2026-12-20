@@ -683,6 +683,12 @@ describe("conditional pointer writes (X6.5)", () => {
     expect(new Set(session?.traces.map((t) => t.content_hash))).toEqual(
       new Set(results.map((r) => r.content_hash)),
     );
-    expect((await readChanges(store, "acme")).entries).toHaveLength(5);
+    // Each attempt writes its own entry, so a writer that lost a race leaves one per try; every
+    // trace is announced.
+    const entries = (await readChanges(store, "acme")).entries;
+    expect(entries.length).toBeGreaterThanOrEqual(5);
+    expect(new Set(entries.map((e) => e.entry.content_hash))).toEqual(
+      new Set(results.map((r) => r.content_hash)),
+    );
   });
 });
