@@ -6,7 +6,8 @@
   "ended_at": "2026-12-15T20:43:51.162Z",
   "metadata": {
     "cwd": "/repo/app",
-    "model": "fake-1"
+    "model": "fake-1",
+    "agent_version": "19.6.1"
   },
   "events": [
     {
