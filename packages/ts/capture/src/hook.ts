@@ -15,13 +15,13 @@ import { writePrivateFile } from "./files";
 import { heldOr, judgedBy } from "./history";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, placeOf } from "./place";
-import { type Decision, decide, type Place, turnedOff } from "./rules";
+import { headCommitAt, placeKeys, sessionPlaces } from "./place";
+import { type Decision, decide, folderRule, type Place, turnedOff } from "./rules";
 import { captureRules } from "./rules-cache";
 import { appendSpool } from "./spool";
 import {
+  denialOf,
   labelsOpen,
-  otherFolders,
   readState,
   type SessionState,
   sessionKey,
@@ -142,21 +142,21 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       parent === undefined ? entry : { ...entry, parent_session_id: parent },
       { path: capture.transcript_path, locate: false },
     );
-    const place = placeOf(cwd);
+    // What was recorded of its folders too, for when one is gone.
+    const { read, ...where } = sessionPlaces(view, run.agent.name, subject, cwd, {
+      parentId: capture.parent_session_id,
+      folders: capture.folders,
+    });
     const decision = decide(
       {
         rules,
         ...(error !== undefined ? { rulesError: error } : {}),
-        place,
+        ...where,
         ...stateFacts(view, run.agent.name, subject, now, capture.parent_session_id),
-        seen: [
-          ...otherFolders(view, run.agent.name, subject, cwd, capture.parent_session_id),
-          ...(capture.folders ?? []).filter((f) => f !== cwd),
-        ].map(placeOf),
       },
       run.host.platform,
     );
-    return { known, decision, place, held };
+    return { known, decision, place: where.place, places: placeKeys(read), held };
   };
   // Labels are resolved here, in the agent's environment (the uploader runs in its own), when
   // the session is first seen, and kept in its state: every later upload sends the same ones.
@@ -180,13 +180,19 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
     };
   }
   for (const capture of result.captures) {
-    const { known, decision, place } = judge(capture);
+    const { known, decision, place, places } = judge(capture);
     if (!decision.capture) {
       if (capture.transcript !== undefined || capture.read)
         forgetHandedTranscript(run.host, run.agent, capture.session_id);
       outcome.skipped.push({ session_id: capture.session_id, decision });
-      if (respoolPausedSession(run, capture, known, decision, now)) continue;
-      if ((decision.level === "org" || decision.level === "repo") && capture.cwd) {
+      if (respoolPausedSession(run, capture, known, decision, now, places)) continue;
+      // Recorded while in a repo, so it's held once the repo goes, unless capture is off for this
+      // user here, whatever rule decided: nothing drains those until it's back on. And wherever
+      // an org or repo rule kept it out.
+      const on = rules.enabled || folderRule(rules, place, run.host.platform)?.capture === true;
+      const inRepo = places !== undefined && on;
+      const denial = denialOf(decision, places);
+      if (inRepo || (capture.cwd && (decision.level === "org" || decision.level === "repo"))) {
         appendSpool(
           run.paths,
           {
@@ -195,7 +201,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
             at: now.toISOString(),
             agent: run.agent.name,
             session_id: capture.session_id,
-            cwd: capture.cwd,
+            ...(capture.cwd ? { cwd: capture.cwd } : {}),
             ...(capture.folders?.length ? { folders: capture.folders } : {}),
             ...(capture.transcript_path ? { transcript_path: capture.transcript_path } : {}),
             ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
@@ -209,6 +215,8 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
                   },
                 }
               : {}),
+            ...(denial ? { denied: denial } : {}),
+            ...(places ? { places } : {}),
           },
           now,
         );
@@ -240,6 +248,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
         ...(capture.harness_version ? { harness_version: capture.harness_version } : {}),
         ...(capture.model ? { model: capture.model } : {}),
         ...(sessionLabels ? { labels: sessionLabels } : {}),
+        ...(places ? { places } : {}),
       },
       now,
     );
@@ -348,6 +357,7 @@ function respoolPausedSession(
   known: SessionState | undefined,
   decision: Decision,
   now: Date,
+  places: Record<string, string> | undefined,
 ): boolean {
   if (decision.frozen === undefined) return false;
   const pausedTranscriptMoved =
@@ -369,6 +379,7 @@ function respoolPausedSession(
       ...(capture.transcript_path ? { transcript_path: capture.transcript_path } : {}),
       ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
       ...(capture.parent_stand_in ? { parent_stand_in: true as const } : {}),
+      ...(places ? { places } : {}),
     },
     now,
   );

@@ -6,12 +6,12 @@ import {
   heldOr,
   identifyFiled,
   judgedBy,
-  otherFolders,
   placeOf,
   readHead,
   readSpool,
   readState,
   resolveLabels,
+  sessionPlaces,
   stateFacts,
   uploaderRunning,
 } from "@seshi/capture";
@@ -176,13 +176,13 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
           )
         : { state, session: entry, held: false };
       const folder = subject?.cwd ?? (entry ? undefined : cwd);
+      const { read: _, ...where } = sessionPlaces(view, agent, subject, folder);
       const decision = decide(
         {
           rules: snapshot.rules,
           ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-          place: placeOf(folder),
+          ...where,
           ...stateFacts(view, agent, subject, new Date()),
-          seen: otherFolders(view, agent, subject, folder).map(placeOf),
         },
         host.platform,
       );

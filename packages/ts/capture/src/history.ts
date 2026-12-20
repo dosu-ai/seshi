@@ -9,12 +9,11 @@ import { dirname, isAbsolute, relative } from "node:path";
 import type { CaptureAgent, CaptureHost, TranscriptInfo } from "@seshi/kit";
 import { tryRealpath } from "./files";
 import { readFolders } from "./folders";
-import { placeOf } from "./place";
-import type { DecideInput, Decision } from "./rules";
+import { sessionPlaces } from "./place";
+import type { Decision } from "./rules";
 import {
   aliasKey,
   type CaptureState,
-  otherFolders,
   PEER,
   type SessionState,
   seenIn,
@@ -233,17 +232,17 @@ export function withFound(
   return result;
 }
 
-/** What `decide` judges `history`'s session by, besides the rules. */
+/** What `decide` judges `history`'s session by, besides the rules, and the folders read for it
+ * (`read`), to record. */
 export function historyFacts(
   agent: CaptureAgent,
   history: History,
   now: Date,
-): Pick<DecideInput, "place" | "seen"> & ReturnType<typeof stateFacts> {
+): ReturnType<typeof sessionPlaces> & ReturnType<typeof stateFacts> {
   const { session, state } = history;
   return {
-    place: placeOf(session.cwd),
+    ...sessionPlaces(state, agent.name, session, session.cwd),
     ...stateFacts(state, agent.name, session, now),
-    seen: otherFolders(state, agent.name, session, session.cwd).map(placeOf),
   };
 }
 

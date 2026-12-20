@@ -4,13 +4,12 @@ import {
   currentSession,
   decide,
   heldOr,
-  otherFolders,
   PEER,
-  placeOf,
   readRecent,
   readState,
   type StatusLine,
   sessionKey,
+  sessionPlaces,
   sessionWord,
   spoolCount,
   stateFacts,
@@ -183,13 +182,13 @@ export async function run(ctx: CommandContext): Promise<number> {
       process.cwd();
 
   const snapshot = await captureRules(host, paths);
+  const { read: _, ...where } = sessionPlaces(view, agent, subject, cwd);
   const judged = decide(
     {
       rules: snapshot.rules,
       ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-      place: placeOf(cwd),
+      ...where,
       ...(view ? stateFacts(view, agent, subject, now) : {}),
-      seen: otherFolders(view, agent, subject, cwd).map(placeOf),
     },
     host.platform,
   );
