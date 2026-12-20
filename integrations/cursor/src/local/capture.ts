@@ -119,6 +119,7 @@ export const CURSOR_HOOKS: readonly HookHandler[] = [
     // when the hook blocks the prompt, and the model has nothing to do.
     event: "beforeSubmitPrompt",
     reply: (message) => ({ continue: false, user_message: message }),
+    blocks: true,
     parse(payload) {
       const asked = captureCommandPrompt(
         stringField(payloadObject(payload, AGENT), "prompt") ?? "",

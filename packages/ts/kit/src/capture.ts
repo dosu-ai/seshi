@@ -93,6 +93,13 @@ export interface HookHandler {
   /** What the hook prints to tell the person `message` (an `announce` or a `request`'s
    * result), in the shape this agent shows to the person. */
   reply?(message: string): unknown;
+  /** seshi's own extension makes this call and shows its answer, so no second copy of seshi's
+   * hooks makes it too: the same call moments later is the person asking again, and is answered. */
+  readonly repeatable?: boolean;
+  /** `reply` also stops what the person sent (Cursor's `continue: false`, Antigravity's
+   * `terminate`): a second copy of seshi's hooks still gives it, so the agent never lets
+   * `/session-capture` through to the model on that copy's silence. */
+  readonly blocks?: boolean;
 }
 
 /** The command a person types inside an agent to turn Session Capture off or on, or ask about it:
