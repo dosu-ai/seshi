@@ -23,11 +23,15 @@
 import {
   Attributes,
   argsOf,
+  viewAttr as attr,
   jsonAttribute,
   lasted,
   messagesRecords,
+  nonBlank,
   type SpanAttributeMapper,
   type SpanView,
+  withCacheInInput,
+  withMeta,
 } from "@seshi/formats";
 import type { Claims, LlmCall, SpanContent, SpanPart, TokenUsage } from "@seshi/model";
 import { usageOf as messagesUsage } from "./claude-calls";
@@ -48,15 +52,9 @@ export function claudeCodeKind(view: SpanView): string | undefined {
   return event?.replace(/^claude_code\./, "");
 }
 
-/** An attribute of the span or event, else of its resource (Claude Code sets the standard
- * attributes on each record; a collector may move them to the resource). */
-const attr = (view: SpanView, key: string) =>
-  view.attributes.string(key) ?? view.resource.string(key);
-
 /** Content Claude Code exported: present, not the redaction marker. */
 function exported(value: string | undefined): string | undefined {
-  if (value === undefined || value.trim() === "" || value === REDACTED) return undefined;
-  return value;
+  return value === REDACTED ? undefined : nonBlank(value);
 }
 
 function spanEvent(view: SpanView, name: string) {
@@ -122,20 +120,6 @@ function usageOf(view: SpanView): TokenUsage | undefined {
   const hour = a.count("cache_creation_1h_tokens");
   if (hour) usage.cache_creation_1h_input_tokens = hour;
   return Object.keys(usage).length > 0 ? withCacheInInput(usage) : undefined;
-}
-
-/** Claude Code counts input as Anthropic's API does, without the cache reads and writes; the
- * `otlp-genai` format counts them inside `input_tokens`, as the GenAI conventions do, and cost
- * is worked out that way (`inputHoldsCache`). So they are added in. */
-function withCacheInInput(usage: TokenUsage): TokenUsage {
-  if (usage.input_tokens === undefined) return usage;
-  return {
-    ...usage,
-    input_tokens:
-      usage.input_tokens +
-      (usage.cache_read_input_tokens ?? 0) +
-      (usage.cache_creation_input_tokens ?? 0),
-  };
 }
 
 /** The model request a `llm_request` span or an `api_request` / `api_error` event reports. */
@@ -351,13 +335,6 @@ export const claudeCodeAttributes: SpanAttributeMapper = {
         break;
     }
     const model = a.first("model", "gen_ai.request.model");
-    if ((model || version) && (out.input || out.output || out.llm_call)) {
-      out.meta = {
-        ...out.meta,
-        ...(model ? { model } : {}),
-        ...(version ? { agent_version: version } : {}),
-      };
-    }
-    return out;
+    return withMeta(out, model, version);
   },
 };

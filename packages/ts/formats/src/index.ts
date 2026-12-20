@@ -63,8 +63,12 @@ export {
   durationMs,
   isoFromNanos,
   lasted,
+  nonBlank,
   type Plain,
   plainValue,
+  viewAttr,
+  withCacheInInput,
+  withMeta,
 } from "./spans/attributes";
 export {
   genAiSpanAdapter,

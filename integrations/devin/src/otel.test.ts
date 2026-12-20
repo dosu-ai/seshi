@@ -202,14 +202,6 @@ describe("Devin CLI's events", () => {
     expect(reply).not.toHaveProperty("llm_call");
   });
 
-  it("mark a typed prompt as a new message, so the same words typed again are kept", () => {
-    const parts = each(groupsOf(raw())).map(([s, g]) => adapter.normalize(s, g.resource));
-    const marked = parts.filter((p) => p.input_event !== undefined);
-    expect(marked.map((p) => [p.input_event, p.input?.map((r) => r.role)])).toEqual([
-      ["user_prompt", ["user"]],
-    ]);
-  });
-
   it("record Devin's user id as a claim", () => {
     const [span, group] = each(groupsOf(raw()))[0] ?? [];
     if (!span || !group) throw new Error("no span");

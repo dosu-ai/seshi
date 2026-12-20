@@ -1,4 +1,12 @@
-import type { PlainValue, SpanAttribute, SpanAttributes, SpanPart, SpanValue } from "@seshi/model";
+import type {
+  PlainValue,
+  SpanAttribute,
+  SpanAttributes,
+  SpanPart,
+  SpanValue,
+  SpanView,
+  TokenUsage,
+} from "@seshi/model";
 
 export type Plain = PlainValue;
 
@@ -119,6 +127,48 @@ export function lasted(part: SpanPart, ms: number | undefined): SpanPart {
     start_unix_nano: start.toString(),
     ended_at: part.ended_at ?? part.started_at,
     end_unix_nano: part.end_unix_nano ?? part.start_unix_nano,
+  };
+}
+
+/** An attribute of the span or event, else of its resource: a producer may set the standard
+ * attributes on each record, and a collector may move them to the resource. */
+export function viewAttr(view: SpanView, key: string): string | undefined {
+  return view.attributes.string(key) ?? view.resource.string(key);
+}
+
+/** The value, unless it is missing or only whitespace. */
+export function nonBlank(value: string | undefined): string | undefined {
+  return value === undefined || value.trim() === "" ? undefined : value;
+}
+
+/** For a producer that counts input as Anthropic's API does, without the cache reads and
+ * writes: the `otlp-genai` format counts them inside `input_tokens`, as the GenAI conventions
+ * do, and cost is worked out that way (`inputHoldsCache`). So they are added in. */
+export function withCacheInInput(usage: TokenUsage): TokenUsage {
+  if (usage.input_tokens === undefined) return usage;
+  return {
+    ...usage,
+    input_tokens:
+      usage.input_tokens +
+      (usage.cache_read_input_tokens ?? 0) +
+      (usage.cache_creation_input_tokens ?? 0),
+  };
+}
+
+/** Name the model and agent version on a part that carries a message or a model request. */
+export function withMeta(
+  part: SpanPart,
+  model: string | undefined,
+  version: string | undefined,
+): SpanPart {
+  if (!(model || version) || !(part.input || part.output || part.llm_call)) return part;
+  return {
+    ...part,
+    meta: {
+      ...part.meta,
+      ...(model ? { model } : {}),
+      ...(version ? { agent_version: version } : {}),
+    },
   };
 }
 

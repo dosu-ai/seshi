@@ -209,25 +209,33 @@ function mergeTool(keep: SpanPart, other: SpanPart): SpanPart {
 /** Gives each reply and tool call that names a `reply_scope` its request's response id. An
  * event is logged when the thing ends, so they are taken in order of their ends: on a tie, use
  * producer order if available, otherwise a turn's start, request, then what answers it. */
-function pairReplies(parts: readonly SpanPart[]): SpanPart[] {
-  const isRequest = (part: SpanPart) => part.llm_call !== undefined && !part.output;
-  const isReply = (part: SpanPart) => part.output !== undefined && !part.llm_call;
-  const isTool = (part: SpanPart) => part.tool !== undefined && !part.llm_call && !part.output;
-  const rank = (part: SpanPart) => (isRequest(part) ? 1 : isReply(part) || isTool(part) ? 2 : 0);
-  const scoped = parts.filter((part) => part.reply_scope !== undefined);
-  // Use one ordering per tied group even when only some events have a sequence.
-  const key = (part: SpanPart) => JSON.stringify([part.reply_scope, endOf(part)]);
-  const incomplete = new Set(scoped.filter((p) => p.reply_sequence === undefined).map(key));
+function pairReplies(parts: SpanPart[]): SpanPart[] {
+  if (!parts.some((part) => part.reply_scope !== undefined)) return parts;
+  const RANK = { other: 0, request: 1, reply: 2, tool: 2 } as const;
+  const kindOf = (part: SpanPart): keyof typeof RANK => {
+    if (part.llm_call !== undefined) return part.output ? "other" : "request";
+    if (part.output !== undefined) return "reply";
+    return part.tool !== undefined ? "tool" : "other";
+  };
+  const scoped = parts.flatMap((part) => {
+    if (part.reply_scope === undefined) return [];
+    const end = endOf(part);
+    const scope = part.reply_scope;
+    // Use one ordering per tied group even when only some events have a sequence.
+    return [{ part, scope, end, key: JSON.stringify([scope, end]), kind: kindOf(part) }];
+  });
+  const incomplete = new Set(
+    scoped.filter((s) => s.part.reply_sequence === undefined).map((s) => s.key),
+  );
   scoped.sort((a, b) => {
-    const time = compareNanos(endOf(a), endOf(b));
+    const time = compareNanos(a.end, b.end);
     if (time) return time;
-    if (a.reply_scope !== b.reply_scope)
-      return (a.reply_scope ?? "") < (b.reply_scope ?? "") ? -1 : 1;
-    if (!incomplete.has(key(a))) {
-      const order = (a.reply_sequence ?? 0) - (b.reply_sequence ?? 0);
+    if (a.scope !== b.scope) return a.scope < b.scope ? -1 : 1;
+    if (!incomplete.has(a.key)) {
+      const order = (a.part.reply_sequence ?? 0) - (b.part.reply_sequence ?? 0);
       if (order) return order;
     }
-    return rank(a) - rank(b);
+    return RANK[a.kind] - RANK[b.kind];
   });
   /** The last request of each scope, and whether a reply answered it. */
   const last = new Map<string, { request: SpanPart; answered: boolean }>();
@@ -237,15 +245,14 @@ function pairReplies(parts: readonly SpanPart[]): SpanPart[] {
     paired.set(request, id);
     paired.set(part, id);
   };
-  for (const part of scoped) {
-    const scope = part.reply_scope ?? "";
+  for (const { part, scope, kind } of scoped) {
     const before = last.get(scope);
-    if (isRequest(part)) last.set(scope, { request: part, answered: false });
-    else if (isReply(part)) {
+    if (kind === "request") last.set(scope, { request: part, answered: false });
+    else if (kind === "reply") {
       if (!before || before.answered) continue;
       before.answered = true;
       pair(before.request, part);
-    } else if (isTool(part)) {
+    } else if (kind === "tool") {
       // Made by that request, answered or not.
       if (before) pair(before.request, part);
     } else last.delete(scope);
