@@ -118,6 +118,22 @@ describe("Devin CLI's events", () => {
     ]);
   });
 
+  it("list no request whose only answer is text Devin logged without it", () => {
+    // disable_user_prompt_logging alone: the last reply leaves no record for its request.
+    const request = raw();
+    for (const logs of request.resourceLogs)
+      for (const scope of logs.scopeLogs)
+        for (const record of scope.logRecords)
+          record.attributes = record.attributes.filter(
+            (a: { key: string }) => !["prompt", "response", "reasoning"].includes(a.key),
+          );
+    const { llm_calls } = assemble(groupsOf(request));
+    expect(llm_calls.map((c) => c.request_id)).toEqual([
+      "00000000-0000-4000-8000-000000000003",
+      "00000000-0000-4000-8000-000000000006",
+    ]);
+  });
+
   it("join a request to its reply though a background subagent's event is logged between", () => {
     // event.sequence counts the whole session: the reply is no longer the request's next one.
     type Logged = {
