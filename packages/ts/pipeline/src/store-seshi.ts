@@ -1,3 +1,4 @@
+import { parseTime } from "@seshi/config";
 import { type FormatRegistry, renderTraceWithSubagents } from "@seshi/formats";
 import {
   type ChangesPage,
@@ -16,6 +17,7 @@ import {
   type StaleSessionsPage,
   type StorageView,
   type StoredTrace,
+  StoreError,
   type StoreSessionResult,
   type TombstoneReason,
   type Upload,
@@ -226,8 +228,18 @@ export class StoreSeshi implements Seshi {
     });
   }
 
-  changes(options: ReadChangesOptions = {}): Promise<ChangesPage> {
-    return readChanges(this.store, this.owner, options);
+  async changes(options: ReadChangesOptions = {}): Promise<ChangesPage> {
+    // As the server's route reads it: empty is absent, `7` is not July 2001, and a time is not
+    // in this machine's time zone.
+    const { since, ...rest } = options;
+    if (since === undefined || since === "") return readChanges(this.store, this.owner, rest);
+    const at = parseTime(since);
+    if (at === undefined) {
+      throw new StoreError(
+        `since must be a date or an RFC 3339 time with its offset, not ${JSON.stringify(since)}`,
+      );
+    }
+    return readChanges(this.store, this.owner, { ...rest, since: new Date(at).toISOString() });
   }
 
   async me(): Promise<Identity> {

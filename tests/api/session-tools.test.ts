@@ -166,7 +166,14 @@ describe("GET /v1/search/sessions", () => {
       "alice/old",
     ]);
     expect(ids(await alice.searchSessions({ until: "2026-01-20T00:00:00Z" }))).toEqual([]);
-    for (const bad of [{ after: "nope!" }, { since: "soon" }, { since: "7" }, { owner: "../x" }]) {
+    for (const bad of [
+      { after: "nope!" },
+      { since: "soon" },
+      { since: "7" },
+      { since: "2026-11-01junk" },
+      { since: "2026-11-01T10:00:00" },
+      { owner: "../x" },
+    ]) {
       expect(await refused(alice.searchSessions(bad))).toMatchObject({ status: 400 });
     }
   });

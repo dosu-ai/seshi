@@ -177,6 +177,7 @@ describe("the two backends agree", () => {
     expect(changes[0].entries).toHaveLength(1);
     await bothFeeds((db, side) => db.changes({ after: changes[side].cursor }));
     await bothFeeds((db) => db.changes({ since: "2026-10-30T16:00:00.000Z" }));
+    expect((await bothFeeds((db) => db.changes({ since: "" })))[0].entries).toHaveLength(1);
 
     expect(await both((db) => db.tombstone("claude-code", "sess1"))).toEqual({ removed: 1 });
     await both((db) => db.getTrace("claude-code", "sess1"));

@@ -38,7 +38,7 @@ export function sqlToolDescription(schema: SqlSchema): string {
     sqlScopeText(schema.scope),
     "Join the views USING (owner, archive_id); pass owner/archive_id to read_session, and an event's seq as its around.",
     "",
-    "The window: since and until (an ISO time or an age: 30d, 12h) pick the sessions the views hold, those overlapping it; by default the last 30 days, at most 400 days. A WHERE on time narrows it but cannot widen it: pass since for older sessions.",
+    "The window: since and until (a date, a time with its offset, or an age: 30d, 12h) pick the sessions the views hold, those overlapping it; by default the last 30 days, at most 400 days. A WHERE on time narrows it but cannot widen it: pass since for older sessions.",
     `Limits: one statement of at most ${kib(limits.max_sql_bytes)}; ${limits.timeout_ms / 1000} s; at most ${limits.max_rows.toLocaleString("en-US")} rows and ${kib(limits.max_bytes)} of them (max_rows asks for fewer, 200 by default). No tables, files or functions beyond the views and ordinary SQL functions. A refused statement says what and at which character.`,
     "",
     "Examples:",

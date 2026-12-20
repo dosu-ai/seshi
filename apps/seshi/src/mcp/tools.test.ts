@@ -317,7 +317,7 @@ describe("seshi mcp's tools", () => {
       ["read_session", { session: "a/b", max_chars: 50_000 }, "max_chars must be at most 30000"],
       ["read_session", { session: "a/b", mode: "short" }, "mode must be one of condensed, full"],
       ["read_session", { session: "a/b", roles: ["tool"] }, "each of roles must be one of"],
-      ["list_sessions", { since: "soon" }, "since must be an ISO date or a duration"],
+      ["list_sessions", { since: "soon" }, "since must be a date"],
       ["list_sessions", { bogus: 1 }, "unknown argument bogus"],
       ["search", { query: 3 }, "query must be a string"],
       ["sql", { sql: "SELECT 1" }, "sql is not available: this credential has no sql scope"],
@@ -495,6 +495,10 @@ describe("seshi mcp's sql tool", () => {
     const sql = listed.find((t) => t.name === "sql");
     expect(sql?.description.startsWith(`Write ${SQL_DIALECT_HINT.sqlite}`)).toBe(true);
     expect(sql?.description).toContain(sqlSchema("sqlite"));
+    // As the window's fields say it, which are read strictly.
+    expect(sql?.description).toContain(
+      "since and until (a date, a time with its offset, or an age",
+    );
     expect(sql?.inputSchema.required).toEqual(["sql"]);
     expect(sql?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
   });
@@ -687,7 +691,7 @@ describe("seshi mcp's sql tool", () => {
       [{ sql: "x".repeat(16_385) }, "sql must be at most 16,384 characters"],
       [{ sql: "SELECT 1", max_rows: 0 }, "max_rows must be at least 1"],
       [{ sql: "SELECT 1", max_rows: 1001 }, "max_rows must be at most 1000"],
-      [{ sql: "SELECT 1", since: "later" }, "since must be an ISO date or a duration"],
+      [{ sql: "SELECT 1", since: "later" }, "since must be a date"],
     ] as const) {
       const result = await tools.call("sql", args as Record<string, unknown>);
       expect(result.isError).toBe(true);
