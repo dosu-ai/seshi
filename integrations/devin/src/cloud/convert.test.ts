@@ -417,6 +417,45 @@ describe("the stored record", () => {
     });
   });
 
+  test("an edit's file missing its download is complete once a later update gives its text", () => {
+    const linked = ev(
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "e5",
+        kind: "edit",
+        status: "in_progress",
+        content: [
+          {
+            type: "diff",
+            path: "/w/a.txt",
+            _meta: { "cognition.ai/contentsKey": "editor_files/devin-aaaa/gone.txt" },
+          },
+        ],
+      },
+      1,
+    );
+    const inline = ev(
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "e5",
+        kind: "edit",
+        status: "completed",
+        content: [{ type: "diff", path: "/w/a.txt", oldText: "a\n", newText: "A\n" }],
+      },
+      2,
+    );
+    const partial = convertSession("devin-aaaa", [user("Edit.", 0), linked], session, new Map());
+    expect(partial.complete).toBe(false);
+    const out = convertSession(
+      "devin-aaaa",
+      [user("Edit.", 0), linked, inline],
+      session,
+      new Map(),
+    );
+    expect(out.complete).toBe(true);
+    expect(resultsOf(out).map((r) => r.content)).toEqual(["@@ line 1 @@\n-a\n+A"]);
+  });
+
   test("an edit that also links its command's output keeps both", () => {
     const out = convertSession(
       "devin-aaaa",

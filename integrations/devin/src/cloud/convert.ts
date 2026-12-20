@@ -2,7 +2,7 @@
  * alike. */
 
 import { DEVIN_ATIF_VERSION } from "../db";
-import { isObject, type Json, meta, str } from "./json";
+import { fingerprint, isObject, type Json, meta, str } from "./json";
 
 const blocks = (content: unknown): Json[] =>
   (Array.isArray(content) ? content : content === undefined ? [] : [content]).filter(isObject);
@@ -96,13 +96,6 @@ export function parentOf(updates: readonly Json[]): string | undefined {
   return undefined;
 }
 
-/** A short, stable fingerprint of a title, so a rename makes a new revision. */
-const fingerprint = (text: string) => {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
-  return h.toString(16).padStart(8, "0");
-};
-
 const mcpTool = (title: unknown) => /^MCP call (\S+)/.exec(String(title ?? ""))?.[1] ?? "mcp";
 
 export interface Converted {
@@ -149,6 +142,8 @@ export function convertSession(
       preview?: string;
       /** An edit's change, one per file: a later update of the call rewrites its file's. */
       diffs?: Map<string, string>;
+      /** Its files whose change is still missing a download: a later update can supply it. */
+      missing?: Set<string>;
     }
   >();
   const messages = new Map<string, Json>();
@@ -300,6 +295,7 @@ export function convertSession(
               (afterKey !== undefined && oversized.has(afterKey))
             ) {
               known.diffs.set(file, `${edited} (too large to show the change)`);
+              known.missing?.delete(file);
               continue;
             }
             const before =
@@ -314,13 +310,17 @@ export function convertSession(
                 : afterKey !== undefined
                   ? contents.get(afterKey)
                   : undefined;
-            if (before !== undefined && after !== undefined)
+            if (before !== undefined && after !== undefined) {
               known.diffs.set(file, lineDiff(before, after));
-            else {
+              known.missing?.delete(file);
+            } else {
               known.diffs.set(file, edited);
-              // Incomplete only when there were files to download and they are missing.
-              if (downloads && (beforeKey !== undefined || afterKey !== undefined))
-                complete = false;
+              // Incomplete only when there were files to download and they are missing; settled
+              // once the replay is read, as a later update of the call can rewrite this file's.
+              if (downloads && (beforeKey !== undefined || afterKey !== undefined)) {
+                known.missing ??= new Set();
+                known.missing.add(file);
+              } else known.missing?.delete(file);
             }
             continue;
           }
@@ -367,6 +367,7 @@ export function convertSession(
   // Settled here, not as updates arrive: a preview is marked cut when Devin linked more. An
   // edit's own preview adds nothing to its diffs; output it links does.
   for (const known of calls.values()) {
+    if (known.missing?.size) complete = false;
     let output: string | undefined;
     if (known.full !== undefined) output = known.full;
     else if (known.linked) {
