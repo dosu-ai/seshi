@@ -459,6 +459,26 @@ describe("hooks and the uploader (F9.1)", () => {
     );
   });
 
+  it("stops a /session-capture typed in Cursor on both copies of its hook, carrying it out once", async () => {
+    const off = () =>
+      machine.seshi(["hook", "cursor", "beforeSubmitPrompt"], {
+        stdin: JSON.stringify({
+          conversation_id: "conv-2",
+          generation_id: "gen-1",
+          workspace_roots: [project],
+          prompt: "/session-capture off",
+        }),
+      });
+    const runs = await Promise.all([off(), off()]);
+    const replies = runs.map((r) => JSON.parse(r.out));
+    expect(replies.every((r) => r.continue === false)).toBe(true);
+    expect(replies.map((r) => r.user_message).sort()).toEqual([
+      "Session Capture · done once, by another copy of seshi's hooks",
+      "Session Capture ⏸ · turned off for this session; nothing of it was uploaded",
+    ]);
+    expect(state().sessions["cursor:conv-2"]).toMatchObject({ toggle: "off" });
+  });
+
   it("tells an editor which Cursor conversation its folder is on, and whether it is captured", async () => {
     const prompt = (conversation: string, text: string) =>
       machine.seshi(["hook", "cursor", "beforeSubmitPrompt"], {

@@ -94,7 +94,8 @@ async function hook(
   const agent = await load;
   const handler = hookHandler(agent, event);
   // A plugin's copy of this hook and install's can both run: the agent shows what each prints,
-  // so the second says nothing, and captures nothing again.
+  // so the second says nothing (unless its answer also stops the message), and captures nothing
+  // again.
   const once = handler?.repeatable ? undefined : claimHook(paths, agentName, event, text, payload);
   if (once?.copy) {
     log(
