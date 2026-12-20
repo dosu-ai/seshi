@@ -147,10 +147,10 @@ describe("Claude Code's hooks run by other agents", () => {
     ).toMatchObject({ captures: [], ignored: expect.stringContaining("Devin") });
   });
 
-  it("ignores Grok Build, Cursor, and payloads that name the session sessionId", () => {
+  it("ignores the grok CLI, Cursor, and payloads that name the session sessionId", () => {
     const grok = { ...host, env: { GROK_HOOK_EVENT: "Stop", GROK_SESSION_ID: "g1" } };
     expect(parse("Stop", { session_id: "g1", hook_event_name: "Stop" }, grok).ignored).toContain(
-      "Grok Build",
+      "the grok CLI (its GROK_ variables are set)",
     );
     const cursorStop = JSON.parse(
       readFileSync(join(HOOKS, "../../../cursor/testdata/hooks/stop.json"), "utf8"),
@@ -179,7 +179,7 @@ describe("Claude Code's hooks run by other agents", () => {
       ["/Users/dev/.cursor/projects/app/agent-transcripts/c1/c1.jsonl", "Cursor"],
       ["/Users/dev/.gemini/tmp/app/chats/session-2026-12-01T10-00-c1.jsonl", "Gemini CLI"],
       ["/Users/dev/.factory/sessions/-Users-dev-app/c1.jsonl", "Factory Droid"],
-      ["/Users/dev/.grok/sessions/c1/updates.jsonl", "Grok Build"],
+      ["/Users/dev/.grok/sessions/c1/updates.jsonl", "the grok CLI"],
     ]) {
       expect(parse("Stop", { ...copilot, transcript_path: path }).ignored).toContain(who);
     }

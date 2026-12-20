@@ -71,6 +71,69 @@ describe("Cursor's hooks (F9.2)", () => {
   });
 });
 
+describe("grok running Cursor's hooks", () => {
+  // grok 1.0.112 runs ~/.cursor/hooks.json when its cursor_hook_entries is on, in Cursor's shape
+  // with its own session as the conversation, as recorded.
+  const id = "01a00000-0000-7000-8000-000000000001";
+  const log = `/Users/dev/.grok/sessions/%2FUsers%2Fdev%2Fcode%2Fapp/${id}/updates.jsonl`;
+  const grok = {
+    conversation_id: id,
+    generation_id: "620e1d40-e7e4-4ac9-b7ca-c3c40d78e630",
+    session_id: id,
+    cursor_version: "1.0.0",
+    workspace_roots: ["/Users/dev/code/app"],
+    user_email: null,
+    model: "",
+  };
+  const env = { GROK_HOOK_EVENT: "stop", GROK_SESSION_ID: id };
+
+  it("leaves grok's calls to grok's own hooks, by its log or its variables", () => {
+    const stop = { ...grok, hook_event_name: "stop", transcript_path: log, status: "completed" };
+    expect(hookHandler(CURSOR_CAPTURE, "stop")?.parse(stop, host)).toEqual({
+      captures: [],
+      ignored: `cursor stop: ignored a call from grok (its log ${log})`,
+    });
+    // Before a prompt grok names no log: its variables say whose call it is.
+    const prompt = {
+      ...grok,
+      hook_event_name: "beforeSubmitPrompt",
+      transcript_path: null,
+      prompt: "hi",
+    };
+    const asked = hookHandler(CURSOR_CAPTURE, "beforeSubmitPrompt")?.parse(prompt, {
+      ...host,
+      env,
+    });
+    expect(asked?.ignored).toContain("GROK_SESSION_ID names this session");
+    expect(asked?.captures).toEqual([]);
+  });
+
+  it("knows grok's log under GROK_HOME, with no other variable of grok's set", () => {
+    const moved = `/Users/dev/grok-home/sessions/%2FUsers%2Fdev%2Fcode%2Fapp/${id}/updates.jsonl`;
+    const stop = { ...grok, hook_event_name: "stop", transcript_path: moved, status: "completed" };
+    const withHome = { ...host, env: { GROK_HOME: "/Users/dev/grok-home" } };
+    expect(hookHandler(CURSOR_CAPTURE, "stop")?.parse(stop, withHome)?.ignored).toBe(
+      `cursor stop: ignored a call from grok (its log ${moved})`,
+    );
+    // Another file there, or the same path with GROK_HOME elsewhere, is not grok's log.
+    const other = { ...stop, transcript_path: moved.replace("updates.jsonl", "chat.jsonl") };
+    expect(hookHandler(CURSOR_CAPTURE, "stop")?.parse(other, withHome)?.ignored).toBeUndefined();
+    const elsewhere = { ...host, env: { GROK_HOME: "/Users/dev/other" } };
+    expect(hookHandler(CURSOR_CAPTURE, "stop")?.parse(stop, elsewhere)?.ignored).toBeUndefined();
+  });
+
+  it("still takes Cursor's own calls, from grok's shell too", () => {
+    expect(
+      hookHandler(CURSOR_CAPTURE, "stop")?.parse(payload("stop"), host)?.ignored,
+    ).toBeUndefined();
+    // A Cursor session started from grok's shell inherits GROK_SESSION_ID, which names another.
+    const inGrok = { ...host, env };
+    expect(
+      hookHandler(CURSOR_CAPTURE, "stop")?.parse(payload("stop"), inGrok)?.ignored,
+    ).toBeUndefined();
+  });
+});
+
 describe("/session-capture typed in Cursor", () => {
   const prompt = (text: string) =>
     hookHandler(CURSOR_CAPTURE, "beforeSubmitPrompt")?.parse(

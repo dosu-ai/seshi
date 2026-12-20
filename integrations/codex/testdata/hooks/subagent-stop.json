@@ -1,0 +1,14 @@
+{
+  "session_id": "01a0ff74-a68d-7ad0-83ee-80cf02c29b14",
+  "turn_id": "01a0ff75-1d61-7a02-8e3f-2c7b9d4e6f18",
+  "transcript_path": "/Users/dev/.codex/sessions/2026/12/11/rollout-2026-12-11T16-33-59-01a0ff74-a68d-7ad0-83ee-80cf02c29b14.jsonl",
+  "agent_transcript_path": "/Users/dev/.codex/sessions/2026/12/11/rollout-2026-12-11T16-34-02-01a0ff75-1d42-7b13-9c5e-4f8a2b6d0e31.jsonl",
+  "cwd": "/Users/dev/code/app",
+  "hook_event_name": "SubagentStop",
+  "model": "gpt-5.5-codex",
+  "permission_mode": "default",
+  "stop_hook_active": false,
+  "agent_id": "01a0ff75-1d42-7b13-9c5e-4f8a2b6d0e31",
+  "agent_type": "default",
+  "last_assistant_message": "The logout handler is in src/auth/logout.ts."
+}

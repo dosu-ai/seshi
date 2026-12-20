@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from "node:fs";
+import { accessSync, type BigIntStats, constants, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import {
   basename,
@@ -19,7 +19,25 @@ import {
   tryRealpath,
 } from "./files";
 import { type GitConfigEntry, gitConfig } from "./git-config";
-import { type CheckoutFolder, normalizeRemote, type Place, type RepoConfig, within } from "./rules";
+import {
+  type CheckoutFolder,
+  type DecideInput,
+  normalizeRemote,
+  type PathRule,
+  type Place,
+  type RepoConfig,
+  within,
+} from "./rules";
+import {
+  aboveOf,
+  agreesWithKept,
+  type CaptureState,
+  denialStands,
+  keptPlaces,
+  otherFolders,
+  placeKey,
+  type SessionState,
+} from "./state";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
 
@@ -157,9 +175,17 @@ function remotesIn(
   return { remotes };
 }
 
+/** Whether a user config file that fails with `code` is skipped: one that is missing, as git skips
+ * it. git also skips one it can't read (EACCES), but seshi refuses that one: the hook may not be
+ * able to read what the user's own git does, and its rewrites can name the repo another way. */
+export function skipsUserConfig(code: string | undefined): boolean {
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 /** The user's git config files, as git finds them: `GIT_CONFIG_GLOBAL`, none when it is set
  * empty, else `$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`. Not the files they include, nor
- * the system config. `invalid` names one that can't be read safely: its rewrites would be missed. */
+ * the system config. A missing one is skipped; `invalid` names any other that can't be read
+ * safely: its rewrites would be missed. */
 export function userGitConfigs(
   env = process.env,
   home = homedir(),
@@ -177,7 +203,12 @@ export function userGitConfigs(
   const texts: string[] = [];
   let invalid: string | undefined;
   for (const file of files) {
-    const read = repoFile(file, file, GIT_CONFIG_MAX_BYTES);
+    try {
+      accessSync(file, constants.R_OK);
+    } catch (err) {
+      if (skipsUserConfig((err as NodeJS.ErrnoException).code)) continue;
+    }
+    const read = repoFile(file, `your git config ${file}`, GIT_CONFIG_MAX_BYTES);
     if (read.text !== undefined) texts.push(read.text);
     invalid ??= read.invalid;
   }
@@ -411,6 +442,39 @@ export function inFolder(checkout: string, path: string | undefined, platform: N
   return platform === "win32" ? win32.join(checkout, path) : posix.join(checkout, path);
 }
 
+/** What `gitFolderId` reads of a file. */
+export type FileStamp = Pick<BigIntStats, "ino" | "birthtimeNs" | "ctimeNs" | "mtimeNs">;
+
+function stampOf(path: string): FileStamp | undefined {
+  try {
+    return statSync(path, { bigint: true, throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
+
+/** Identity on disk of a repo's shared git folder, so another repo cloned at the same path doesn't
+ * match: its inode, and the inode and birth time of its `description`, which git writes once, when
+ * it makes the folder. Where the system keeps no birth time (no `statx`: Bun and libuv give 0, or
+ * the ctime), that file's mtime stands in: no git command moves it, nor does a chmod, chown or an
+ * overlay's copy-up, which move its ctime. A real birth time equal to the ctime is its mtime too.
+ * Not the folder's device, which can change for the same folder (containers, network mounts, WSL).
+ * Without that file, the folder's own birth time. */
+export function gitFolderId(
+  commonDir: string,
+  stat: (path: string) => FileStamp | undefined = stampOf,
+): string | undefined {
+  const folder = stat(commonDir);
+  if (folder === undefined) return undefined;
+  const made = stat(join(commonDir, "description"));
+  if (made !== undefined) {
+    const born =
+      made.birthtimeNs && made.birthtimeNs !== made.ctimeNs ? made.birthtimeNs : made.mtimeNs;
+    return `${folder.ino}:${made.ino}:${born}`;
+  }
+  return folder.birthtimeNs ? `${folder.ino}:${folder.birthtimeNs}` : `${folder.ino}`;
+}
+
 /** `path` with its existing part's links resolved and the rest appended, so a folder only the
  * worktree's branch has still lands under the checkout's link. */
 function realAsFarAsItGoes(path: string): string | undefined {
@@ -479,12 +543,14 @@ export function placeOf(cwd: string | undefined): Place {
   const mirrors = inMainCheckouts(cwd, place.real, repo, configs);
   if (mirrors.folders.length > 0) place.checkoutFolders = mirrors.folders;
   if (repo) {
+    const id = gitFolderId(repo.commonDir);
     if (repo.invalid !== undefined) {
       place.repo = {
         root: repo.root,
         name: repoName(repo.root, repo.commonDir),
         config: { invalid: repo.invalid },
         remotes: [],
+        ...(id ? { id } : {}),
       };
       return place;
     }
@@ -518,7 +584,163 @@ export function placeOf(cwd: string | undefined): Place {
       ...(branch ? { branch } : {}),
       ...(remote ? { remote } : {}),
       ...(path ? { path } : {}),
+      ...(id ? { id } : {}),
     };
   }
   return place;
+}
+
+/** `placeKey` of each folder in a repo or checkout, by folder: what a session records. */
+export function placeKeys(
+  places: readonly (readonly [string | undefined, Place])[],
+): Record<string, string> | undefined {
+  const keys: Record<string, string> = {};
+  for (const [folder, place] of places) {
+    const key = placeKey(place);
+    if (folder !== undefined && key !== undefined) keys[folder] = key;
+  }
+  return Object.keys(keys).length > 0 ? keys : undefined;
+}
+
+/** The readings of `read` to record: none for a folder whose kept record (its own or a parent's)
+ * names another repo, which would hold the session once the folder is back in that repo. */
+export function readingsToKeep<T extends readonly [string | undefined, Place]>(
+  kept: Record<string, string[]> | undefined,
+  read: readonly T[],
+): T[] {
+  return read.filter(([f, now]) => agreesWithKept(kept, f, placeKey(now)));
+}
+
+/** A folder whose repo is no longer the one recorded for it; `now` is unset outside a repo. */
+export interface Released {
+  folder: string;
+  was: string[];
+  now?: string;
+}
+
+/** The first folder a repo's or folder's own rule kept `session` out in (`denied`) that reads
+ * otherwise now, while that rule stands (`paths`, the `[[capture.paths]]` rules): a release leaves
+ * it held. */
+export function deniedWhere(
+  session: SessionState,
+  paths: readonly PathRule[] | undefined,
+  nowOf: (folder: string) => string | undefined = (folder) => placeKey(placeOf(folder)),
+): string | undefined {
+  return Object.entries(session.denied ?? {}).find(([folder, denial]) =>
+    denialStands(denial, nowOf(folder), paths),
+  )?.[0];
+}
+
+/** Release `session`'s hold (`seshi capture resend --release`): each moved folder of its
+ * conversation (parents and subagents) is recorded on all of them as it reads now, or forgotten
+ * when in no repo. One excluded, or held where its own rule kept it out (`deniedWhere`), stays
+ * held (`kept`), and so its subagents: released, it would be judged where it is now, which
+ * neither the entry nor that rule may name. `others`: the rest of the conversation this
+ * released. */
+export function releaseHolds(
+  state: CaptureState,
+  session: SessionState,
+  paths?: readonly PathRule[],
+): { released: Released[]; kept: SessionState[]; others: SessionState[] } {
+  const family = new Set<SessionState>([session, ...aboveOf(state, session.agent, session)]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    const ids = new Set([...family].map((s) => s.session_id));
+    for (const other of Object.values(state.sessions)) {
+      if (other.agent !== session.agent || family.has(other)) continue;
+      if (other.parent_session_id !== undefined && ids.has(other.parent_session_id)) {
+        family.add(other);
+        grew = true;
+      }
+    }
+  }
+  const readings = new Map<string, string | undefined>();
+  const nowOf = (folder: string) => {
+    if (!readings.has(folder)) readings.set(folder, placeKey(placeOf(folder)));
+    return readings.get(folder);
+  };
+  const held = (member: SessionState) =>
+    Object.entries(keptPlaces(state, member.agent, member)).some(([folder, keys]) =>
+      keys.some((k) => k !== nowOf(folder)),
+    );
+  const keptOut = (member: SessionState) =>
+    member.excluded !== undefined || deniedWhere(member, paths, nowOf) !== undefined;
+  const wereHeld = [...family].filter((member) => member !== session && held(member));
+  const kept: SessionState[] = [];
+  for (const member of family) {
+    if (!keptOut(member)) continue;
+    const stale = Object.entries(keptPlaces(state, member.agent, member)).flatMap(
+      ([folder, keys]) => {
+        const key = keys.find((k) => k !== nowOf(folder));
+        return key === undefined ? [] : [[folder, key] as const];
+      },
+    );
+    if (stale.length === 0) continue;
+    kept.push(member);
+    // Its parents' records are released below: a copy keeps every repo it was seen through,
+    // so it stays held until each is back, even if its own folders come back first.
+    member.places = { ...member.places, ...Object.fromEntries(stale) };
+  }
+  const was = new Map<string, Set<string>>();
+  for (const member of family) {
+    const places = member.places;
+    if (!places || keptOut(member)) continue;
+    for (const [folder, key] of Object.entries(places)) {
+      const now = nowOf(folder);
+      if (key === now) continue;
+      was.set(folder, (was.get(folder) ?? new Set()).add(key));
+      if (now !== undefined) places[folder] = now;
+      else delete places[folder];
+      // Its rule no longer holds it there (`deniedWhere`): accepted where it is now.
+      delete member.denied?.[folder];
+    }
+    if (Object.keys(places).length === 0) delete member.places;
+    if (member.denied && Object.keys(member.denied).length === 0) delete member.denied;
+  }
+  const released = [...was].map(([folder, keys]) => {
+    const now = nowOf(folder);
+    return { folder, was: [...keys], ...(now !== undefined ? { now } : {}) };
+  });
+  return { released, kept, others: wereHeld.filter((member) => !held(member)) };
+}
+
+/** A session's folders as they read now, for `decide`; `moved` is the first that no longer
+ * matches its record. `read` holds the readings to record. */
+export function placesFor(
+  kept: Record<string, string[]> | undefined,
+  folder: string | undefined,
+  others: readonly string[] = [],
+): Pick<DecideInput, "place" | "seen" | "moved"> & {
+  read: (readonly [string | undefined, Place])[];
+} {
+  const named = [folder, ...others];
+  const recorded = Object.keys(kept ?? {}).filter((f) => !named.includes(f));
+  const read = [...named, ...recorded].map((f) => [f, placeOf(f)] as const);
+  const [[, place] = [folder, {}], ...rest] = read;
+  const moved = read.find(
+    ([f, now]) => f !== undefined && (kept?.[f] ?? []).some((key) => key !== placeKey(now)),
+  )?.[0];
+  return {
+    place,
+    seen: rest.map(([, now]) => now),
+    ...(moved !== undefined ? { moved } : {}),
+    read: readingsToKeep(kept, read),
+  };
+}
+
+/** `placesFor` a session judged in `folder`: by every other folder it and the sessions above it
+ * were seen in (`otherFolders`), and what they recorded (`keptPlaces`). `parentId` names the
+ * parent of a session not in the state yet; `folders`, other folders it is seen in now. */
+export function sessionPlaces(
+  state: CaptureState | undefined,
+  agent: string,
+  session: Pick<SessionState, "cwd" | "folders" | "places" | "parent_session_id"> | undefined,
+  folder: string | undefined,
+  opts: { parentId?: string | undefined; folders?: readonly string[] | undefined } = {},
+): ReturnType<typeof placesFor> {
+  const others = [
+    ...otherFolders(state, agent, session, folder, opts.parentId),
+    ...(opts.folders ?? []).filter((f) => f !== folder),
+  ];
+  return placesFor(keptPlaces(state, agent, session, opts.parentId), folder, others);
 }
