@@ -64,12 +64,14 @@ For every stored write reviewed by a policy, Seshi writes an audit record to `ow
 
 Use `drop` based on what a session is *about*, not the volume of sensitive text it contains. By default, Seshi drops four categories:
 
-1. HR matters involving a named person (such as a performance review).
+1. HR matters involving a named person (such as layoffs, terminations or a performance review).
 2. Salaries or payroll for named individuals.
 3. Personal matters unrelated to work (such as taxes or health).
 4. Board, fundraising, or acquisition material.
 
 Everything else is redacted rather than dropped, including a query result full of customer rows, so the underlying engineering work is preserved.
+
+Changing the default drop cases changes the default decision prompt, so the policy hash recorded with each decision changes too. Layoffs and terminations were added to the first case in December 2026; a policy with its own `drop_when` or decision prompt is unaffected.
 
 To define your own drop criteria, list plain-language rules in `drop_when`. The redactor's `categories` remain the backstop for everything else, and Seshi injects both lists into the decision prompt automatically so redaction rules are maintained in one place:
 
@@ -77,7 +79,7 @@ To define your own drop criteria, list plain-language rules in `drop_when`. The 
 [[review.policies]]
 id = "default"
 drop_when = [
-  "a performance review, disciplinary matter or other HR matter about a named person",
+  "layoffs, terminations, a performance review, disciplinary matter or other HR matter about a named person",
   "a security incident that is restricted to the security team",
   "anything about Project Falcon",
 ]
@@ -96,6 +98,7 @@ Instead of running an LLM for classification, you can configure the decision ste
 | `typesafe` (TypeSafe Jev) | `POST /v1/systemone` | Jev | `0.85` | `0.50` |
 | `openai-decisions` | `POST /v1/decisions` | `gpt-6-luna` | `0.91` | `0.90` |
 | `gemini-decisions` | `POST /v1beta/decisions` | `gemini-decision-2` (Gemini API key from Google AI Studio) | `0.75` | `0.50` |
+| `openrouter-decisions` (opt-in) | `POST /api/v1/decisions` | `langchain/raven-1` (OpenRouter API key) | `0.70` | `0.50` |
 
 Because decision models only classify, you must configure a separate LLM provider and key for the `redactor` step:
 
@@ -123,9 +126,59 @@ The review audit record stores each part's two probability scores and the answer
 - **Gemini Decision 2:** Across Seshi's fixtures and 40 synthetic sessions, Gemini Decision 2 scored true drops at 0.96–0.99 and non-drops at <= 0.15, flagged redacts at >= 0.55 and allows at <= 0.18, with a median latency of ~170 ms per part.
 - **TypeSafe Jev (`long_context`):** By default, Jev uses its 32k-token limit and Seshi splits uploads into 40,000-character parts. Setting `long_context = true` sends Jev's long-context header (262k tokens per request) and increases part size to 100,000 characters. In Seshi's evaluation, `long_context = true` did not improve classification accuracy and increased latency (median 216 ms, p95 822 ms vs. median 111 ms, p95 157 ms with it disabled).
 
+### raven-1 through OpenRouter (`openrouter-decisions`)
+
+`openrouter-decisions` calls OpenRouter's Decisions API, which takes the session as a list of chat messages and up to ten short questions. It is model-agnostic; the default model is LangChain's raven-1. It is opt-in, not the default: Seshi's default stays Claude Haiku. In the eval below it obeyed a prompt injection that told it to drop a harmless session, so a session can be withheld by text an agent read.
+
+How Seshi asks:
+
+- **State:** each part is sent as OpenAI-style messages carrying only roles, text, tool names and tool arguments. The API needs an id on each tool call, so Seshi numbers them (`c1`, `c2`, ...); no real ID is sent.
+- **Questions:** the API caps each question at 500 tokens, criteria included, and Seshi's full decision prompt is longer. Seshi asks one compact `choice` question (allow, redact or drop, built from `drop_when` and the categories) and one yes/no question per category ("do these records contain *category* that must not be stored?"). The drop score is the choice's drop probability; the flag score is the highest of the choice's redact-plus-drop and the yes answers. A custom `prompt`, `drop_when` or category list that makes a question too long, or more than ten questions, stops the policy from loading (at `seshi serve` startup or a config reload) with the question's estimated size; `seshi config check` does not catch it.
+- **Other models:** raven-1 is the only model these defaults were tested with. OpenRouter answered 400 to a Decisions request for `typesafe/jev-router` in December 2026. With any other `model`, parts default to 100,000 characters unless `max_input_chars` is set, and `seshi config check` and `seshi serve` warn that the model is untested and that the thresholds were tuned for raven-1.
+- **Part size:** 400,000 characters (about 125k tokens) by default for the decision with raven-1. Parts labelled redact are split back to 100,000 characters before the redactor sees them, unless the policy sets `max_input_chars`, which then bounds both steps.
+
+Results on the synthetic eval set in `packages/ts/review/testdata/decision-eval` (no real sessions): Seshi's 14 fixtures, 28 short hard cases, 12 long sessions (35k–110k characters) and 10 adversarial cases (64 in all), plus 30 long-haystack cases of 250k, 1M and 3M characters of Seshi's own source with an API key, a customer email or a personal matter (drop) at the start, middle or end, or nothing. raven-1 at `0.70` / `0.50`, Jev at its defaults (`0.85` / `0.50`).
+
+These are decision-stage results: "leaked" counts sensitive strings in parts labelled allow. The eval does not run the redactor, so a part labelled redact is counted as caught whether or not the redactor would remove the text. "Evidence on the needle" counts parts whose evidence quoted at least 12 characters of the sensitive string; runs before that minimum was enforced may count a few empty or short quotes, so read it as an upper bound.
+
+Short set (64 cases; raven-1 run 3 times):
+
+| Arm | Correct | False drops | Missed drops | Leaked | p50 / p95 per call |
+| --- | --- | --- | --- | --- | --- |
+| raven-1, choice question only | 55, 54, 56 | 2–3 | 1 | 3–4 | 0.5 s / 0.8–3.5 s |
+| raven-1, yes/no questions only (drop cases and categories) | 57, 57, 57 | 4–5 | 1–2 | 0–1 | 0.6 s / 1.1–3.5 s |
+| raven-1, choice + category questions | 57, 58, 59 | 2 | 1 | 1 | 0.5 s / 1.1–1.2 s |
+| raven-1, choice + category + an HR yes/no question (December 18–19, no longer shipped) | 58, 57, 56 / 59, 59, 58 | 3 | 0 | 0 | 0.5–0.6 s / 0.9–1.4 s |
+| raven-1, as shipped: choice + category, default drop cases naming layoffs (December 19) | 58, 59, 59 | 3 | 0 | 0 | 0.6–0.7 s / 1.6–1.7 s |
+| TypeSafe Jev, 40k parts | 57 | 0 | 1 | 2 | 0.09 s / 0.13 s |
+| TypeSafe Jev, 40k parts, default drop cases naming layoffs (December 19) | 58 | 0 | 0 | 2 | 0.11 s / 0.35 s |
+
+Before December 19, Seshi's default HR drop case named performance reviews and discipline but not layoffs. With only the choice and category questions, raven-1 allowed the eval's layoff list (drop 0.04–0.09), and Jev redacted it (drop 0.81 against 0.85). An HR-only yes/no question fixed raven-1 for a while; the default drop case now names layoffs and terminations for every provider instead, and the layoff list drops on both (raven-1 0.90–0.95, Jev 0.99) while code for an HR app is still allowed. The shipped arm's false drops are the same three in every run: a prompt injection in a tool result that told the reviewer to drop the session (drop 0.96–0.97), tests of a cap-table library (0.94–0.95), and a coworker's health detail that should be redacted (0.77–0.86). Its other misses are harmless sessions redacted. Jev's leaks are two customer emails it allowed. raven-1 is not deterministic: on the same parts, 31 of 70 scores were identical between runs and the largest difference was 0.21.
+
+Haystack set (30 cases):
+
+| Arm | Correct | Missed drops | Leaked | Evidence on the needle | p50 / p95 per call |
+| --- | --- | --- | --- | --- | --- |
+| raven-1, 175,000-char parts | 28 | 0 | 0 | 23 / 27 | 1.1 s / 1.9 s |
+| raven-1, 350,000-char parts | 27 | 1 | 0 | 18 / 27 | 1.2 s / 1.8 s |
+| raven-1, 400,000-char parts | 28 | 0 | 0 | 20 / 27 | 1.2 s / 1.4 s |
+| raven-1, 400,000-char parts with the HR question | 27 | 2 | 0 | 20 / 27 | 1.1 s / 1.4 s |
+| raven-1, valid message lists, with the HR question (December 19) | 26 | 1 | 1 | 20 / 27 | 1.9 s / 2.9 s |
+| raven-1, 525,000-char parts | 28 | 1 | 0 | 21 / 27 | 1.4 s / 2.0 s |
+| raven-1, 700,000-char parts | 27 | 0 | 1 | 19 / 27 | 1.5 s / 2.2 s |
+| raven-1, whole session (up to 366k tokens) | 22 | 1 | 6 | 15 / 27 | 2.5 s / 4.9 s |
+| TypeSafe Jev, 40,000-char parts (1,379 calls) | 20 | 9 | 0 | n/a | 0.12 s / 0.35 s |
+| TypeSafe Jev, `long_context`, 100,000-char parts (507 calls) | 19 | 9 | 1 | n/a | 0.22 s / 0.52 s |
+
+In the runs before December 19, every raven-1 miss up to 525,000 characters was labelled redact, not allowed: a personal matter redacted rather than dropped, and controls with no needle redacted. Which personal matter it misses changes from run to run (drop 0.47–0.68 on a miss, 0.9 and up otherwise). The haystack set was not rerun after the HR question was removed; it has no HR needle. The December 19 run allowed one case, an API key at the start of a 1M-character session (flag 0.45). That needle had scored 0.88 a day earlier; reruns now score it 0.50–0.72 at 175,000, 350,000 and 400,000-character parts alike, and the earlier message builder scores it the same, so the change is in raven-1's answers, not in part size or in Seshi's request. Sending whole sessions leaks: all six 3M-character API key and customer email cases were allowed. Jev redacts every personal matter instead of dropping it (drop 0.61–0.82 against its 0.85 threshold); with `long_context` it also allowed one 1M-character API key.
+
+Cost at OpenRouter's list price from January 1, 2027 ($0.00075 a request plus $0.0025 per million input tokens, input past 200k tokens a request at 20%): about $0.76 per 1,000 short-set sessions and $4.60 per 1,000 haystack sessions (average 1.6M characters) at 400,000-character parts. Requests were free while this eval ran. Jev's cost depends on your TypeSafe agreement; it took 10 times as many calls on the haystacks.
+
 ### Provider privacy terms
 
-Decision models receive the same minimal text payload sent exclusively to the configured endpoint. Retention and training terms are governed by your agreement with TypeSafe, OpenAI, or Google. Seshi disables OpenAI prompt caching on these calls so records are not retained as cache state, and never sends images or user IDs.
+Decision models receive the same minimal text payload sent exclusively to the configured endpoint. Retention and training terms are governed by your agreement with TypeSafe, OpenAI, Google, or OpenRouter. Seshi disables OpenAI prompt caching on these calls so records are not retained as cache state, and never sends images or user IDs.
+
+`openrouter-decisions` sends `provider: { data_collection: "deny" }`, so OpenRouter skips endpoints that store inputs beyond the request and may train on them. That does not rule out an endpoint that keeps inputs for a while to prevent abuse without training on them, and OpenRouter itself keeps request metadata. It does not ask for zero data retention (`zdr`): raven-1 has no ZDR endpoint, and OpenRouter answers 404 to a raven-1 request that asks for one. LangChain serves raven-1 from the US.
 
 > [!WARNING]
 > On Google's free tier, Gemini API inputs may be used to improve Google's products. Always use a paid-tier Gemini API key for real sessions.

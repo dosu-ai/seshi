@@ -657,7 +657,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     if (values.config !== undefined || values.set !== undefined) {
       return await withServer(ctx, json, values, mode, request, await styleFor(ctx, { json }));
     }
-    const account = openAccount(ctx);
+    const account = await openAccount(ctx);
     const cli = account.cli;
     const style = await styleFor(ctx, { json, theme: cli.theme });
     const server = values.server ?? cli.server;

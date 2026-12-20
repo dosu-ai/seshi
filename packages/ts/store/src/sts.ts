@@ -1,5 +1,10 @@
 import type { Fetch } from "@seshi/model";
-import { type AwsCredentialSource, AwsCredentialsError, roleCredentials } from "./aws-credentials";
+import {
+  type AwsCredentialSource,
+  AwsCredentialsError,
+  envAwsCredentials,
+  roleCredentials,
+} from "./aws-credentials";
 import { renewAt, renewing } from "./renewing";
 import { S3HttpError } from "./s3-fetch";
 import { type SigningCredentials, sha256Hex, signRequest } from "./sigv4";
@@ -37,17 +42,32 @@ function xmlValue(xml: string, tag: string): string | undefined {
     .replace(/&amp;/g, "&");
 }
 
+const AWS_REGION_RE = /^[a-z0-9-]+$/i;
+
 function defaultStsEndpoint(region: string | undefined): string {
   if (!region) return "https://sts.amazonaws.com";
+  if (!AWS_REGION_RE.test(region)) {
+    throw new AwsCredentialsError(`invalid AWS region for STS endpoint: ${region}`);
+  }
   const suffix = region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
   return `https://sts.${region}.${suffix}`;
+}
+
+function isGlobalStsEndpoint(endpoint: string | undefined): boolean {
+  if (!endpoint) return false;
+  try {
+    return new URL(endpoint).hostname === "sts.amazonaws.com";
+  } catch {
+    return false;
+  }
 }
 
 /** Call `AssumeRole` and return the role's temporary keys. A refusal (no permission, a wrong
  * external id) is an `S3HttpError` with STS's error code. */
 export async function assumeRole(options: AssumeRoleOptions): Promise<AssumedCredentials> {
-  const region = options.region ?? "us-east-1";
   const endpoint = options.endpoint ?? defaultStsEndpoint(options.region);
+  // AWS's global STS endpoint (sts.amazonaws.com) only accepts SigV4 scope us-east-1.
+  const region = isGlobalStsEndpoint(endpoint) ? "us-east-1" : (options.region ?? "us-east-1");
   const url = new URL(`${endpoint.replace(/\/+$/, "")}/`);
   const form = new URLSearchParams({
     Action: "AssumeRole",
@@ -131,7 +151,10 @@ export function assumedRoleCredentials(
   const now = options.now ?? (() => new Date());
   const env = options.env ?? process.env;
   const sessionName = options.sessionName ?? "seshi-sql";
-  const endpoint = options.endpoint ?? (env.AWS_ENDPOINT_URL_STS || undefined);
+  const endpoint = options.endpoint || env.AWS_ENDPOINT_URL_STS || undefined;
+  const region = isGlobalStsEndpoint(endpoint)
+    ? "us-east-1"
+    : options.region || env.AWS_REGION || env.AWS_DEFAULT_REGION || undefined;
   let ambientRole: AwsCredentialSource | undefined;
   const resolveBase = async (): Promise<SigningCredentials> => {
     if (options.baseCredentials) {
@@ -139,20 +162,8 @@ export function assumedRoleCredentials(
         ? await options.baseCredentials()
         : options.baseCredentials;
     }
-    if (env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY) {
-      return {
-        accessKeyId: env.S3_ACCESS_KEY_ID,
-        secretAccessKey: env.S3_SECRET_ACCESS_KEY,
-        ...(env.S3_SESSION_TOKEN ? { sessionToken: env.S3_SESSION_TOKEN } : {}),
-      };
-    }
-    if (env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) {
-      return {
-        accessKeyId: env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-        ...(env.AWS_SESSION_TOKEN ? { sessionToken: env.AWS_SESSION_TOKEN } : {}),
-      };
-    }
+    const fromEnv = envAwsCredentials(env);
+    if (fromEnv) return fromEnv;
     ambientRole ??= roleCredentials(env, {
       ...(options.fetch ? { fetch: options.fetch } : {}),
       now,
@@ -175,7 +186,7 @@ export function assumedRoleCredentials(
           ? { durationSeconds: options.durationSeconds }
           : {}),
         credentials: await resolveBase(),
-        ...(options.region ? { region: options.region } : {}),
+        ...(region ? { region } : {}),
         ...(endpoint ? { endpoint } : {}),
         ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
         ...(options.fetch ? { fetch: options.fetch } : {}),
@@ -193,6 +204,7 @@ export function assumedRoleCredentials(
         sessionToken: fresh.sessionToken,
       },
       renewAt: renewAt(at, fresh.expiration.getTime() - at),
+      expiresAt: fresh.expiration.getTime(),
     };
   }, now);
 }

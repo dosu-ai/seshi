@@ -57,7 +57,7 @@ async function adminStore(
   ctx: CommandContext,
   values: BucketValues,
 ): Promise<{ store: Store; url: string }> {
-  const account = openAccount(ctx);
+  const account = await openAccount(ctx);
   if (values.config === undefined && values.set === undefined && isServerless(account.cli)) {
     const { store } = await openServerlessStore({
       cli: account.cli,
