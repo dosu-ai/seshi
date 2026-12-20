@@ -27,6 +27,7 @@ import {
   type InstallReport,
   type InstallStatus,
   installOwnedFiles,
+  isJsonObject,
   type OwnedFile,
   onPath,
   ownedFileNotes,
@@ -38,14 +39,11 @@ import {
   stringField,
   type TranscriptInfo,
 } from "@seshi/kit";
-import { ampPlugin, PLUGIN_MARKER } from "./plugin";
+import { ampPlugin, EXPORT_TIMEOUT_MS, PLUGIN_MARKER } from "./plugin";
 
 export const AGENT = "amp";
 
 export const THREAD_ID = /^T-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-
-/** How long `amp threads export` may take before the hand-over gives up. */
-const EXPORT_TIMEOUT_MS = 120_000;
 
 /** The thread a payload names, and where Amp ran. */
 function which(payload: unknown): { session_id: string; cwd?: string } {
@@ -97,11 +95,32 @@ export function exportThread(host: CaptureHost, id: string, cwd?: string): Promi
   });
 }
 
+/** Whether an exported message is the last of a turn: an assistant reply that calls no tool and
+ * is complete, or one that Esc or an error cut short. */
+function endsTurn(message: unknown): boolean {
+  if (!isJsonObject(message) || message.role !== "assistant") return false;
+  const state = isJsonObject(message.state) ? message.state.type : "complete";
+  if (state === "cancelled" || state === "error") return true;
+  const calls =
+    Array.isArray(message.content) &&
+    message.content.some((block) => isJsonObject(block) && block.type === "tool_use");
+  return state === "complete" && !calls;
+}
+
+/** The thread up to its last finished turn. Turns that end close together share one export
+ * (see the plugin), which can run while the next turn streams; that turn is left for its own
+ * `agent.end`, so its unfinished reply doesn't make the whole export unreadable. */
+export function finishedTurns(thread: unknown): unknown {
+  if (!isJsonObject(thread) || !Array.isArray(thread.messages)) return thread;
+  const last = thread.messages.findLastIndex(endsTurn);
+  return last < 0 ? thread : { ...thread, messages: thread.messages.slice(0, last + 1) };
+}
+
 /** A captured thread as the ATIF document seshi keeps and uploads. */
 async function readThread(host: CaptureHost, id: string, cwd?: string) {
   const { ampUpload } = await import("./convert");
   const thread: unknown = JSON.parse(await exportThread(host, id, cwd));
-  const upload = ampUpload(thread);
+  const upload = ampUpload(finishedTurns(thread));
   if (upload.session_id !== id) throw new Error(`${AGENT}: the export is for another thread`);
   return { transcript: upload.transcript };
 }

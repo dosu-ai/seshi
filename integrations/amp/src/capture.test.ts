@@ -8,6 +8,7 @@ import {
   AMP_CAPTURE,
   AMP_HOOKS,
   ampInstaller,
+  finishedTurns,
   identifyAmpThread,
   locateAmpThread,
   pluginPath,
@@ -63,6 +64,26 @@ function fakeAmp(): void {
     { mode: 0o700 },
   );
 }
+
+it("leaves out a turn that is still running when its export is taken", () => {
+  const [prompt, reply] = exported.messages;
+  const calling = {
+    messageId: 4,
+    role: "assistant",
+    state: { type: "complete" },
+    content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }],
+  };
+  const streaming = { messageId: 5, role: "assistant", state: { type: "streaming" }, content: [] };
+  const next = { ...prompt, messageId: 3 };
+  expect(
+    finishedTurns({ ...exported, messages: [prompt, reply, next, calling, streaming] }),
+  ).toEqual(exported);
+  // A thread with no finished turn is left for the converter to refuse.
+  const early = { ...exported, messages: [prompt, calling] };
+  expect(finishedTurns(early)).toBe(early);
+  const cut = { ...exported, messages: [prompt, { ...reply, state: { type: "cancelled" } }, next] };
+  expect(finishedTurns(cut)).toEqual({ ...cut, messages: cut.messages.slice(0, 2) });
+});
 
 it.skipIf(process.platform === "win32")(
   "reads a finished turn's thread through amp threads export, as an ATIF document",

@@ -13,9 +13,13 @@ import { bridgeRuntime } from "@seshi/kit";
 export const PLUGIN_MARKER = "seshi:amp-plugin";
 const PLUGIN_VERSION = 1;
 
-/** How long a turn's hand-over may take: seshi exports the whole thread before it returns. The
+/** How long `amp threads export` may take before the hand-over gives up. */
+export const EXPORT_TIMEOUT_MS = 120_000;
+
+/** How long a turn's hand-over may take: seshi exports the whole thread (up to
+ * `EXPORT_TIMEOUT_MS`) before it keeps and spools it, so this leaves it time for both. The
  * plugin never waits for it, so the next prompt doesn't either. */
-const STOP_TIMEOUT_MS = 120_000;
+const STOP_TIMEOUT_MS = EXPORT_TIMEOUT_MS + 30_000;
 
 export function ampPlugin(command: readonly string[]): string {
   return `// ${PLUGIN_MARKER} v${PLUGIN_VERSION} -- written by "seshi capture install amp", which rewrites
