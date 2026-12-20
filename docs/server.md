@@ -457,7 +457,7 @@ Submits a transcript (or chunk) for ingestion under source ID `upload`.
 ```jsonc
 {
   "format": "claude-code",          // Transcript format: antigravity, claude-code, codex, copilot-cli, cursor, devin,
-                                    // droid, opencode, pi, gemini-cli, datadog-trajectory, atif, or trajectory (trajectory-v1)
+                                    // droid, grok, opencode, pi, gemini-cli, datadog-trajectory, atif, or trajectory (trajectory-v1)
   "session_id": "…",
   "transcript": "…",                // Raw native log contents
   "encoding": "jsonl",              // "jsonl" or "json" (OpenCode exports, ATIF)

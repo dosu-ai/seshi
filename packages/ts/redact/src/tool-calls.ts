@@ -19,7 +19,9 @@ import type { NormalizedRecord } from "@seshi/model";
 import {
   blankStrings,
   hasToolDetail,
+  isGrokNote,
   redactCommandOutput,
+  redactGrokNotes,
   TOOL_CALL_MARKER,
 } from "@seshi/model/tool-calls";
 import { type RecordRedaction, type Redactor, redactTextWith } from "./redactor";
@@ -47,12 +49,17 @@ function blankArgs(args: string): string {
   return hasToolDetail(parsed) ? JSON.stringify(blankStrings(parsed)) : args;
 }
 
+/** What grok's laptop pass leaves of a prompt that opens with one of its notes. */
+const blankedGrokNote = (text: string) => isGrokNote(text) && redactGrokNotes(text) === text;
+
 /** The roles whose text is what was said, which a subagent's session loses too. */
 const TEXT_ROLES = new Set(["user", "assistant", "reasoning", "observation", "system"]);
 
 export interface ToolCallRedaction {
   /** The session is a subagent's: all of it is its parent's tool call. */
   subagent?: boolean;
+  /** The session is grok's, so its notes to the model are blanked. */
+  grok?: boolean;
 }
 
 /** The records with their tool calls' detail replaced, and how many values were. */
@@ -60,6 +67,7 @@ export function redactToolCallRecords(
   records: readonly NormalizedRecord[],
   options: ToolCallRedaction = {},
 ): { records: NormalizedRecord[]; count: number } {
+  const grok = options.grok === true;
   let count = 0;
   const withContent = (record: NormalizedRecord, next: string): NormalizedRecord => {
     const content = (record as { content?: unknown }).content;
@@ -78,9 +86,9 @@ export function redactToolCallRecords(
     if (typeof content === "string" && content !== "") {
       const agents = "synthetic" in record && record.synthetic === true;
       if ((options.subagent && TEXT_ROLES.has(record.role)) || agents) {
-        next = withContent(record, TOOL_CALL_MARKER);
+        if (!(grok && blankedGrokNote(content))) next = withContent(record, TOOL_CALL_MARKER);
       } else if (record.role === "user" || record.role === "observation") {
-        next = withContent(record, redactCommandOutput(content));
+        next = withContent(record, redactCommandOutput(grok ? redactGrokNotes(content) : content));
       }
     }
     if (next.role === "assistant" && "tool_calls" in next && Array.isArray(next.tool_calls)) {

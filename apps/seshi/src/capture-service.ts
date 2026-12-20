@@ -38,6 +38,7 @@ export const CARRIED_ENV = [
   "PI_CODING_AGENT_SESSION_DIR",
   "DEVIN_SESSIONS_DIR",
   "OPENCODE_DB",
+  "GROK_HOME",
 ] as const;
 const XDG_ONLY = new Set(["XDG_STATE_HOME", "XDG_CONFIG_HOME"]);
 

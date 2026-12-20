@@ -191,6 +191,14 @@ describe("service entries", () => {
     expect(launchdPlist(["/opt/seshi"], "/l")).not.toContain("EnvironmentVariables");
   });
 
+  it("carries the grok CLI's moved folder, GROK_HOME, to the service's sweep", async () => {
+    const env = { GROK_HOME: "/home/a/grok" };
+    const unit = readFileSync((await installService({ ...context("linux"), env })).entry, "utf8");
+    expect(unit).toContain('Environment="GROK_HOME=/home/a/grok"\n');
+    const windows = await installService({ ...context("win32"), env });
+    expect(windows.notes).toEqual([expect.stringMatching(/^GROK_HOME is set here/)]);
+  });
+
   it("carries the variables pi, Devin and OpenCode find their sessions by", async () => {
     const env = {
       XDG_DATA_HOME: "/home/a/data",
@@ -489,6 +497,7 @@ describe("seshi capture install --dry-run", () => {
     mkdirSync(at("config", "opencode"), { recursive: true });
     writeFileSync(at("config", "opencode", "cli.json"), JSON.stringify({ plugins: [] }));
     mkdirSync(at("config", "devin"), { recursive: true });
+    mkdirSync(at(".grok"));
     mkdirSync(at(".pi", "agent"), { recursive: true });
   }
 
@@ -531,6 +540,7 @@ describe("seshi capture install --dry-run", () => {
       "cursor",
       "devin",
       "droid",
+      "grok",
       "opencode",
       "pi",
     ]);
@@ -593,7 +603,7 @@ describe("seshi capture install --dry-run", () => {
     const cursor = plan.agents.find((a) => a.agent === "cursor");
     expect(cursor?.error).toContain("not valid JSON");
     expect(cursor?.files).toEqual([]);
-    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(8);
+    expect(plan.agents.filter((a) => a.error === undefined)).toHaveLength(9);
 
     const before = tree();
     const run = await seshi(["capture", "install", "--dry-run", "--json"]);
@@ -670,6 +680,20 @@ describe("seshi capture install --dry-run", () => {
     expect(existsSync(statePath())).toBe(false);
   });
 
+  it("uninstalls grok, and counts its hooks, when its config.toml can't be read", async () => {
+    mkdirSync(at(".grok"));
+    const install = await seshi(["capture", "install", "grok", "--command", COMMAND.join(" ")]);
+    expect(install.code, install.err).toBe(0);
+    writeFileSync(at(".grok", "config.toml"), "[ui.status_line\n");
+    const status = await seshi(["capture", "status", "--json"]);
+    const grok = JSON.parse(status.out).agents.find((a: { agent: string }) => a.agent === "grok");
+    expect(grok).toMatchObject({ installed: true });
+    expect(grok.status.notes.join("\n")).toContain("seshi's status line is not checked");
+    const run = await seshi(["capture", "uninstall", "grok"]);
+    expect(run.code, run.err).toBe(0);
+    expect(existsSync(at(".grok", "hooks", "seshi.json"))).toBe(false);
+  });
+
   it("reports an OpenCode TUI config that is not JSON, in a plan and in install, writing nothing for it", async () => {
     mkdirSync(at("config", "opencode"), { recursive: true });
     mkdirSync(at(".pi", "agent"), { recursive: true });
@@ -735,6 +759,7 @@ describe("seshi capture install --dry-run", () => {
       "cursor",
       "devin",
       "droid",
+      "grok",
       "opencode",
     ]);
     await expect(planCaptureInstall(context(), { agents: ["vim"] })).rejects.toThrow(
@@ -957,6 +982,16 @@ describe("seshi capture's arguments", () => {
         now,
       ),
     ).toEqual({ agent: "claude-code", id: "s9" });
+    // grok gives the commands it runs its session's id.
+    expect(
+      resolveSession(
+        { positionals: [], session: true },
+        state,
+        { GROK_SESSION_ID: "g-1" },
+        "/",
+        now,
+      ),
+    ).toEqual({ agent: "grok", id: "g-1" });
     // Copilot gives the agent's shell commands its session's id.
     const inCopilot = { COPILOT_AGENT_SESSION_ID: "cp-3" };
     expect(resolveSession({ positionals: [], session: true }, state, inCopilot, "/", now)).toEqual({

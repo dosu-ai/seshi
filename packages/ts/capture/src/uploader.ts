@@ -497,18 +497,6 @@ function replacedSince(session: SessionState, from: string, offset: number): boo
   return now !== undefined && (now.head !== sent.head || now.seam !== sent.seam);
 }
 
-function whyNotSessionTranscript(
-  agent: CaptureAgent,
-  path: string,
-  session: SessionState,
-): string | undefined {
-  const info = identifySafely(agent, path, readHead(path));
-  if (info?.session_id === session.session_id) return undefined;
-  return info
-    ? `${path} is session ${info.session_id}'s transcript`
-    : `${path} is not a ${agent.name} transcript`;
-}
-
 function mayReplaceOwnSession(session: SessionState): boolean {
   return session.stored === true || session.sent === true;
 }
@@ -1957,11 +1945,17 @@ export class Uploader {
       mustSendWhole(session, path, from, limit, agent);
     const replacing = retry.replace || replaceAgain;
     if (!whole && fileOffset >= limit) return { stop: {} };
-    const notTranscript = whyNotSessionTranscript(agent, path, session);
-    if (notTranscript !== undefined) {
+    const info = identifySafely(agent, path, readHead(path));
+    if (info?.session_id !== session.session_id) {
+      const notTranscript = info
+        ? `${path} is session ${info.session_id}'s transcript`
+        : `${path} is not a ${agent.name} transcript`;
       await this.refuse(key, "not_a_transcript", notTranscript, size);
       return { stop: { failed: true } };
     }
+    // A parent first identified after the capture decision must have its
+    // policy checked on the next pass before sending any of this session.
+    if (info.parent_session_id && !session.parent_session_id) return { stop: {} };
     if (redactToolCalls && !agent.redactToolCalls) {
       const why = `the org redacts tool calls here (capture.redact_tool_calls), and seshi cannot redact ${agent.name}'s: nothing of it is uploaded`;
       await this.refuse(key, "tool_calls_not_redactable", why, size);
