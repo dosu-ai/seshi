@@ -4,14 +4,12 @@ import {
   captureRules,
   decide,
   identifySafely,
-  keptPlaces,
-  otherFolders,
   placeOf,
-  placesFor,
   readHead,
   readSpool,
   readState,
   resolveLabels,
+  sessionPlaces,
   stateFacts,
   uploaderRunning,
 } from "@seshi/capture";
@@ -159,8 +157,7 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
     state: () => readState(paths),
     judge: (state, agent, entry) => {
       const folder = entry?.cwd ?? (entry ? undefined : cwd);
-      const others = otherFolders(state, agent, entry, folder);
-      const { read: _, ...where } = placesFor(keptPlaces(state, agent, entry), folder, others);
+      const { read: _, ...where } = sessionPlaces(state, agent, entry, folder);
       return decide(
         {
           rules: snapshot.rules,

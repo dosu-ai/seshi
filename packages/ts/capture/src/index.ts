@@ -43,6 +43,7 @@ export {
   REPO_CONFIG,
   type Released,
   releaseHolds,
+  sessionPlaces,
 } from "./place";
 export {
   type CaptureRules,
@@ -51,6 +52,7 @@ export {
   type Decision,
   decide,
   folderRule,
+  goneFromRepo,
   type Level,
   normalizeRemote,
   type PathRule,
@@ -105,6 +107,7 @@ export {
   placesAgreeing,
   readState,
   recordBackfillSkip,
+  repoOfKey,
   type SessionState,
   STATE_SCHEMA,
   StateUnreadable,

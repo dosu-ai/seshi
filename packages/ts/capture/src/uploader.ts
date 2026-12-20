@@ -45,7 +45,7 @@ import {
 import { resolveLabels } from "./labels";
 import { OrgRulesKeeper } from "./org-rules";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, placeKeys, placeOf, placesFor, readingsToKeep } from "./place";
+import { headCommitAt, placeKeys, placeOf, readingsToKeep, sessionPlaces } from "./place";
 import {
   type DecideInput,
   type Decision,
@@ -59,6 +59,7 @@ import { captureRules, compileExcludes, type RulesSnapshot } from "./rules-cache
 import { type HoldWord, RetractRefused, type SessionSink, SignInNeeded } from "./sink";
 import { readSpool, removeSpool, type SpoolEntry } from "./spool";
 import {
+  addDenials,
   type CaptureState,
   type Denial,
   denialOf,
@@ -928,9 +929,7 @@ export class Uploader {
         delete session.backfill_skipped;
         // A hook left it out by its repo: recorded.
         if (entry.kind === "seen" && entry.places) session.left_out ??= entry.at;
-        if (entry.kind === "seen" && entry.denied) {
-          session.denied = { ...session.denied, ...entry.denied };
-        }
+        if (entry.kind === "seen" && entry.denied) addDenials(session, entry.denied);
         if (entry.kind === "capture") delete session.denied;
         if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
         for (const folder of entry.folders ?? []) seenIn(session, folder);
@@ -1106,7 +1105,18 @@ export class Uploader {
         const decision = decide(input, this.host.platform);
         // Where the folders it was judged by are, for when they're gone.
         const places = placeKeys(read);
-        const keep = (session: SessionState) => {
+        // Its record, with where its folders are.
+        const keep = (rest: Partial<SessionState>) => {
+          const session: SessionState = {
+            agent: agent.name,
+            session_id: found.info.session_id,
+            ...(found.keep ? {} : { path: found.path }),
+            ...learned,
+            first_seen: now.toISOString(),
+            last_seen: new Date(found.mtimeMs).toISOString(),
+            started_at: started,
+            ...rest,
+          };
           keepPlaces(session, places);
           return session;
         };
@@ -1114,18 +1124,10 @@ export class Uploader {
         // list does not send it (and never written out of the agent's store).
         if (decision.excluded) {
           const excluded = decision.excluded;
-          const at = now.toISOString();
           additions.push(
             keep({
-              agent: agent.name,
-              session_id: found.info.session_id,
-              ...(found.keep ? {} : { path: found.path }),
-              ...learned,
-              first_seen: at,
-              last_seen: new Date(found.mtimeMs).toISOString(),
-              started_at: started,
               excluded: {
-                at,
+                at: now.toISOString(),
                 message: decision.reason,
                 entry: excluded.entry,
                 from: excluded.from,
@@ -1140,13 +1142,6 @@ export class Uploader {
           if (places) {
             leftOut.push(
               keep({
-                agent: agent.name,
-                session_id: found.info.session_id,
-                ...(found.keep ? {} : { path: found.path }),
-                ...learned,
-                first_seen: now.toISOString(),
-                last_seen: new Date(found.mtimeMs).toISOString(),
-                started_at: started,
                 left_out: now.toISOString(),
                 ...(denial ? { denied: denial } : {}),
               }),
@@ -1158,16 +1153,10 @@ export class Uploader {
         if (found.keep && (!decision.capture || !this.kept(found))) continue;
         additions.push(
           keep({
-            agent: agent.name,
-            session_id: found.info.session_id,
             path: found.path,
-            ...learned,
             // No hook saw it: its labels come from this process's environment and its folder.
             labels: this.resolveLabels(snapshot, placeOf(cwd)),
             labels_by: "uploader",
-            first_seen: now.toISOString(),
-            last_seen: new Date(found.mtimeMs).toISOString(),
-            started_at: started,
             ...(decision.frozen !== undefined
               ? { frozen: { at: now.toISOString(), offset: decision.frozen } }
               : {}),
@@ -1186,7 +1175,7 @@ export class Uploader {
       }
       for (const [key, denial] of knownDenied) {
         const session = st.sessions[key];
-        if (session) session.denied = { ...session.denied, ...denial };
+        if (session) addDenials(session, denial);
       }
       for (const [key, { reason, ...entry }] of knownExcluded) {
         const session = st.sessions[key];
@@ -1385,9 +1374,7 @@ export class Uploader {
     folder: string | undefined,
     state: CaptureState,
   ): { decision: Decision; places?: Record<string, string> } {
-    const others = otherFolders(state, session.agent, session, folder);
-    const kept = keptPlaces(state, session.agent, session);
-    const { read, ...where } = placesFor(kept, folder, others);
+    const { read, ...where } = sessionPlaces(state, session.agent, session, folder);
     const decision = decide(
       {
         rules: snapshot.rules,

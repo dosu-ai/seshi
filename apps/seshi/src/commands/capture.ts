@@ -10,19 +10,20 @@ import {
   endPause,
   forgetHandedTranscript,
   freeze,
+  goneFromRepo,
   installedCommand,
   isPaused,
   keptPlaces,
-  otherFolders,
-  placesFor,
   type Released,
   readSpool,
   readState,
   rebuildKey,
   releaseHolds,
+  repoOfKey,
   type SessionState,
   StateUnreadable,
   sessionKey,
+  sessionPlaces,
   sessionToggle,
   sessionWord,
   spoolCount,
@@ -1038,31 +1039,20 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const snapshot = await captureRules(host, paths);
   const cwd = process.cwd();
   const paused = isPaused(state, now);
-  const judge = (
-    folder: string | undefined,
-    facts: ReturnType<typeof stateFacts>,
-    seen: string[] = [],
-    kept?: ReturnType<typeof keptPlaces>,
-  ) => {
-    const { read: _, ...where } = placesFor(kept, folder, seen);
+  const judge = (agent: string, known: SessionState | undefined) => {
+    const { read: _, ...where } = sessionPlaces(state, agent, known, known?.cwd ?? cwd);
     return decide(
       {
         rules: snapshot.rules,
         ...(snapshot.error ? { rulesError: snapshot.error } : {}),
         ...where,
-        ...facts,
+        ...stateFacts(state, agent, known, now),
       },
       host.platform,
     );
   };
-  const judgeKnown = (known: SessionState) =>
-    judge(
-      known.cwd ?? cwd,
-      stateFacts(state, known.agent, known, now),
-      otherFolders(state, known.agent, known, known.cwd ?? cwd),
-      keptPlaces(state, known.agent, known),
-    );
-  const here = judge(cwd, stateFacts(state, "", undefined, now));
+  const judgeKnown = (known: SessionState) => judge(known.agent, known);
+  const here = judge("", undefined);
   let session:
     | { agent: string; id: string; state?: SessionState; decision: ReturnType<typeof judge> }
     | undefined;
@@ -1073,12 +1063,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     session = {
       ...which,
       ...(known ? { state: known } : {}),
-      decision: judge(
-        known?.cwd ?? cwd,
-        stateFacts(state, which.agent, known, now),
-        otherFolders(state, which.agent, known, known?.cwd ?? cwd),
-        keptPlaces(state, which.agent, known),
-      ),
+      decision: judge(which.agent, known),
     };
   }
   const agents = await allCaptureAgents();
@@ -1138,8 +1123,8 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     const one = keys.length === 1 ? state.sessions[keys[0] as string] : undefined;
     const [it, which] = one ? ["it", `${one.session_id} --agent ${one.agent}`] : ["each", "<id>"];
     const why = {
-      releasable: `a folder of ${it} is gone or no longer in the repo seshi first saw it in; seshi capture resend --session ${printable(which)} --release sends the rest`,
-      denied: `a folder of ${it} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept ${it} out; restoring that folder judges ${it} there again`,
+      releasable: `${goneFromRepo(`a folder of ${it}`)}; seshi capture resend --session ${printable(which)} --release sends the rest`,
+      denied: `${goneFromRepo(`a folder of ${it}`)}, where a repo or folder rule (capture = false) kept ${it} out; restoring that folder judges ${it} there again`,
       above: `a session above ${it} stays held, and so ${one ? "does it" : "do they"}; restoring that session's folder resumes ${one ? "it" : "them"}`,
     }[kind];
     return [`  ${style.warn("held")}: ${keys.map(printable).join(", ")}: ${why}`];
@@ -1517,13 +1502,12 @@ function unfreeze(s: SessionState): boolean {
 
 /** The first of `session`'s folders that no longer reads as the repo recorded for it. */
 function movedFolder(state: CaptureState, session: SessionState): string | undefined {
-  const others = otherFolders(state, session.agent, session, session.cwd);
-  return placesFor(keptPlaces(state, session.agent, session), session.cwd, others).moved;
+  return sessionPlaces(state, session.agent, session, session.cwd).moved;
 }
 
 /** Why a session held in `folder` where its rule kept it out (`deniedWhere`) stays held. */
-function deniedIn(folder: string): string {
-  return `${folder} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept it out`;
+function heldByRuleIn(folder: string): string {
+  return `${goneFromRepo(folder)}, where a repo or folder rule (capture = false) kept it out`;
 }
 
 function exclusion(excluded: NonNullable<SessionState["excluded"]>): string {
@@ -1610,7 +1594,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         if (moved !== undefined) {
           skipped.push({
             key,
-            reason: `stays ${exclusion(session.excluded)}: ${moved} is gone or no longer in the repo seshi first saw it in`,
+            reason: `stays ${exclusion(session.excluded)}: ${goneFromRepo(moved)}`,
           });
           stillHeld = true;
           continue;
@@ -1619,7 +1603,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       // Nor is one its repo or folder rules kept out: they can't be checked where it ran.
       const denied = args.release ? deniedWhere(session, rules) : undefined;
       if (denied !== undefined) {
-        skipped.push({ key, reason: `stays held: ${deniedIn(denied)}` });
+        skipped.push({ key, reason: `stays held: ${heldByRuleIn(denied)}` });
         stillHeld = true;
         continue;
       }
@@ -1632,7 +1616,7 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
         for (const other of release.kept) {
           const reason = other.excluded
             ? `stays held, ${exclusion(other.excluded)}`
-            : `stays held: ${deniedIn(deniedWhere(other, rules) ?? "")}`;
+            : `stays held: ${heldByRuleIn(deniedWhere(other, rules) ?? "")}`;
           skipped.push({ key: sessionKey(other.agent, other.session_id), reason });
         }
         if (release.kept.length > 0 && movedFolder(st, session) !== undefined) {
@@ -1688,15 +1672,10 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
     await startUploader(ctx, paths);
   }
   const style = await styleFor(ctx, { json });
-  const repoOf = (key: string | undefined) => {
-    if (key === undefined) return null;
-    const [root, , checkouts] = JSON.parse(key) as [string | null, unknown, string[]];
-    return root ?? checkouts[0] ?? null;
-  };
   const releases = released.map(({ folder, was, now }) => ({
     folder,
-    was: was.map(repoOf),
-    now: repoOf(now),
+    was: was.map(repoOfKey),
+    now: repoOfKey(now),
   }));
   emit(
     ctx,

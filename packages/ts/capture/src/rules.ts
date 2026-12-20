@@ -471,6 +471,11 @@ const previouslyExcluded: LevelRule = (input) =>
         }`,
       };
 
+/** `what` (a folder) is gone, or reads as another repo than the one recorded for it. */
+export function goneFromRepo(what: string): string {
+  return `${what} is gone or no longer in the repo seshi first saw it in`;
+}
+
 /** The first of `input.keptOut` whose folder reads otherwise now, while its rule stands. */
 function keptOutHere(input: DecideInput): (Denial & { folder: string; above?: true }) | undefined {
   const readings = [input.place, ...(input.seen ?? [])];
@@ -487,7 +492,7 @@ const folderMoved: LevelRule = (input) => {
     return {
       capture: false,
       level: "unknown",
-      reason: `${denied.folder} is gone or no longer in the repo seshi first saw it in, and a session above this one stays held there, so this one does too: restore that folder to resume them`,
+      reason: `${goneFromRepo(denied.folder)}, and a session above this one stays held there, so this one does too: restore that folder to resume them`,
       held: denied.folder,
       keptHeld: "above",
     };
@@ -496,7 +501,7 @@ const folderMoved: LevelRule = (input) => {
     return {
       capture: false,
       level: "unknown",
-      reason: `${denied.folder} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept this session out, so it stays held: restore that folder to judge it there again`,
+      reason: `${goneFromRepo(denied.folder)}, where a repo or folder rule (capture = false) kept this session out, so it stays held: restore that folder to judge it there again`,
       held: denied.folder,
       keptHeld: "denied",
     };
@@ -507,7 +512,7 @@ const folderMoved: LevelRule = (input) => {
   return {
     capture: false,
     level: "unknown",
-    reason: `${input.moved} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session ${which} --release sends the rest, judged by the rules where it is now`,
+    reason: `${goneFromRepo(input.moved)}, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session ${which} --release sends the rest, judged by the rules where it is now`,
     held: input.moved,
   };
 };

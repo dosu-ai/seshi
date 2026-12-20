@@ -7,16 +7,8 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { readFolders } from "./folders";
-import { placesFor } from "./place";
-import {
-  type CaptureState,
-  keptPlaces,
-  otherFolders,
-  type SessionState,
-  seenIn,
-  sessionKey,
-  stateFacts,
-} from "./state";
+import { sessionPlaces } from "./place";
+import { type CaptureState, type SessionState, seenIn, sessionKey, stateFacts } from "./state";
 import { identifySafely, readHead } from "./sweep";
 
 export interface History {
@@ -142,12 +134,10 @@ export function historyFacts(
   agent: CaptureAgent,
   history: History,
   now: Date,
-): ReturnType<typeof placesFor> & ReturnType<typeof stateFacts> {
+): ReturnType<typeof sessionPlaces> & ReturnType<typeof stateFacts> {
   const { session, state } = history;
-  const others = otherFolders(state, agent.name, session, session.cwd);
-  const kept = keptPlaces(state, agent.name, session);
   return {
-    ...placesFor(kept, session.cwd, others),
+    ...sessionPlaces(state, agent.name, session, session.cwd),
     ...stateFacts(state, agent.name, session, now),
   };
 }

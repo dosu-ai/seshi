@@ -225,6 +225,24 @@ export function placeKey(place: {
   ]);
 }
 
+/** The repo a `placeKey` names: its root, else its first checkout's; null for none. */
+export function repoOfKey(key: string | undefined): string | null {
+  if (key === undefined) return null;
+  const [root, , checkouts] = JSON.parse(key) as [string | null, unknown, string[]];
+  return root ?? checkouts[0] ?? null;
+}
+
+/** Whether `key`, read now for `folder`, agrees with what `kept` recorded there: nothing
+ * recorded, or the same repo. */
+export function agreesWithKept(
+  kept: Record<string, string[]> | undefined,
+  folder: string | undefined,
+  key: string | undefined,
+): boolean {
+  const keys = folder === undefined ? undefined : kept?.[folder];
+  return !keys?.length || keys.includes(key ?? "");
+}
+
 /** Record `places` on `session`, keeping the first per folder. Whether anything changed. */
 export function keepPlaces(
   session: SessionState,
@@ -254,9 +272,7 @@ export function placesAgreeing(
 ): Record<string, string> | undefined {
   if (!places || session.parent_session_id === undefined) return places;
   const above = keptPlaces(state, session.agent, undefined, session.parent_session_id);
-  const agree = Object.entries(places).filter(
-    ([f, k]) => !above[f]?.length || above[f].includes(k),
-  );
+  const agree = Object.entries(places).filter(([f, k]) => agreesWithKept(above, f, k));
   return agree.length > 0 ? Object.fromEntries(agree) : undefined;
 }
 
@@ -275,14 +291,7 @@ export function keptPlaces(
     }
   };
   add(session?.places);
-  const visited = new Set<string>();
-  let parent = session?.parent_session_id ?? parentId;
-  while (state && parent !== undefined && !visited.has(parent)) {
-    visited.add(parent);
-    const above = state.sessions[sessionKey(agent, parent)];
-    add(above?.places);
-    parent = above?.parent_session_id;
-  }
+  if (state) for (const above of aboveOf(state, agent, session, parentId)) add(above.places);
   return kept;
 }
 
@@ -437,8 +446,13 @@ export function noteDenial(
   if (!denial || Object.entries(denial).every(([f, d]) => sameDenial(session.denied?.[f], d))) {
     return false;
   }
-  session.denied = { ...session.denied, ...denial };
+  addDenials(session, denial);
   return true;
+}
+
+/** Record `denials` on `session`, over any it has for the same folders. */
+export function addDenials(session: SessionState, denials: Record<string, Denial>): void {
+  session.denied = { ...session.denied, ...denials };
 }
 
 function sameDenial(a: Denial | undefined, b: Denial): boolean {
@@ -455,7 +469,7 @@ export function recordBackfillSkip(state: CaptureState, skipped: SessionState): 
     return;
   }
   if (skipped.excluded) there.excluded ??= skipped.excluded;
-  if (skipped.denied) there.denied = { ...there.denied, ...skipped.denied };
+  if (skipped.denied) addDenials(there, skipped.denied);
   if (skipped.visibility === "owner" && !there.stored && !there.sent) there.visibility = "owner";
 }
 
@@ -526,10 +540,10 @@ export function stateFacts(
   const pauses = pauseWindows(state);
   const frozen = session?.frozen ?? inheritedFreeze(state, agent, session, parentId);
   const keptOut = [
-    ...deniedIn(session),
+    ...denialsOf(session),
     ...aboveOf(state, agent, session, parentId)
       .flatMap((above) => [
-        ...deniedIn(above),
+        ...denialsOf(above),
         // An excluded one keeps every record it is held through, as a release leaves it.
         ...(above.excluded
           ? Object.entries(keptPlaces(state, agent, above)).flatMap(([folder, keys]) =>
@@ -555,12 +569,12 @@ export function stateFacts(
   };
 }
 
-function deniedIn(session: SessionState | undefined): (Denial & { folder: string })[] {
+function denialsOf(session: SessionState | undefined): (Denial & { folder: string })[] {
   return Object.entries(session?.denied ?? {}).map(([folder, d]) => ({ folder, ...d }));
 }
 
 /** The sessions above `session` (its parent, the parent's parent, …) the state knows. */
-function aboveOf(
+export function aboveOf(
   state: CaptureState,
   agent: string,
   session: Pick<SessionState, "parent_session_id"> | undefined,
@@ -598,13 +612,10 @@ export function otherFolders(
     ...(s?.cwd ? [s.cwd] : []),
   ];
   const all = new Set(foldersOf(session));
-  const visited = new Set<string>();
-  let parent = session?.parent_session_id ?? parentId;
-  while (state && parent !== undefined && !visited.has(parent)) {
-    visited.add(parent);
-    const above = state.sessions[sessionKey(agent, parent)];
-    for (const folder of foldersOf(above)) all.add(folder);
-    parent = above?.parent_session_id;
+  if (state) {
+    for (const above of aboveOf(state, agent, session, parentId)) {
+      for (const folder of foldersOf(above)) all.add(folder);
+    }
   }
   if (cwd !== undefined) all.delete(cwd);
   return [...all];

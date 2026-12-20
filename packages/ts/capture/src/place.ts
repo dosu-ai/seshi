@@ -29,12 +29,14 @@ import {
   within,
 } from "./rules";
 import {
+  aboveOf,
+  agreesWithKept,
   type CaptureState,
   denialStands,
   keptPlaces,
+  otherFolders,
   placeKey,
   type SessionState,
-  sessionKey,
 } from "./state";
 
 export const REPO_CONFIG = join(".seshi", "config.toml");
@@ -601,10 +603,7 @@ export function readingsToKeep<T extends readonly [string | undefined, Place]>(
   kept: Record<string, string[]> | undefined,
   read: readonly T[],
 ): T[] {
-  return read.filter(([f, now]) => {
-    const keys = f === undefined ? undefined : kept?.[f];
-    return !keys?.length || keys.includes(placeKey(now) ?? "");
-  });
+  return read.filter(([f, now]) => agreesWithKept(kept, f, placeKey(now)));
 }
 
 /** A folder whose repo is no longer the one recorded for it; `now` is unset outside a repo. */
@@ -638,7 +637,7 @@ export function releaseHolds(
   session: SessionState,
   paths?: readonly PathRule[],
 ): { released: Released[]; kept: SessionState[]; others: SessionState[] } {
-  const family = new Set<SessionState>([session, ...parentsOf(state, session)]);
+  const family = new Set<SessionState>([session, ...aboveOf(state, session.agent, session)]);
   for (let grew = true; grew; ) {
     grew = false;
     const ids = new Set([...family].map((s) => s.session_id));
@@ -700,18 +699,6 @@ export function releaseHolds(
   return { released, kept, others: wereHeld.filter((member) => !held(member)) };
 }
 
-/** `session`'s parent, its parent's, and so on, as far as the state knows them. */
-function parentsOf(state: CaptureState, session: SessionState): SessionState[] {
-  const parents: SessionState[] = [];
-  for (let id = session.parent_session_id; id !== undefined; ) {
-    const parent = state.sessions[sessionKey(session.agent, id)];
-    if (!parent || parent === session || parents.includes(parent)) break;
-    parents.push(parent);
-    id = parent.parent_session_id;
-  }
-  return parents;
-}
-
 /** A session's folders as they read now, for `decide`; `moved` is the first that no longer
  * matches its record. `read` holds the readings to record. */
 export function placesFor(
@@ -734,4 +721,21 @@ export function placesFor(
     ...(moved !== undefined ? { moved } : {}),
     read: readingsToKeep(kept, read),
   };
+}
+
+/** `placesFor` a session judged in `folder`: by every other folder it and the sessions above it
+ * were seen in (`otherFolders`), and what they recorded (`keptPlaces`). `parentId` names the
+ * parent of a session not in the state yet; `folders`, other folders it is seen in now. */
+export function sessionPlaces(
+  state: CaptureState | undefined,
+  agent: string,
+  session: Pick<SessionState, "cwd" | "folders" | "places" | "parent_session_id"> | undefined,
+  folder: string | undefined,
+  opts: { parentId?: string | undefined; folders?: readonly string[] | undefined } = {},
+): ReturnType<typeof placesFor> {
+  const others = [
+    ...otherFolders(state, agent, session, folder, opts.parentId),
+    ...(opts.folders ?? []).filter((f) => f !== folder),
+  ];
+  return placesFor(keptPlaces(state, agent, session, opts.parentId), folder, others);
 }

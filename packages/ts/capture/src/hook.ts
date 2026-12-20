@@ -14,15 +14,13 @@ import { writeRecent, writeTraced } from "./current";
 import { writePrivateFile } from "./files";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, placeKeys, placesFor } from "./place";
+import { headCommitAt, placeKeys, sessionPlaces } from "./place";
 import { type Decision, decide, folderRule, type Place, turnedOff } from "./rules";
 import { captureRules } from "./rules-cache";
 import { appendSpool } from "./spool";
 import {
   denialOf,
-  keptPlaces,
   labelsOpen,
-  otherFolders,
   readState,
   type SessionState,
   sessionKey,
@@ -108,13 +106,11 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
   const judge = (capture: HookCapture) => {
     const known = state.sessions[sessionKey(run.agent.name, capture.session_id)];
     const cwd = capture.cwd ?? known?.cwd;
-    const others = [
-      ...otherFolders(state, run.agent.name, known, cwd, capture.parent_session_id),
-      ...(capture.folders ?? []).filter((f) => f !== cwd),
-    ];
-    // What was recorded of its folders, for when one is gone.
-    const kept = keptPlaces(state, run.agent.name, known, capture.parent_session_id);
-    const { read, ...where } = placesFor(kept, cwd, others);
+    // What was recorded of its folders too, for when one is gone.
+    const { read, ...where } = sessionPlaces(state, run.agent.name, known, cwd, {
+      parentId: capture.parent_session_id,
+      folders: capture.folders,
+    });
     const decision = decide(
       {
         rules,
