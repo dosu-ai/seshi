@@ -191,6 +191,12 @@ export interface ConnectorContext<C = Readonly<Record<string, unknown>>> {
    * calls redacted, whatever its `repo` says. */
   submit(envelope: Envelope, options?: { redactToolCalls?: string }): Promise<SubmitOutcome>;
   readonly checkpoint: CheckpointHandle;
+  /** Source-local policy inputs that a later full replay still needs after
+   * its polling checkpoint expires. Writes can only add repositories. */
+  readonly repositoryHistory?: {
+    read(session: string): Promise<string[]>;
+    remember(session: string, repos: readonly string[]): Promise<void>;
+  };
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
   readonly log: ConnectorLogger;
   readonly signal: AbortSignal;
@@ -227,6 +233,8 @@ export interface Connector<C = Readonly<Record<string, unknown>>> {
   readonly kind: string;
   run(context: ConnectorContext<C>): Promise<ConnectorRunResult | undefined>;
   rewind?(cursor: Cursor | null, since: Date, config: C): Cursor | null;
+  /** Preserve only durable policy inputs when restarting at the initial lookback. */
+  reset?(cursor: Cursor): Cursor | null;
 }
 
 export interface Integration {

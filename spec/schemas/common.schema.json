@@ -17,7 +17,7 @@
     "SourceKind": {
       "description": "How an envelope arrived (X4.1): an upload from the CLI, a capture hook, an OTLP push, or one of the pollers.",
       "type": "string",
-      "enum": ["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "claude-compliance"]
+      "enum": ["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "devin-cloud", "claude-compliance"]
     },
     "SourceId": {
       "description": "A configured source's id, or `upload` for hooks and the CLI: words of lowercase letters and digits joined by single `-`.",
