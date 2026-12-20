@@ -4,14 +4,18 @@ import {
   type CaptureAgent,
   type CaptureHost,
   expandTilde,
+  FIRST_LINE_BYTES,
+  HEAD_BYTES,
   handedTranscriptPath,
+  readHead,
   type StoredSession,
   type SweepPath,
   type TranscriptInfo,
 } from "@seshi/kit";
 import { readText, writePrivateFile } from "./files";
 
-export const HEAD_BYTES = 64 * 1024;
+// Moved to `@seshi/kit` for integrations; still exported here for seshi's own callers.
+export { FIRST_LINE_BYTES, HEAD_BYTES, readHead };
 
 export interface FoundTranscript {
   agent: CaptureAgent;
@@ -35,32 +39,6 @@ export interface SweepOptions {
    * the agent's store is then taken however long ago it started, so a turn its hook could not
    * read is caught up. */
   known?(sessionId: string): boolean;
-}
-
-/** The most `readHead` reads to finish a file's first line. */
-export const FIRST_LINE_BYTES = 1024 * 1024;
-
-/** The first `bytes` of a file as text, or more, up to `FIRST_LINE_BYTES`, to finish its first
- * line: a log's opening record (a Codex `session_meta`, a Copilot `session.start`) can be longer
- * than `bytes`, and cut short it does not parse. Empty when it cannot be read. */
-export function readHead(path: string, bytes = HEAD_BYTES): string {
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, "r");
-    let buffer = Buffer.alloc(bytes);
-    let n = readSync(fd, buffer, 0, bytes, 0);
-    while (n === buffer.length && buffer.length < FIRST_LINE_BYTES && !buffer.includes(0x0a)) {
-      const longer = Buffer.alloc(Math.min(buffer.length * 2, FIRST_LINE_BYTES));
-      buffer.copy(longer);
-      buffer = longer;
-      n += readSync(fd, buffer, n, buffer.length - n, n);
-    }
-    return buffer.subarray(0, n).toString("utf8");
-  } catch {
-    return "";
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
 }
 
 /** What `agent` says a transcript is; null for one it cannot read (an agent's `identify` that

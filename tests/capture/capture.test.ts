@@ -175,12 +175,54 @@ describe("hooks and the uploader (F9.1)", () => {
     expect([a.code, b.code]).toEqual([0, 0]);
     expect(spooled()).toBe(1);
     expect(readFileSync(join(stateDir(), "capture.log"), "utf8")).toContain(
-      "the same call ran moments ago from another copy of seshi's hooks; captured once",
+      "the same call ran moments ago from another copy of seshi's hooks; captured and answered once",
     );
     // The next turn sends the same payload, but the transcript grew: captured again.
     appendFileSync(file, TAIL);
     await hook();
     expect(spooled()).toBe(2);
+  });
+
+  it("answers once when two copies of a hook the agent shows run for one call", async () => {
+    const said = (runs: { code?: number; out: string }[]) => {
+      expect(runs.map((r) => r.code)).toEqual([0, 0]);
+      return runs.filter((r) => r.out !== "").map((r) => JSON.parse(r.out).systemMessage);
+    };
+    const start = () =>
+      machine.seshi(["hook", "codex", "SessionStart"], {
+        stdin: JSON.stringify({ session_id: "thread-3", cwd: project, source: "startup" }),
+      });
+    expect(said(await Promise.all([start(), start()]))).toEqual([
+      expect.stringMatching(/^Session Capture ◉ · /),
+    ]);
+    const off = () =>
+      machine.seshi(["hook", "codex", "UserPromptSubmit"], {
+        stdin: JSON.stringify({
+          session_id: "thread-3",
+          cwd: project,
+          turn_id: "turn-1",
+          prompt: "$session-capture off",
+        }),
+      });
+    expect(said(await Promise.all([off(), off()]))).toEqual([
+      "Session Capture ⏸ · turned off for this session; nothing of it was uploaded",
+    ]);
+    expect(state().sessions["codex:thread-3"]).toMatchObject({ toggle: "off" });
+  });
+
+  it("answers pi's and OpenCode's /session-capture each time, however soon it is asked again", async () => {
+    const status = (agent: string, payload: Record<string, unknown>) =>
+      machine.seshi(["hook", agent, "Command"], {
+        stdin: JSON.stringify({ session_id: "again", cwd: project, ...payload }),
+      });
+    for (const [agent, payload] of [
+      ["pi", { prompt: "/session-capture status" }],
+      ["opencode", { arguments: "status" }],
+    ] as const) {
+      for (const run of [await status(agent, payload), await status(agent, payload)]) {
+        expect(JSON.parse(run.out).message).toMatch(/^Session Capture ◉ · /);
+      }
+    }
   });
 
   it("says an agent whose hooks ran lately without install, as from a plugin, is set up", async () => {
@@ -343,16 +385,16 @@ describe("hooks and the uploader (F9.1)", () => {
   });
 
   it("tells Codex on SessionStart whether the session is captured, spooling nothing", async () => {
-    const start = () =>
+    const start = (source: string) =>
       machine.seshi(["hook", "codex", "SessionStart"], {
         stdin: JSON.stringify({
           session_id: "thread-1",
           cwd: project,
-          source: "startup",
+          source,
           hook_event_name: "SessionStart",
         }),
       });
-    const on = await start();
+    const on = await start("startup");
     expect(on.code).toBe(0);
     expect(JSON.parse(on.out).systemMessage).toMatch(
       /^Session Capture ◉ · .*\$session-capture off stops it$/,
@@ -360,7 +402,7 @@ describe("hooks and the uploader (F9.1)", () => {
     expect(spooled()).toBe(0);
     expect(machine.spawned).toEqual([]);
     await machine.seshi(["capture", "pause", "1h"]);
-    expect(JSON.parse((await start()).out).systemMessage).toBe(
+    expect(JSON.parse((await start("resume")).out).systemMessage).toBe(
       "Session Capture ⏸ · capture is paused: the session stops where it is",
     );
   });
@@ -387,9 +429,15 @@ describe("hooks and the uploader (F9.1)", () => {
   });
 
   it("does /session-capture typed in Cursor itself, answering in place of the stopped prompt", async () => {
+    let generation = 0;
     const say = (prompt: string) =>
       machine.seshi(["hook", "cursor", "beforeSubmitPrompt"], {
-        stdin: JSON.stringify({ conversation_id: "conv-1", workspace_roots: [project], prompt }),
+        stdin: JSON.stringify({
+          conversation_id: "conv-1",
+          generation_id: `gen-${++generation}`,
+          workspace_roots: [project],
+          prompt,
+        }),
       });
     expect(await say("explain this file")).toEqual({ code: 0, out: "", err: "" });
     expect(JSON.parse((await say("/session-capture")).out).user_message).toBe(
@@ -413,6 +461,26 @@ describe("hooks and the uploader (F9.1)", () => {
     expect(JSON.parse((await say("/session-capture on")).out).user_message).toMatch(
       /^Session Capture ◉ · turned on for this session/,
     );
+  });
+
+  it("stops a /session-capture typed in Cursor on both copies of its hook, carrying it out once", async () => {
+    const off = () =>
+      machine.seshi(["hook", "cursor", "beforeSubmitPrompt"], {
+        stdin: JSON.stringify({
+          conversation_id: "conv-2",
+          generation_id: "gen-1",
+          workspace_roots: [project],
+          prompt: "/session-capture off",
+        }),
+      });
+    const runs = await Promise.all([off(), off()]);
+    const replies = runs.map((r) => JSON.parse(r.out));
+    expect(replies.every((r) => r.continue === false)).toBe(true);
+    expect(replies.map((r) => r.user_message).sort()).toEqual([
+      "Session Capture · done once, by another copy of seshi's hooks",
+      "Session Capture ⏸ · turned off for this session; nothing of it was uploaded",
+    ]);
+    expect(state().sessions["cursor:conv-2"]).toMatchObject({ toggle: "off" });
   });
 
   it("tells an editor which Cursor conversation its folder is on, and whether it is captured", async () => {

@@ -1,0 +1,14 @@
+{
+  "session_id": "01a0ff74-a68d-7ad0-83ee-80cf02c29b14",
+  "turn_id": "01a0ff75-3ea2-7d35-b2e7-6cad4f8a2b53",
+  "transcript_path": "/Users/dev/.codex/sessions/2026/12/11/rollout-2026-12-11T16-34-02-01a0ff75-1d42-7b13-9c5e-4f8a2b6d0e31.jsonl",
+  "agent_transcript_path": "/Users/dev/.codex/sessions/2026/12/11/rollout-2026-12-11T16-34-05-01a0ff75-3e87-7c24-a1d6-5b9c3e7f1a42.jsonl",
+  "cwd": "/Users/dev/code/app",
+  "hook_event_name": "SubagentStop",
+  "model": "gpt-5.5-codex",
+  "permission_mode": "default",
+  "stop_hook_active": false,
+  "agent_id": "01a0ff75-3e87-7c24-a1d6-5b9c3e7f1a42",
+  "agent_type": "default",
+  "last_assistant_message": "logout() in src/auth/logout.ts clears the session cookie."
+}
