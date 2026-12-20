@@ -89,12 +89,12 @@ describe("cursor-cloud-api", () => {
         duration_ms: 13000,
         usage: {
           input_tokens: 6,
-          output_tokens: 87,
-          cache_read_input_tokens: 66587,
-          cache_creation_input_tokens: 66739,
-          total_tokens: 133419,
+          output_tokens: 90,
+          cache_read_input_tokens: 62000,
+          cache_creation_input_tokens: 60000,
+          total_tokens: 122096,
         },
-        cost_usd: 0.3487764,
+        cost_usd: 0.305,
       },
     ]);
     const named = records.map((r) => (r as { llm_call?: string }).llm_call);

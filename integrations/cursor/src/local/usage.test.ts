@@ -41,14 +41,14 @@ const REPLY = JSON.stringify({
   message: { content: [{ type: "text", text: "Again done." }] },
 });
 
-/** What Cursor's `stop` hook sends with the tokens it reports, as the Cloud trial recorded them. */
+/** What Cursor's `stop` hook sends with the tokens it reports, in the shape Cursor sends them. */
 const TOKENS = {
   generation_id: "gen-1",
   model: "claude-opus-5-5-medium",
-  input_tokens: 543834,
-  output_tokens: 3556,
-  cache_read_tokens: 479529,
-  cache_write_tokens: 64289,
+  input_tokens: 512000,
+  output_tokens: 3500,
+  cache_read_tokens: 450000,
+  cache_write_tokens: 60000,
 };
 
 const AT = "2026-11-19T21:15:00.000Z";
@@ -103,10 +103,10 @@ describe("Cursor's token usage", () => {
       id: "gen-1",
       model: "claude-opus-5-5-medium",
       usage: {
-        input_tokens: 543834,
-        output_tokens: 3556,
-        cache_read_tokens: 479529,
-        cache_write_tokens: 64289,
+        input_tokens: 512000,
+        output_tokens: 3500,
+        cache_read_tokens: 450000,
+        cache_write_tokens: 60000,
       },
       offset: Buffer.byteLength(`${LINES.join("\n")}\n`),
     });
@@ -129,10 +129,10 @@ describe("Cursor's token usage", () => {
         model: "claude-opus-5-5",
         parameters: { reasoning_effort: "medium" },
         usage: {
-          input_tokens: 543834,
-          output_tokens: 3556,
-          cache_read_input_tokens: 479529,
-          cache_creation_input_tokens: 64289,
+          input_tokens: 512000,
+          output_tokens: 3500,
+          cache_read_input_tokens: 450000,
+          cache_creation_input_tokens: 60000,
         },
         ended_at: AT,
       } satisfies LlmCall,
@@ -175,7 +175,7 @@ describe("Cursor's token usage", () => {
     const { llm_calls } = normalize(compose());
     expect(llm_calls).toHaveLength(1);
     expect(llm_calls?.[0]?.id).toBe("gen-1");
-    expect(llm_calls?.[0]?.usage?.output_tokens).toBe(3560);
+    expect(llm_calls?.[0]?.usage?.output_tokens).toBe(3504);
   });
 
   it("places usage that does not say where the transcript ended after what is composed", () => {
