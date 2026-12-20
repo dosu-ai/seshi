@@ -3,14 +3,13 @@
  * turn of the last prompt before it; in a chunk, one before any prompt belongs to the turn the
  * chunk starts in. */
 
-import type { LlmCall, NormalizedRecord, NormalizedTranscript } from "@seshi/model";
+import { asTranscript } from "@seshi/formats";
+import { isJsonObject as isObject } from "@seshi/kit";
+import type { LlmCall, NormalizedRecord, NormalizedTranscript, TokenUsage } from "@seshi/model";
 import { findPrices } from "@seshi/model/pricing";
-import { USAGE_LINE, usageOf } from "./usage";
+import { USAGE_FIELDS, USAGE_LINE, usageOf } from "./usage";
 
 type Json = Record<string, unknown>;
-
-const isObject = (value: unknown): value is Json =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 interface UsageRow {
   /** How many prompts come before it in the transcript (or chunk). */
@@ -18,14 +17,16 @@ interface UsageRow {
   row: Json;
 }
 
-/** The transcript's usage lines, each with the number of prompts before it. A prompt is a user
- * line that is not a tool's result (`./results` adds those as user lines). */
-function usageRows(transcript: string): UsageRow[] {
-  if (!transcript.includes(USAGE_LINE)) return [];
+/** The transcript's usage lines, each with the number of prompts before it, and how many prompts
+ * it has. A prompt is a user line that is not a tool's result (`./results` adds those as user
+ * lines). */
+function usageRows(transcript: string): { rows: UsageRow[]; prompts: number } {
   const rows: UsageRow[] = [];
   let prompts = 0;
+  if (!transcript.includes(USAGE_LINE)) return { rows, prompts };
   for (const line of transcript.split("\n")) {
-    if (line.trim() === "") continue;
+    // Only usage lines and user lines count: the rest are not parsed.
+    if (!line.includes(USAGE_LINE) && !line.includes('"user"')) continue;
     let row: unknown;
     try {
       row = JSON.parse(line);
@@ -36,7 +37,7 @@ function usageRows(transcript: string): UsageRow[] {
     if (row.type === USAGE_LINE) rows.push({ prompts, row });
     else if (row.role === "user" && !isResult(row)) prompts++;
   }
-  return rows;
+  return { rows, prompts };
 }
 
 function isResult(row: Json): boolean {
@@ -62,6 +63,14 @@ export function cursorModel(name: string): { model: string; effort?: string } {
   return { model: name };
 }
 
+/** Each of Cursor's counts under the name `TokenUsage` gives it. */
+const TOKEN_NAMES = {
+  input_tokens: "input_tokens",
+  output_tokens: "output_tokens",
+  cache_read_tokens: "cache_read_input_tokens",
+  cache_write_tokens: "cache_creation_input_tokens",
+} as const satisfies Record<(typeof USAGE_FIELDS)[number], keyof TokenUsage>;
+
 function callOf(id: string, rows: readonly Json[]): LlmCall {
   const call: LlmCall = { id };
   const named = rows.map((r) => r.model).find((m) => typeof m === "string" && m !== "");
@@ -70,32 +79,24 @@ function callOf(id: string, rows: readonly Json[]): LlmCall {
     call.model = model;
     if (effort) call.parameters = { reasoning_effort: effort };
   }
-  // A turn Cursor ran more than one generation for (a `stop` hook's follow-up) adds them up.
-  const sum = (field: string) => {
-    let total: number | undefined;
-    for (const row of rows) {
-      const n = usageOf(row)?.[field as "input_tokens"];
-      if (n !== undefined) total = (total ?? 0) + n;
+  // A turn Cursor ran more than one generation for (a `stop` hook's follow-up) adds them up. As
+  // Cursor counts it: the cache reads and writes are in `input_tokens`.
+  const usage: TokenUsage = {};
+  for (const row of rows) {
+    const counts = usageOf(row) ?? {};
+    for (const field of USAGE_FIELDS) {
+      const n = counts[field];
+      if (n !== undefined) usage[TOKEN_NAMES[field]] = (usage[TOKEN_NAMES[field]] ?? 0) + n;
     }
-    return total;
-  };
-  const input = sum("input_tokens");
-  const output = sum("output_tokens");
-  const read = sum("cache_read_tokens");
-  const write = sum("cache_write_tokens");
-  call.usage = {
-    // As Cursor counts it: the cache reads and writes are in `input_tokens`.
-    ...(input !== undefined ? { input_tokens: input } : {}),
-    ...(output !== undefined ? { output_tokens: output } : {}),
-    ...(read !== undefined ? { cache_read_input_tokens: read } : {}),
-    ...(write !== undefined ? { cache_creation_input_tokens: write } : {}),
-  };
+  }
+  call.usage = usage;
   // When the turn's last generation ended.
-  const ends = rows
-    .map((r) => r.at)
-    .filter((a): a is string => typeof a === "string" && !Number.isNaN(Date.parse(a)));
-  const at = ends.sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1);
-  if (at) call.ended_at = at;
+  let ended: { at: string; ms: number } | undefined;
+  for (const { at } of rows) {
+    const ms = typeof at === "string" ? Date.parse(at) : Number.NaN;
+    if (!Number.isNaN(ms) && (!ended || ms > ended.ms)) ended = { at: at as string, ms };
+  }
+  if (ended) call.ended_at = ended.at;
   return call;
 }
 
@@ -105,19 +106,10 @@ export function withCursorUsage(
   result: NormalizedRecord[] | NormalizedTranscript,
   transcript: string,
 ): NormalizedRecord[] | NormalizedTranscript {
-  const rows = usageRows(transcript);
+  const { rows, prompts } = usageRows(transcript);
   if (rows.length === 0) return result;
-  const out: NormalizedTranscript = Array.isArray(result) ? { records: result } : result;
+  const out = asTranscript(result);
   const users = out.records.flatMap((r, i) => (r.role === "user" ? [i] : []));
-  const prompts = transcript.split("\n").filter((line) => {
-    if (!line.includes('"user"')) return false;
-    try {
-      const row = JSON.parse(line) as unknown;
-      return isObject(row) && row.role === "user" && !isResult(row);
-    } catch {
-      return false;
-    }
-  }).length;
   if (users.length !== prompts) return result;
   const byTurn = new Map<number, Json[]>();
   for (const { prompts: turn, row } of rows) {

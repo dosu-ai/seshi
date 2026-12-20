@@ -59,7 +59,7 @@ export function usageOf(object: Json): CursorUsage | undefined {
 }
 
 /** The size of the file at `path`, or undefined when it cannot be read. */
-function sizeOf(path: string | undefined): number | undefined {
+export function sizeOf(path: string | undefined): number | undefined {
   if (!path) return undefined;
   try {
     return statSync(path).size;
@@ -69,14 +69,17 @@ function sizeOf(path: string | undefined): number | undefined {
 }
 
 /** What a `stop` payload keeps, or undefined for one that says nothing of tokens (Cursor before
- * it sent them, or a generation with no usage). `transcript` is the session's agent transcript,
- * where the hook knows it. */
-export function keptUsage(payload: Json, transcript?: string): KeptUsage | undefined {
+ * it sent them, or a generation with no usage). `transcript` finds the session's agent transcript,
+ * where the hook knows it: it is asked only for a payload with tokens. */
+export function keptUsage(
+  payload: Json,
+  transcript?: string | (() => string | undefined),
+): KeptUsage | undefined {
   const usage = usageOf(payload);
   if (!usage) return undefined;
   const id = str(payload.generation_id);
   const model = str(payload.model);
-  const offset = sizeOf(transcript);
+  const offset = sizeOf(typeof transcript === "function" ? transcript() : transcript);
   return {
     v: 1,
     event: "stop",

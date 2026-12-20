@@ -144,8 +144,11 @@ function fromGrok(payload: unknown, host: CaptureHost): string | undefined {
 /** `stop`: the session, and what the generation used (`./usage`), kept beside it. */
 function stopHook(payload: unknown, host: CaptureHost): HookResult {
   const captured = capture(payload, false, host);
-  const transcript = captured.transcript_path ?? locateCursorTranscript(captured.session_id, host);
-  const entry = keptUsage(payloadObject(payload, AGENT), transcript);
+  // Looked for only when the payload has tokens to keep.
+  const entry = keptUsage(
+    payloadObject(payload, AGENT),
+    () => captured.transcript_path ?? locateCursorTranscript(captured.session_id, host),
+  );
   if (!entry) return { captures: [captured] };
   const { session_id, cwd } = captured;
   return {
