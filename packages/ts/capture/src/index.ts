@@ -8,11 +8,15 @@ export {
 } from "./files";
 export { type FoldersRead, readFolders } from "./folders";
 export {
+  HELD,
   type History,
+  heldOr,
   historyFacts,
+  judgedBy,
   keepHistory,
   type ScanCache,
   sessionHistory,
+  sharedLogHistory,
   withFound,
 } from "./history";
 export {
@@ -32,12 +36,18 @@ export {
 } from "./labels";
 export { type CapturePaths, captureDir, capturePaths } from "./paths";
 export {
+  deniedWhere,
   findRepo,
   gitRemotes,
   headBranch,
   parseRepoConfig,
+  placeKeys,
   placeOf,
+  placesFor,
   REPO_CONFIG,
+  type Released,
+  releaseHolds,
+  sessionPlaces,
 } from "./place";
 export {
   type CaptureRules,
@@ -46,6 +56,7 @@ export {
   type Decision,
   decide,
   folderRule,
+  goneFromRepo,
   type Level,
   normalizeRemote,
   type PathRule,
@@ -77,20 +88,33 @@ export {
   spoolCount,
 } from "./spool";
 export {
+  backfillSkips,
   type CaptureState,
   clearUploadScope,
+  type Denial,
+  denialOf,
   emptyState,
   endPause,
+  forgetBackfillsGone,
   freeze,
   installedCommand,
   isPaused,
+  keepPlaces,
+  keptPlaces,
   labelsOpen,
   MAX_PAUSES,
+  markExcluded,
   newSecret,
+  noteDenial,
   otherFolders,
+  PEER,
   type Problem,
   pauseWindows,
+  piAlias,
+  placesAgreeing,
   readState,
+  recordBackfillSkip,
+  repoOfKey,
   type SessionState,
   STATE_SCHEMA,
   StateUnreadable,
@@ -115,6 +139,8 @@ export {
 export {
   type FoundTranscript,
   HEAD_BYTES,
+  identifyFile,
+  identifyFiled,
   identifySafely,
   readHead,
   type SweepOptions,

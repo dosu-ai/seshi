@@ -89,6 +89,8 @@ export const keys = {
   token: (id: string) => `tokens/${assertTokenId(id)}.json`,
   source: (id: string) => `sources/${assertSourceId(id)}/`,
   checkpoint: (id: string) => `${keys.source(id)}checkpoint.json`,
+  repositoryHistory: (id: string, session: string) =>
+    `${keys.source(id)}repository-history/${recordKeyHash(session)}.json`,
   records: (kind: RecordKind, sourceId: string) => `${keys.source(sourceId)}${kind}/`,
   record: (kind: RecordKind, sourceId: string, at: string, idempotencyKey: string) =>
     `${keys.records(kind, sourceId)}${changeStamp(at)}-${recordKeyHash(idempotencyKey)}.json`,

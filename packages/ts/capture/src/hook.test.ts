@@ -16,9 +16,10 @@ import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runHook, shellWord } from "./hook";
 import { type CapturePaths, capturePaths } from "./paths";
+import { placeOf } from "./place";
 import { captureRules, excludeRule } from "./rules-cache";
 import { readSpool, spoolCount } from "./spool";
-import { updateState } from "./state";
+import { placeKey, updateState } from "./state";
 import { statusLine } from "./status";
 
 let dir: string;
@@ -462,6 +463,144 @@ describe("runHook (F9.1)", () => {
     expect(moved.skipped[0]?.decision).toMatchObject({ capture: false, level: "org" });
   });
 
+  it("records a session its worktree's checkout keeps out, with the repo and checkout it is in", async () => {
+    // A worktree elsewhere of ~/payroll, a folder its owner turned off.
+    const main = join(dir, "payroll");
+    const wt = join(dir, "wt");
+    mkdirSync(join(main, ".git", "worktrees", "wt"), { recursive: true });
+    writeFileSync(join(main, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "commondir"), "../..\n");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/wt\n");
+    mkdirSync(wt);
+    writeFileSync(join(wt, ".git"), `gitdir: ${join(main, ".git", "worktrees", "wt")}\n`);
+    cliConfig(`[[capture.paths]]\npath = "~/payroll"\ncapture = false\n`);
+    const out = await runHook({ agent, event: "Stop", payload: { id: "a", cwd: wt }, host, paths });
+    expect(out.skipped[0]?.decision).toMatchObject({ capture: false, level: "folder" });
+    expect(readSpool(paths).items.map((i) => i.entry)).toEqual([
+      expect.objectContaining({
+        kind: "seen",
+        session_id: "a",
+        cwd: wt,
+        denied: { [wt]: { key: placeKey(placeOf(wt)), path: main } },
+        places: { [wt]: placeKey(placeOf(wt)) },
+      }),
+    ]);
+  });
+
+  it("spools where a session's folder is when a rule keeps it out while it is in a repo", async () => {
+    // Refused by the org's list: recorded all the same, for the day its repo is gone.
+    const mine = join(dir, "mine");
+    mkdirSync(join(mine, ".git"), { recursive: true });
+    writeFileSync(join(mine, ".git", "HEAD"), "ref: refs/heads/main\n");
+    cliConfig(`[capture]\nremotes = ["github.com/acme"]\n`);
+    const out = await runHook({
+      agent,
+      event: "Stop",
+      payload: { id: "a", cwd: mine },
+      host,
+      paths,
+    });
+    expect(out.skipped[0]?.decision).toMatchObject({ capture: false, level: "org" });
+    const [seen] = readSpool(paths).items.map((i) => i.entry);
+    expect(seen).toMatchObject({
+      kind: "seen",
+      session_id: "a",
+      places: { [mine]: placeKey(placeOf(mine)) },
+    });
+    // An org rule is no denial of the repo's own.
+    expect(seen).not.toHaveProperty("denied");
+  });
+
+  it("spools nothing in a repo while capture is globally off", async () => {
+    // A `seen` entry starts no uploader: with capture off, nothing would take them in.
+    mkdirSync(join(dir, ".git"));
+    cliConfig("[capture]\nenabled = false\n");
+    const out = await runHook({
+      agent,
+      event: "Stop",
+      payload: { id: "a", cwd: dir, path: "/t/a.jsonl" },
+      host,
+      paths,
+    });
+    expect(out.skipped[0]?.decision.level).toBe("global");
+    expect(readSpool(paths).items).toEqual([]);
+  });
+
+  it("spools nothing in a repo while capture is globally off, whatever rule decides", async () => {
+    const app = join(dir, "app");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    writeFileSync(join(app, ".git", "HEAD"), "ref: refs/heads/main\n");
+    cliConfig(`[capture]\nenabled = false\n\n[[capture.paths]]\npath = "~/app"\ncapture = false\n`);
+    const stop = () =>
+      runHook({ agent, event: "Stop", payload: { id: "a", cwd: app }, host, paths });
+    expect((await stop()).skipped[0]?.decision.level).toBe("folder");
+    expect(readSpool(paths).items).toEqual([]);
+    // An entry of the exclude list is recorded all the same: it keeps the session out for good.
+    cliConfig(`[capture]\nenabled = false\nexclude = ["~/app"]\n`);
+    expect((await stop()).skipped[0]?.decision.level).toBe("org");
+    expect(readSpool(paths).items.map((i) => i.entry)).toEqual([
+      expect.objectContaining({
+        kind: "seen",
+        excluded: expect.objectContaining({ entry: "~/app" }),
+        places: { [app]: placeKey(placeOf(app)) },
+      }),
+    ]);
+  });
+
+  it("records a skip in a folder turned on while capture is globally off, and holds it once the repo goes", async () => {
+    const app = join(dir, "optin", "app");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    writeFileSync(join(app, ".git", "HEAD"), "ref: refs/heads/main\n");
+    cliConfig(
+      `[capture]\nenabled = false\n\n[[capture.paths]]\npath = "~/optin"\ncapture = true\n`,
+    );
+    await updateState(paths, (s) => {
+      s.sessions["fake:a"] = { agent: "fake", session_id: "a", first_seen: "x", toggle: "off" };
+    });
+    const stop = () =>
+      runHook({ agent, event: "Stop", payload: { id: "a", cwd: app }, host, paths });
+    expect((await stop()).skipped[0]?.decision.level).toBe("session");
+    const [seen] = readSpool(paths).items.map((i) => i.entry);
+    expect(seen).toMatchObject({ kind: "seen", places: { [app]: placeKey(placeOf(app)) } });
+    // As the uploader records it. Turned back on once the repo is gone, it's held.
+    const places = seen?.kind === "seen" ? seen.places : undefined;
+    await updateState(paths, (s) => {
+      s.sessions["fake:a"] = {
+        agent: "fake",
+        session_id: "a",
+        first_seen: "x",
+        cwd: app,
+        toggle: "on",
+        ...(places ? { places } : {}),
+      };
+    });
+    rmSync(join(app, ".git"), { recursive: true, force: true });
+    expect((await stop()).skipped[0]?.decision).toMatchObject({ capture: false, level: "unknown" });
+  });
+
+  it("holds a session captured in a repo once the repo goes, though capture was off between", async () => {
+    const app = join(dir, "app");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    writeFileSync(join(app, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const stop = () =>
+      runHook({ agent, event: "Stop", payload: { id: "a", cwd: app }, host, paths });
+    await stop();
+    const [captured] = readSpool(paths).items.map((i) => i.entry);
+    expect(captured).toMatchObject({ kind: "capture", places: { [app]: placeKey(placeOf(app)) } });
+    // As the uploader records it.
+    const places = captured?.kind === "capture" ? captured.places : undefined;
+    await updateState(paths, (s) => {
+      s.sessions["fake:a"] = { agent: "fake", session_id: "a", first_seen: "x", cwd: app, places };
+    });
+    cliConfig("[capture]\nenabled = false\n");
+    expect((await stop()).skipped[0]?.decision.level).toBe("global");
+    expect(spoolCount(paths)).toBe(1);
+    rmSync(join(app, ".git"), { recursive: true, force: true });
+    cliConfig("[capture]\nenabled = true\n");
+    const held = (await stop()).skipped[0]?.decision;
+    expect(held).toMatchObject({ capture: false, level: "unknown" });
+    expect(held?.reason).toContain(`${app} is gone or no longer in the repo seshi first saw it in`);
+  });
   it("skips a subagent of a session turned off, unless the subagent is turned on itself", async () => {
     await updateState(paths, (s) => {
       s.sessions["fake:main1"] = {
@@ -491,6 +630,37 @@ describe("runHook (F9.1)", () => {
     });
     const own = await runHook({ agent, event: "SubagentStop", payload, host, paths });
     expect(own.spooled.map((c) => c.session_id)).toEqual(["agent-abc"]);
+  });
+
+  it("looks for no moved pi or Oh My Pi log while it judges a session", async () => {
+    // Oh My Pi gives a hook at shutdown little time; looking reads every folder of its sessions.
+    const looked: string[] = [];
+    const pi: CaptureAgent = {
+      ...agent,
+      name: "pi",
+      locate: (id) => {
+        looked.push(id);
+        return undefined;
+      },
+    };
+    await updateState(paths, (s) => {
+      s.sessions["pi:sub"] = {
+        agent: "pi",
+        session_id: "sub",
+        parent_session_id: "main",
+        first_seen: "x",
+      };
+      s.sessions["pi:main"] = { agent: "pi", session_id: "main", first_seen: "x" };
+    });
+    const ran = await runHook({
+      agent: pi,
+      event: "Stop",
+      payload: { id: "sub", cwd: dir },
+      host,
+      paths,
+    });
+    expect(ran.spooled.map((c) => c.session_id)).toEqual(["sub"]);
+    expect(looked).toEqual([]);
   });
 
   it("uses the folder a session was seen in before, when the payload has none", async () => {

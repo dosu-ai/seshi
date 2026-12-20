@@ -64,7 +64,7 @@ export interface Redaction {
 export interface DoctorDeps {
   now(): Date;
   state(): CaptureState;
-  judge(state: CaptureState, agent: string, entry: SessionState | undefined): Decision;
+  judge(state: CaptureState, agent: string, id: string, entry: SessionState | undefined): Decision;
   /** What is wrong with the labels the CLI config and the session's repo config give. */
   labelProblems?(entry: SessionState | undefined): string[];
   agent(name: string): AgentInfo | undefined;

@@ -100,7 +100,7 @@ By default, both roles run in the same process, which suits single-container dep
 |---|---|---|
 | `heartbeat` | `worker.heartbeat_interval` (`1m`) | Writes `worker/heartbeat.json` with the active worker identity, start time, and each job's last run and error. |
 | `retention` | `6h` | Prunes drop records, failure records, and source health daily counters older than `[records]` retention settings. |
-| `source:<id>` | Source's `interval` | Polls an external source from its checkpoint: Datadog LLM Observability (`type = "datadog"`, [datadog.md](datadog.md)), an object-storage bucket (`type = "s3"`, [s3-sync.md](s3-sync.md)), or Cursor Cloud Agents (`type = "cursor-cloud"`, [cursor-cloud.md](cursor-cloud.md)). |
+| `source:<id>` | Source's `interval` | Polls an external source from its checkpoint: Datadog LLM Observability (`type = "datadog"`, [datadog.md](datadog.md)), an object-storage bucket (`type = "s3"`, [s3-sync.md](s3-sync.md)), Cursor Cloud Agents (`type = "cursor-cloud"`, [cursor-cloud.md](cursor-cloud.md)), or Devin's ACP endpoint (`type = "devin-cloud"`, [devin-cloud.md](devin-cloud.md)). |
 | `assembler` | `worker.assembly_interval` (`30s`) | Publishes OTLP and Datadog sessions whose spans have been quiet for the source's `quiet_period` (based on pending markers). Backlog equals the count of waiting sessions. |
 | `sweep` | `1d` and worker startup | Deletes trace objects older than 1 hour that no session metadata references (leftovers from interrupted redaction backfills, replacements, or publishes; [redaction.md](redaction.md#trying-and-applying-rules)). |
 
@@ -162,10 +162,11 @@ A **source** is any ingestion path other than `POST /v1/sessions` (which uses th
 
 | `type` | Ingestion method | Guide |
 |---|---|---|
-| `otlp` | **Push:** OpenTelemetry GenAI spans via `POST /otlp/v1/traces` and Claude Code events via `POST /otlp/v1/logs` (Claude Console destination, Claude Code, or any OTLP/HTTP exporter), assembled into sessions. | [otlp.md](otlp.md) |
+| `otlp` | **Push:** OpenTelemetry GenAI spans via `POST /otlp/v1/traces` and Claude Code and Devin CLI events via `POST /otlp/v1/logs` (Claude Console destination, Claude Code, or any OTLP/HTTP exporter), assembled into sessions. | [otlp.md](otlp.md) |
 | `datadog` | **Poll:** Datadog LLM Observability Export API for turns published by Datadog Trajectory. | [datadog.md](datadog.md) |
 | `s3` | **Poll:** Transcripts written to a bucket by external systems (evaluation harnesses, ATIF exports, sandboxes). | [s3-sync.md](s3-sync.md) |
 | `cursor-cloud` | **Poll:** Cursor Cloud Agents API for each Cursor Cloud agent run. | [cursor-cloud.md](cursor-cloud.md) |
+| `devin-cloud` | **Poll:** Devin's ACP endpoint for each Devin Cloud session a member started. | [devin-cloud.md](devin-cloud.md) |
 
 You can add, modify, or remove sources without restarting `seshi serve`. Edit the configuration file or a drop-in under `seshi.d/` and trigger a reload with `SIGHUP` or `POST /v1/admin/reload` ([config.md](config.md#reloading)). Unchanged sources continue running and retain their checkpoints.
 
@@ -417,7 +418,7 @@ The formal API contract is defined in [`spec/openapi.yaml`](../spec/openapi.yaml
 | `GET /v1/capture/rules` | Returns the org's exclude and tool-call redaction lists (`{schema: "seshi/capture-rules/1", exclude: [...], redact_tool_calls: [...]}`) with blank lines and `#` comments stripped ([config.md](config.md#the-orgs-exclude-list-capture-exclude), [capture.md](capture.md#the-orgs-exclude-list-on-a-laptop)). Any signed-in caller. Supports `ETag` / `If-None-Match` (`304`); updates immediately on reload. Older servers return `404`, which laptops treat as empty lists. |
 | `GET /v1/sessions/:format/:session_id/reviews?owner` | Returns model review outcomes per stored write (other owners require `sessions:read`): full audit records for admins, or `{n, at, content_hash, decision}` for non-admin readers. |
 | `POST /otlp/v1/traces` | OTLP/HTTP trace ingestion (`ExportTraceServiceRequest`, protobuf or JSON) authenticated with a source's service token. Uses `google.rpc.Status` errors ([otlp.md](otlp.md)). |
-| `POST /otlp/v1/logs` | OTLP/HTTP log ingestion for Claude Code events (`ExportLogsServiceRequest`), using the same auth and error format as `/otlp/v1/traces` ([otlp.md](otlp.md#set-up-claude-code)). |
+| `POST /otlp/v1/logs` | OTLP/HTTP log ingestion for Claude Code and Devin CLI events (`ExportLogsServiceRequest`), using the same auth and error format as `/otlp/v1/traces` ([otlp.md](otlp.md#set-up-claude-code)). |
 | `POST /otlp/v1/metrics` | Accepts and drops metrics so exporters pointing all signals at one endpoint do not fail. |
 | `GET /v1/search?q&owner&agent&repo&branch&source&since&until&sort&limit&matches&cursor` | Full-text search across readable sessions ([search.md](search.md)). Without the `search` scope, restricted to caller's own sessions (`403` for other `owner=` values). Returns `{query, total, results: [{owner, format, session_id, …, score, hits, matches: [{content_hash, event_index, role, snippet, highlights}]}], cursor?, index}`. Returns `400 bad_query`, `404 search_disabled`, or `503 index_building`. |
 | `POST /v1/sql` | Executes one read-only `SELECT` (`{sql, since?, until?, max_rows?, as?, own_only?}`) over `sessions`, `events`, and `llm_calls` in the index engine's dialect ([search.md](search.md#sql)). Requires `sql` scope. Service tokens may pass `as` and `own_only` ([search.md](search.md#a-service-asking-as-a-member-as)); others receive `403`. Returns `400` (`sql_refused` with `at`, `sql_error`, `sql_timeout`, `sql_memory`, `sql_runtime`), `404 search_disabled`, `429 sql_busy`, `501 sql_unavailable`, or `503 index_unavailable`. |
@@ -456,7 +457,7 @@ Submits a transcript (or chunk) for ingestion under source ID `upload`.
 ```jsonc
 {
   "format": "claude-code",          // Transcript format: antigravity, claude-code, codex, copilot-cli, cursor, devin,
-                                    // droid, opencode, pi, gemini-cli, datadog-trajectory, atif, or trajectory (trajectory-v1)
+                                    // droid, grok, opencode, pi, gemini-cli, datadog-trajectory, atif, or trajectory (trajectory-v1)
   "session_id": "…",
   "transcript": "…",                // Raw native log contents
   "encoding": "jsonl",              // "jsonl" or "json" (OpenCode exports, ATIF)

@@ -11,13 +11,21 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CaptureAgent, CaptureHost } from "@seshi/kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { keepHistory, type ScanCache, scannedBytes, sessionHistory, withFound } from "./history";
+import {
+  keepHistory,
+  type ScanCache,
+  scannedBytes,
+  sessionHistory,
+  sharedLogHistory,
+  withFound,
+} from "./history";
 import { emptyState, type SessionState } from "./state";
 
 /** Run once, just before the next file is opened. */
@@ -65,11 +73,17 @@ const agent = {
   identify: (_path: string, head: string) => {
     const first = head.split("\n")[0];
     if (!first) return null;
-    const row = JSON.parse(first) as { id: string; cwd?: string; parent?: string };
+    const row = JSON.parse(first) as {
+      id: string;
+      cwd?: string;
+      parent?: string;
+      parentFile?: string;
+    };
     return {
       session_id: row.id,
       ...(row.cwd ? { cwd: row.cwd } : {}),
       ...(row.parent ? { parent_session_id: row.parent } : {}),
+      ...(row.parentFile ? { parent_path: row.parentFile } : {}),
     };
   },
   locate: (id: string) => {
@@ -96,6 +110,68 @@ const entry = (id: string, more: Partial<SessionState> = {}): SessionState => ({
 });
 
 describe("sessionHistory", () => {
+  it("holds only the entries a decision reads: its own, its parents', theirs under pi's other name", () => {
+    write(logOf("mom"), [{ id: "mom", cwd: "/app" }]);
+    const state = emptyState();
+    const as = (name: string, s: SessionState) => ({ ...s, agent: name });
+    for (const name of ["fake", "pi", "omp"]) {
+      state.sessions[`${name}:mom`] = as(name, entry("mom", { path: logOf("mom") }));
+      state.sessions[`${name}:other`] = as(name, entry("other"));
+    }
+    const kid = entry("kid", { parent_session_id: "mom" });
+    const keys = (name: string) =>
+      Object.keys(
+        sessionHistory({ ...agent, name }, host, state, as(name, kid), undefined).state.sessions,
+      ).sort();
+    expect(keys("fake")).toEqual(["fake:kid", "fake:mom"]);
+    expect(keys("pi")).toEqual(["omp:mom", "pi:kid", "pi:mom"]);
+  });
+
+  it("takes a parent named by id from pi's other name's log only in a folder both share", () => {
+    const at = (...parts: string[]) => join(dir, ...parts);
+    mkdirSync(at("omp", "root"), { recursive: true });
+    mkdirSync(at("pi"));
+    write(at("pi", "root.jsonl"), [{ id: "root", cwd: "/a" }]);
+    // Another log with its id, in Oh My Pi's own folder.
+    write(at("omp", "root.jsonl"), [{ id: "root", cwd: "/b" }]);
+    const omp = {
+      ...agent,
+      name: "omp",
+      locate: (id: string) => at("omp", `${id}.jsonl`),
+    } as CaptureAgent;
+    const state = emptyState();
+    state.sessions["pi:root"] = {
+      ...entry("root", { cwd: "/a", path: at("pi", "root.jsonl"), toggle: "off" }),
+      agent: "pi",
+    };
+    const parentOf = (kid: string, locate: boolean) => {
+      write(kid, [{ id: "kid", cwd: "/b", parent: "root" }]);
+      const history = sharedLogHistory(omp, host, state, entry("kid"), { path: kid, locate });
+      return history?.state.sessions["omp:root"]?.path;
+    };
+    expect(parentOf(at("omp", "root", "kid.jsonl"), true)).toBe(at("omp", "root.jsonl"));
+    expect(parentOf(at("omp", "root", "kid.jsonl"), false)).toBeUndefined();
+    // Beside it, in a folder both share, recorded there through a link too.
+    expect(parentOf(at("pi", "kid.jsonl"), false)).toBe(at("pi", "root.jsonl"));
+    symlinkSync(at("pi"), at("link"));
+    state.sessions["pi:root"].path = at("link", "root.jsonl");
+    expect(parentOf(at("pi", "kid.jsonl"), false)).toBe(at("link", "root.jsonl"));
+  });
+
+  it("looks for no log that is not where the state has it, unless asked to", () => {
+    const locate = vi.fn(agent.locate);
+    const pi = { ...agent, name: "pi", locate } as CaptureAgent;
+    const gone = (id: string) => join(dir, "gone", `${id}.jsonl`);
+    const state = emptyState();
+    state.sessions["pi:mom"] = { ...entry("mom", { path: gone("mom") }), agent: "pi" };
+    const kid = { ...entry("kid", { parent_session_id: "mom", path: gone("kid") }), agent: "pi" };
+    sharedLogHistory(pi, host, state, kid, { locate: false });
+    expect(locate).not.toHaveBeenCalled();
+    // Its own log and its parent's.
+    sharedLogHistory(pi, host, state, kid);
+    expect(locate).toHaveBeenCalledTimes(2);
+  });
+
   it("reads a parent's log where it is now, when the file it was recorded at has moved", () => {
     write(logOf("mom"), [
       { id: "mom", cwd: "/app" },
@@ -110,6 +186,23 @@ describe("sessionHistory", () => {
     const history = sessionHistory(agent, host, state, kid, undefined);
     expect(history.state.sessions["fake:mom"]?.folders).toContain("/clients");
     expect(history.parents.get("fake:mom")?.folders_read?.path).toBe(logOf("mom"));
+  });
+
+  it("reads each parent at the file its child's log names, where it cannot be found by id", () => {
+    // Named for their agent, not their id, as an Oh My Pi subagent's file is.
+    const child = join(dir, "root", "explore.jsonl");
+    const grandchild = join(dir, "root", "explore", "deeper.jsonl");
+    mkdirSync(join(dir, "root", "explore"), { recursive: true });
+    write(logOf("root"), [{ id: "root", cwd: "/app" }]);
+    write(child, [{ id: "child", cwd: "/app", parent: "root", parentFile: logOf("root") }]);
+    write(grandchild, [{ id: "grandchild", cwd: "/app", parent: "child", parentFile: child }]);
+    const state = emptyState();
+    state.sessions["fake:root"] = entry("root", { cwd: "/app", toggle: "off" });
+    const history = sessionHistory(agent, host, state, entry("grandchild"), grandchild);
+    expect(history.unreadable).toBe(false);
+    expect(history.session.parent_session_id).toBe("child");
+    expect(history.state.sessions["fake:child"]).toMatchObject({ parent_session_id: "root" });
+    expect(history.state.sessions["fake:root"]?.toggle).toBe("off");
   });
 
   it("judges a session by the folder a known parent's log says it started in", () => {

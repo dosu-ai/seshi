@@ -20,7 +20,7 @@ Seshi is the easiest way for teams to create a secure shared session store for b
 ## Why Seshi?
 
 - **One format for every coding agent.** Capture sessions from Claude Code, Codex, Grok Build,
-  OpenCode, pi, Gemini CLI, and Datadog Trajectory ([supported agents](#supported-agents)). Normalize everything into a common format and
+  OpenCode, pi, Oh My Pi, Gemini CLI, and Datadog Trajectory ([supported agents](#supported-agents)). Normalize everything into a common format and
   export as OpenTelemetry spans or ATIF. Extend support with
   [your own integrations](integrations).
 - **Local and cloud agents.** Collect sessions from developer machines, cloud sandboxes, and eval
@@ -178,14 +178,16 @@ reference at [docs.dosu.dev/seshi](https://docs.dosu.dev/seshi/).
 | Factory Droid CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
 | Grok Build editor (formerly Cursor) | ✓ | Status bar extension | `/session-capture`, or a click on the status bar | ✓ |
 | Grok Build CLI (formerly Cursor CLI) | ✓ | Status line | `/session-capture` | ✓ |
+| xAI's grok CLI (preview) | ✓ | Status line | `/session-capture` | ✓ |
 | OpenCode (1.x and 2.x) | ✓ | Beside the prompt; a notice when the session starts | `/session-capture` | ✓ |
 | pi | ✓ | Footer | `/session-capture` | ✓ |
-| Oh My Pi, OpenClaw | — | — | — | ✓ |
+| Oh My Pi (preview) | ✓ | Footer | `/session-capture` | ✓ |
+| OpenClaw | — | — | — | ✓ |
 | Gemini CLI (its JSONL log since v0.39, and the JSON before) | — | — | — | ✓ |
-| Devin Cloud | — | — | — | — |
 
 Grok Build is Cursor's new name. Its editor and CLI keep their settings in `~/.cursor`, which is
-where seshi installs its hooks. seshi does not capture Grok Build's `grok` terminal app yet.
+where seshi installs their hooks. The grok CLI is a separate program, xAI's `grok` command, and
+keeps its own in `~/.grok`.
 
 ### Cloud and managed agents
 
@@ -195,6 +197,7 @@ where seshi installs its hooks. seshi does not capture Grok Build's `grok` termi
 | The CLIs above that seshi captures, in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, [seshi's GitHub Action or an upload step in CI](docs/ci.md), or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
 | Any agent that writes OpenTelemetry GenAI spans | ✓ | The [OTLP endpoint](docs/otlp.md) |
 | Cursor Cloud Agents | ✓ | A [Cursor Cloud source](docs/cursor-cloud.md) polls Cursor's Cloud Agents API with a Cursor API key |
+| Devin Cloud | ✓ | A [Devin Cloud source](docs/devin-cloud.md) per member replays their sessions through Devin's ACP endpoint with their personal access token |
 | Codex cloud, GitHub Copilot coding agent | — | |
 
 A new agent is an [integration](integrations).
@@ -203,7 +206,7 @@ A new agent is an [integration](integrations).
 
 - [x] Cursor Cloud Agents through Cursor's API (F7, [docs](docs/cursor-cloud.md))
 - [x] Tool results in Grok Build transcripts (from `postToolUse`)
-- [ ] Devin Cloud sync: a source that pulls Devin cloud sessions through Devin's API
+- [x] Devin Cloud sessions through Devin's ACP endpoint ([docs](docs/devin-cloud.md))
 - [x] A Python SDK for the seshi API ([`packages/py/client`](packages/py/client), [docs](docs/client.md#python-seshi))
 - [ ] Publishing the Grok Build status bar extension on Open VSX (it is built and attached to each
       release)

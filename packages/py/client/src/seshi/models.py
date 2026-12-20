@@ -37,8 +37,10 @@ Format = Literal[
     "cursor",
     "devin",
     "droid",
+    "grok",
     "opencode",
     "pi",
+    "omp",
     "gemini-cli",
     "atif",
     "datadog-trajectory",
@@ -63,7 +65,16 @@ Scope = Literal[
 TokenKind = Literal["org", "admin", "device", "service", "invite"]
 OwnerBasis = Literal["verified", "claimed", "service"]
 CallerKind = Literal["person", "device", "service", "admin", "static", "local"]
-SourceKind = Literal["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "claude-compliance"]
+SourceKind = Literal[
+    "upload",
+    "hook",
+    "otlp",
+    "datadog",
+    "s3",
+    "cursor-cloud",
+    "devin-cloud",
+    "claude-compliance",
+]
 RenderFormat = Literal["seshi", "letta", "otlp", "atif"]
 """How a trace is returned: `seshi` (`Trace`), `letta` (`LettaTrace`), `otlp` (`OtlpTrace`) or
 `atif` (`AtifDocument`)."""
