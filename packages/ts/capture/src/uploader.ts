@@ -58,7 +58,7 @@ import {
 } from "./rules";
 import { captureRules, compileExcludes, type RulesSnapshot } from "./rules-cache";
 import { type HoldWord, RetractRefused, type SessionSink, SignInNeeded } from "./sink";
-import { readSpool, removeSpool, type SpoolEntry } from "./spool";
+import { readSpool, removeSpool, type SpoolEntry, spoolEntryMs } from "./spool";
 import {
   addDenials,
   type CaptureState,
@@ -660,6 +660,9 @@ export class Uploader {
   private readonly rebuildsPerPass: number;
   private readonly random: () => number;
   private rebuildsLeft = 0;
+  /** When the oldest work entry this pass took was spooled: its wait began then, not when the
+   * pass took it. */
+  private takenSinceMs?: number;
   private nextStaleCheck = 0;
   private readonly idleMs: number;
   private readonly retryWindowMs: number;
@@ -785,6 +788,7 @@ export class Uploader {
       failed: 0,
       queued: 0,
     };
+    this.takenSinceMs = undefined;
     summary.taken = await this.takeSpool();
     this.rebuildsLeft = this.rebuildsPerPass;
     let snapshot = await this.rulesOf();
@@ -1042,6 +1046,12 @@ export class Uploader {
       }
     });
     removeSpool(this.paths, [...items.map((i) => i.name), ...unreadable]);
+    for (const { name } of items) {
+      const ms = spoolEntryMs(name);
+      if (ms !== undefined && (this.takenSinceMs === undefined || ms < this.takenSinceMs)) {
+        this.takenSinceMs = ms;
+      }
+    }
     return items.length;
   }
 
@@ -2434,6 +2444,14 @@ export class Uploader {
         ...(target ? { target } : {}),
         ...(held.length > 0 ? { held } : {}),
       };
+      // Date the backlog, not the last attempt: a retry in backoff is still waiting. A hook
+      // entry taken this pass has waited since it was spooled. Older state starts the clock
+      // here, since last_run need not change on an idle pass.
+      if (summary.queued > 0) {
+        const taken = this.takenSinceMs;
+        uploader.queued_since ??=
+          taken !== undefined && taken < Date.parse(now) ? new Date(taken).toISOString() : now;
+      } else delete uploader.queued_since;
       const same =
         JSON.stringify({ ...uploader, last_run: undefined }) ===
           JSON.stringify({ ...state.uploader, last_run: undefined }) &&

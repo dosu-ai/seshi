@@ -750,6 +750,12 @@ describe("the token API (X5.9, X5.11)", () => {
     expect(await bad({ kind: "device" })).toBe(400);
     expect(await bad({ kind: "service", service: "nope", scopes: ["sessions:write"] })).toBe(400);
     expect(await bad({ kind: "admin", owner: "x", expires_at: "yesterday" })).toBe(400);
+    // Not the start of 2099, nor a time in whatever zone the server is in.
+    for (const expires of ["2099", "2099-01-01T10:00:00"]) {
+      expect(await bad({ kind: "admin", owner: "x", expires_at: expires }), expires).toBe(400);
+    }
+    // A time with its offset is taken.
+    expect(await bad({ kind: "admin", owner: "x", expires_at: "2099-01-01T10:00:00Z" })).toBe(201);
     expect(await bad({ kind: "admin", owner: "x", scopes: "all" })).toBe(400);
   });
 });

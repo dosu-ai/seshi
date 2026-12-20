@@ -102,9 +102,11 @@ export {
   duration,
   formatBytes,
   formatDuration,
+  LAST_TIME,
   parseBytes,
   parseDuration,
   parseTime,
+  parseTimeOrAge,
 } from "./units";
 
 import { toJSONSchema } from "zod";

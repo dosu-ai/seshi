@@ -1,4 +1,5 @@
 import { OwnerAliases } from "@seshi/auth";
+import { parseTime } from "@seshi/config";
 import {
   type AllChangesPage,
   DEFAULT_SEARCH_MAX_CHARS,
@@ -146,8 +147,12 @@ function text(value: unknown, name: string): string | undefined {
 function time(value: unknown, name: string): number | undefined {
   const raw = text(value, name);
   if (raw === undefined) return undefined;
-  const ms = Date.parse(raw);
-  if (!Number.isFinite(ms)) throw new SearchQueryError(`${name} must be an RFC 3339 time`);
+  const ms = parseTime(raw);
+  if (ms === undefined) {
+    throw new SearchQueryError(
+      `${name} must be a date (2026-11-01) or a time with its offset (2026-11-01T10:00:00Z)`,
+    );
+  }
   return ms;
 }
 

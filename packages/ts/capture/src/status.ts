@@ -1,4 +1,5 @@
 import type { Decision } from "./rules";
+import type { SpoolSummary } from "./spool";
 import type { CaptureState, SessionState } from "./state";
 
 export interface StatusProblem {
@@ -15,14 +16,18 @@ export interface StatusLineInput {
   /** The state file; undefined when it cannot be read. */
   state: CaptureState | undefined;
   decision: Decision;
-  spooled: number;
+  spool: SpoolSummary;
+  now: Date;
   session?: string;
 }
 
 export const MAX_PROBLEMS = 2;
 
+/** Give normal turns time to upload. Show the full count once either queue has waited this long. */
+export const QUEUE_DELAY_MS = 5 * 60 * 1000;
+
 export function statusLine(input: StatusLineInput): StatusLine {
-  const { state, decision } = input;
+  const { state, decision, spool, now } = input;
   const problems: StatusProblem[] = [];
   if (!state) {
     return { capturing: false, problems: [{ text: "state unreadable", kind: "error" }] };
@@ -33,8 +38,17 @@ export function statusLine(input: StatusLineInput): StatusLine {
   if (state.problems?.upload) problems.push({ text: "upload failing", kind: "error" });
   const session = input.session ? state.sessions[input.session] : undefined;
   if (session?.retract === "failed") problems.push({ text: "retraction refused", kind: "error" });
-  const queued = (state.uploader?.queued ?? 0) + input.spooled;
-  if (queued > 0) problems.push({ text: `${queued} queued`, kind: "progress" });
+  const cutoff = now.getTime() - QUEUE_DELAY_MS;
+  const queued = state.uploader?.queued ?? 0;
+  // State from before queued_since: the last run that wrote the count dates it, so a backlog
+  // left by an uploader that is not running still shows.
+  const since = state.uploader?.queued_since ?? state.uploader?.last_run;
+  if (
+    (spool.count > 0 && spool.oldestMs !== undefined && spool.oldestMs <= cutoff) ||
+    (queued > 0 && since && Date.parse(since) <= cutoff)
+  ) {
+    problems.push({ text: `${queued + spool.count} queued`, kind: "progress" });
+  }
   return { capturing: decision.capture, problems: problems.slice(0, MAX_PROBLEMS) };
 }
 

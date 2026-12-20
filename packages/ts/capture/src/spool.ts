@@ -8,6 +8,7 @@ import type { Denial } from "./state";
 export const SPOOL_VERSION = 1;
 
 const NO_WORK_SUFFIX = ".wake.json";
+const TIME_WIDTH = 14;
 
 export type SpoolEntry =
   | {
@@ -74,7 +75,7 @@ export interface SpoolItem {
 
 export function appendSpool(paths: CapturePaths, entry: SpoolEntry, now: Date = new Date()): void {
   ensurePrivateDir(paths.spool);
-  const name = `${now.getTime().toString().padStart(14, "0")}-${randomBytes(6).toString("hex")}`;
+  const name = `${now.getTime().toString().padStart(TIME_WIDTH, "0")}-${randomBytes(6).toString("hex")}`;
   const temp = join(paths.spool, `.${name}.tmp`);
   writeFileSync(temp, JSON.stringify(entry), { mode: 0o600 });
   const noWork = entry.kind === "wake" || entry.kind === "seen" || entry.kind === "paused";
@@ -104,16 +105,43 @@ export function readSpool(paths: CapturePaths): { items: SpoolItem[]; unreadable
   return { items, unreadable };
 }
 
-/** How many entries with work in them are waiting (the status line's queue), without reading
- * them. */
-export function spoolCount(paths: CapturePaths): number {
+/** When appendSpool wrote a work entry, from its name; undefined for a wake (no work) or a
+ * name it did not write. */
+export function spoolEntryMs(name: string): number | undefined {
+  if (name.endsWith(NO_WORK_SUFFIX)) return undefined;
+  const stamp = SPOOL_STAMP.exec(name);
+  return stamp ? Number(stamp[1]) : undefined;
+}
+
+const SPOOL_STAMP = new RegExp(`^(\\d{${TIME_WIDTH}})-`);
+
+export interface SpoolSummary {
+  count: number;
+  oldestMs?: number;
+}
+
+/** Work waiting for the uploader, from filenames alone. An unrecognised name still counts,
+ * but only the millisecond prefix from appendSpool tells us how long it has waited. */
+export function spoolSummary(paths: CapturePaths): SpoolSummary {
+  let names: string[];
   try {
-    return readdirSync(paths.spool).filter(
-      (n) => n.endsWith(".json") && !n.endsWith(NO_WORK_SUFFIX) && !n.startsWith("."),
-    ).length;
+    names = readdirSync(paths.spool);
   } catch {
-    return 0;
+    return { count: 0 };
   }
+  const summary: SpoolSummary = { count: 0 };
+  for (const name of names) {
+    if (!name.endsWith(".json") || name.endsWith(NO_WORK_SUFFIX) || name.startsWith(".")) continue;
+    summary.count++;
+    const ms = spoolEntryMs(name);
+    if (ms === undefined) continue;
+    if (summary.oldestMs === undefined || ms < summary.oldestMs) summary.oldestMs = ms;
+  }
+  return summary;
+}
+
+export function spoolCount(paths: CapturePaths): number {
+  return spoolSummary(paths).count;
 }
 
 export function removeSpool(paths: CapturePaths, names: readonly string[]): void {
