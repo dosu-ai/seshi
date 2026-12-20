@@ -113,7 +113,9 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       first_seen: now.toISOString(),
     };
     const parent = entry.parent_session_id ?? capture.parent_session_id;
-    // pi's and Oh My Pi's by their logs too, as the status line and uploads judge them.
+    // pi's and Oh My Pi's by their logs too, as the status line and uploads judge them. Without
+    // looking for logs that moved (`locate` reads every folder of the agent's sessions): Oh My Pi
+    // gives a hook at shutdown little time, and the uploader looks for them before it sends.
     const {
       state: view,
       session: subject,
@@ -124,7 +126,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       state,
       known,
       parent === undefined ? entry : { ...entry, parent_session_id: parent },
-      { path: capture.transcript_path },
+      { path: capture.transcript_path, locate: false },
     );
     const place = placeOf(cwd);
     const decision = decide(

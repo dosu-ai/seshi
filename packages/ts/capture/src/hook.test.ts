@@ -493,6 +493,37 @@ describe("runHook (F9.1)", () => {
     expect(own.spooled.map((c) => c.session_id)).toEqual(["agent-abc"]);
   });
 
+  it("looks for no moved pi or Oh My Pi log while it judges a session", async () => {
+    // Oh My Pi gives a hook at shutdown little time; looking reads every folder of its sessions.
+    const looked: string[] = [];
+    const pi: CaptureAgent = {
+      ...agent,
+      name: "pi",
+      locate: (id) => {
+        looked.push(id);
+        return undefined;
+      },
+    };
+    await updateState(paths, (s) => {
+      s.sessions["pi:sub"] = {
+        agent: "pi",
+        session_id: "sub",
+        parent_session_id: "main",
+        first_seen: "x",
+      };
+      s.sessions["pi:main"] = { agent: "pi", session_id: "main", first_seen: "x" };
+    });
+    const ran = await runHook({
+      agent: pi,
+      event: "Stop",
+      payload: { id: "sub", cwd: dir },
+      host,
+      paths,
+    });
+    expect(ran.spooled.map((c) => c.session_id)).toEqual(["sub"]);
+    expect(looked).toEqual([]);
+  });
+
   it("uses the folder a session was seen in before, when the payload has none", async () => {
     await updateState(paths, (s) => {
       s.sessions["fake:d"] = { agent: "fake", session_id: "d", first_seen: "x", cwd: dir };
