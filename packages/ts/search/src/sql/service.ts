@@ -1,5 +1,5 @@
 import { OwnerAliases, type Principal, seesEverything } from "@seshi/auth";
-import { parseTime } from "@seshi/config";
+import { parseTimeOrAge } from "@seshi/config";
 import type {
   SqlIndexInfo,
   SqlRequest,
@@ -236,22 +236,10 @@ function memoryText(bytes: number): string {
     : `${Math.round(bytes / 1024 ** 2)} MiB`;
 }
 
-const AGE = /^(\d+)(ms|s|m|h|d|w)$/;
-const AGE_UNITS: Record<string, number> = {
-  ms: 1,
-  s: 1000,
-  m: 60_000,
-  h: 3_600_000,
-  d: DAY_MS,
-  w: 7 * DAY_MS,
-};
-
 function instant(value: unknown, name: string, now: number): number | undefined {
   if (value === undefined || value === null || value === "") return undefined;
   if (typeof value !== "string") throw new SqlRequestError(`${name} must be a string`);
-  const age = AGE.exec(value.trim());
-  if (age) return now - Number(age[1]) * (AGE_UNITS[age[2] as string] as number);
-  const ms = parseTime(value);
+  const ms = parseTimeOrAge(value, now);
   if (ms === undefined) {
     throw new SqlRequestError(
       `${name} must be a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (30d, 12h)`,

@@ -1,4 +1,4 @@
-import { parseDuration, parseTime } from "@seshi/config";
+import { parseTimeOrAge } from "@seshi/config";
 import {
   type EventRole,
   labelPairs,
@@ -115,9 +115,7 @@ export function sessionListRequestOf(url: URL, now: Date): SessionListRequest {
 
 /** A time (RFC 3339, or a date) or an age back from `now` (`7d`, `24h`), as RFC 3339. */
 export function timeOrAge(value: string, name: string, now: Date): string {
-  const ago = parseDuration(value);
-  if (ago !== undefined) return new Date(now.getTime() - ago).toISOString();
-  const ms = parseTime(value);
+  const ms = parseTimeOrAge(value, now.getTime());
   if (ms === undefined) {
     throw new SearchQueryError(
       `${name} must be a date (2026-11-01), a time with its offset (2026-11-01T10:00:00Z) or an age (7d, 24h)`,

@@ -1,7 +1,7 @@
 /** Sessions, events and search results as lines of text written for a model (and a person) to
  * read: what `seshi mcp`'s tools answer, and `seshi sessions recent|read` print. Plain text,
  * one thing a line, nothing a terminal would style. docs/seshi/session-tools.md. */
-import { parseDuration, parseTime } from "@seshi/config";
+import { parseTimeOrAge } from "@seshi/config";
 import type {
   SearchResult,
   SearchResults,
@@ -203,8 +203,6 @@ export function searchLines(results: SearchResults): string[] {
 /** A time a person or an agent gave (RFC 3339, a date) or an age back from `now` (`7d`, `24h`),
  * as RFC 3339; undefined for neither. */
 export function timeOrAge(value: string, now: Date): string | undefined {
-  const ago = parseDuration(value);
-  if (ago !== undefined) return new Date(now.getTime() - ago).toISOString();
-  const ms = parseTime(value);
+  const ms = parseTimeOrAge(value, now.getTime());
   return ms === undefined ? undefined : new Date(ms).toISOString();
 }

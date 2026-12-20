@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import type { Scope, TokenInfo, TokenKind, TokenRequest } from "@seshi/client";
-import { parseDuration, parseTime } from "@seshi/config";
+import { LAST_TIME, parseDuration, parseTime } from "@seshi/config";
 import { type Account, openAccount } from "../account/account";
 import { type Backend, openBackend } from "../backend";
 import { EXIT } from "../cli/exit";
@@ -69,12 +69,9 @@ export function expiresAt(value: string, now: Date): string {
     );
   }
   if (at <= now.getTime()) throw new UsageError("--expires must be in the future");
-  const end = new Date(at);
   // An age can end past what RFC 3339 writes, or a Date holds.
-  if (Number.isNaN(end.getTime()) || end.getUTCFullYear() > 9999) {
-    throw new UsageError("--expires must be before the year 10000");
-  }
-  return end.toISOString();
+  if (at > LAST_TIME) throw new UsageError("--expires must be before the year 10000");
+  return new Date(at).toISOString();
 }
 
 export function tokenState(
