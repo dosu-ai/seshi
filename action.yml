@@ -12,7 +12,7 @@ inputs:
     description: A seshi token that uploads, kept in a secret (a service token made with --scope sessions:write)
     required: true
   agents:
-    description: Only these agents' sessions, as seshi names them (antigravity, claude-code, codex, copilot-cli, cursor, devin, droid, opencode, pi), comma-separated. Every agent's by default
+    description: Only these agents' sessions, as seshi names them (antigravity, claude-code, codex, copilot-cli, cursor, devin, droid, omp, opencode, pi), comma-separated. Every agent's by default
     required: false
     default: ""
   folder:
