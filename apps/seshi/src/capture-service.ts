@@ -41,6 +41,7 @@ export const CARRIED_ENV = [
   "PI_CONFIG_DIR",
   "OMP_PROFILE",
   "PI_PROFILE",
+  "GROK_HOME",
 ] as const;
 const XDG_ONLY = new Set(["XDG_STATE_HOME", "XDG_CONFIG_HOME"]);
 

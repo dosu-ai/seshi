@@ -321,6 +321,7 @@ describe("seshi local", () => {
         COPILOT_HOME: "/p",
         CLAUDE_CONFIG_DIR: "/k",
         PI_CODING_AGENT_SESSION_DIR: "/s",
+        GROK_HOME: "/g",
         PATH: "/bin",
       },
       sandboxLayout(sandboxDir),
@@ -330,7 +331,8 @@ describe("seshi local", () => {
       env.COPILOT_HOME,
       env.CLAUDE_CONFIG_DIR,
       env.PI_CODING_AGENT_SESSION_DIR,
-    ]).toEqual([undefined, undefined, undefined, undefined]);
+      env.GROK_HOME,
+    ]).toEqual([undefined, undefined, undefined, undefined, undefined]);
     expect(env.PATH).toBe("/bin");
   });
 

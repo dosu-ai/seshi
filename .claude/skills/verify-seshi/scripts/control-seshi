@@ -61,6 +61,7 @@ export XDG_STATE_HOME="$r/home/.local/state"
 export XDG_CACHE_HOME="$r/home/.cache"
 export CLAUDE_CONFIG_DIR="$r/home/.claude"
 export CODEX_HOME="$r/home/.codex"
+export GROK_HOME="$r/home/.grok"
 export SESHI_KEYCHAIN=false
 export SESHI_NO_UPLOADER=1
 export NO_COLOR=1

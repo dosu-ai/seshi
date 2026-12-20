@@ -498,17 +498,20 @@ function replacedSince(session: SessionState, from: string, offset: number): boo
   return now !== undefined && (now.head !== sent.head || now.seam !== sent.seam);
 }
 
+/** The session's transcript as `path` identifies it, or why it is not that session's. */
 function whyNotSessionTranscript(
   agent: CaptureAgent,
   host: CaptureHost,
   path: string,
   session: SessionState,
-): string | undefined {
+): { info: TranscriptInfo; why?: undefined } | { info?: undefined; why: string } {
   const info = identifyFiled(agent, path, readHead(path), host);
-  if (info?.session_id === session.session_id) return undefined;
-  return info
-    ? `${path} is session ${info.session_id}'s transcript`
-    : `${path} is not a ${agent.name} transcript`;
+  if (info?.session_id === session.session_id) return { info };
+  return {
+    why: info
+      ? `${path} is session ${info.session_id}'s transcript`
+      : `${path} is not a ${agent.name} transcript`,
+  };
 }
 
 function mayReplaceOwnSession(session: SessionState): boolean {
@@ -2020,11 +2023,14 @@ export class Uploader {
       mustSendWhole(session, path, from, limit, agent);
     const replacing = retry.replace || replaceAgain;
     if (!whole && fileOffset >= limit) return { stop: {} };
-    const notTranscript = whyNotSessionTranscript(agent, this.host, path, session);
-    if (notTranscript !== undefined) {
-      await this.refuse(key, "not_a_transcript", notTranscript, size);
+    const { info, why } = whyNotSessionTranscript(agent, this.host, path, session);
+    if (why !== undefined) {
+      await this.refuse(key, "not_a_transcript", why, size);
       return { stop: { failed: true } };
     }
+    // A parent first identified after the capture decision must have its
+    // policy checked on the next pass before sending any of this session.
+    if (info.parent_session_id && !session.parent_session_id) return { stop: {} };
     if (redactToolCalls && !agent.redactToolCalls) {
       const why = `the org redacts tool calls here (capture.redact_tool_calls), and seshi cannot redact ${agent.name}'s: nothing of it is uploaded`;
       await this.refuse(key, "tool_calls_not_redactable", why, size);
