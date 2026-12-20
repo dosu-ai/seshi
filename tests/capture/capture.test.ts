@@ -24,7 +24,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { acquireUploaderLock, capturePaths } from "@seshi/capture";
+import { acquireUploaderLock, capturePaths, updateState } from "@seshi/capture";
 import { HttpSeshi } from "@seshi/client";
 import {
   addDevinNodes,
@@ -2118,6 +2118,46 @@ describe("seshi upload (F8.1)", () => {
       expect(resend.out).toContain("pending upload --in");
       expect(state().sessions[`claude-code:${SESSION}`]?.rebuild).toBeUndefined();
       expect((await daemon()).summary).toMatchObject({ uploaded: 0, queued: 0 });
+      expect(await stored()).toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "scopes a known session --in frees from a hold, so the background uploader keeps to --in",
+    async () => {
+      const paths = capturePaths({
+        home: machine.dir,
+        env: machine.env,
+        platform: process.platform,
+      });
+      const cwd = join(project, "src");
+      const outside = join(machine.dir, "outside");
+      mkdirSync(outside);
+      writeFileSync(file, HEAD.replaceAll('"/repo/app"', JSON.stringify(cwd)));
+      const key = `claude-code:${SESSION}`;
+      // Known already (a hook saw it), and held: nothing sends it until --in lifts that.
+      await updateState(paths, (st) => {
+        st.sessions[key] = {
+          agent: "claude-code",
+          session_id: SESSION,
+          path: file,
+          held_at_size: statSync(file).size,
+          first_seen: new Date().toISOString(),
+        };
+      });
+      const lock = acquireUploaderLock(paths);
+      if (!lock) throw new Error("test uploader lock unavailable");
+      const run = machine.seshi(["upload", file, "--in", project, "--json"]);
+      try {
+        await vi.waitFor(() => expect(state().sessions[key]?.upload_folders).toContain(project));
+        expect(state().sessions[key]?.held_at_size).toBeUndefined();
+        symlinkSync(outside, cwd);
+      } finally {
+        lock.release();
+      }
+      await daemon();
+      await run;
+      await daemon();
       expect(await stored()).toBeNull();
     },
   );

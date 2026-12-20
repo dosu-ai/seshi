@@ -690,9 +690,19 @@ async function upload(
       const session = st.sessions[key] ?? addition;
       // Store the scope atomically with a new backfill. Another uploader may
       // already hold the lock and process it before this command gets a turn.
-      // Existing live capture stays independent. A later manual upload can
+      // Existing live capture stays independent, unless it was held back (an
+      // error, a backoff or a hold this run lifts below): what --in frees, the
+      // background uploader may send only within --in. A later manual upload can
       // explicitly select a new scope or lift the original restriction.
-      if (!st.sessions[key] || session.upload_folders !== undefined) {
+      const heldBack =
+        session.error !== undefined ||
+        session.next_attempt_at !== undefined ||
+        session.held_at_size !== undefined;
+      if (
+        !st.sessions[key] ||
+        session.upload_folders !== undefined ||
+        (inFolders !== undefined && heldBack)
+      ) {
         clearUploadScope(session);
         if (inFolders) {
           session.upload_folders = inFolders;
