@@ -2,7 +2,7 @@ import type { ConnectorContext, ConnectorFailure, Cursor, SubmitOutcome } from "
 import type { Envelope } from "@seshi/model";
 import { describe, expect, test } from "vitest";
 import type { AcpSocket } from "./acp";
-import { DevinAuthError } from "./acp";
+import { acpUrl, DevinAuthError, restUrl } from "./acp";
 import { devinCloudConnector, readDevinCloudCursor, rewindDevinCloud } from "./connector";
 import { CUT_OUTPUT } from "./convert";
 
@@ -444,6 +444,18 @@ class FakeContext {
     return devinCloudConnector({ socket: this.devin.socket, ...this.options }).run(this.context());
   }
 }
+
+describe("Devin's URLs", () => {
+  test("a route goes under the base's own path, its query kept", () => {
+    expect(restUrl("https://devin.test/gateway/?mode=test", "/v3/self")).toBe(
+      "https://devin.test/gateway/v3/self?mode=test",
+    );
+    expect(restUrl("https://api.devin.ai", "/v3/self")).toBe("https://api.devin.ai/v3/self");
+    expect(acpUrl("http://devin.test/gateway?mode=test#x")).toBe(
+      "ws://devin.test/gateway/acp/live?mode=test#x",
+    );
+  });
+});
 
 describe("devin-cloud source", () => {
   test("stores the member's own sessions in the org, and never reads another's", async () => {

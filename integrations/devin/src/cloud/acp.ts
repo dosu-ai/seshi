@@ -57,10 +57,16 @@ export interface DevinSelf {
 }
 
 /** The base URL's ACP WebSocket: `https://api.devin.ai` gives `wss://api.devin.ai/acp/live`. */
-export function acpUrl(base: string): string {
+/** `path` under `base`'s own path, keeping any query it has. */
+export function restUrl(base: string, path: string): string {
   const url = new URL(base);
+  url.pathname = `${trimBase(url.pathname)}${path}`;
+  return url.toString();
+}
+
+export function acpUrl(base: string): string {
+  const url = new URL(restUrl(base, "/acp/live"));
   url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
-  url.pathname = `${trimBase(url.pathname)}/acp/live`;
   return url.toString();
 }
 
@@ -99,7 +105,7 @@ export async function devinSelf(
   timeoutMs = 60_000,
 ): Promise<DevinSelf> {
   const body = await quietFor(timeoutMs, "Devin's /v3/self", async (signal) => {
-    const res = await fetcher(`${trimBase(base)}/v3/self`, {
+    const res = await fetcher(restUrl(base, "/v3/self"), {
       headers: { Authorization: `Bearer ${token}` },
       signal,
     });
@@ -131,7 +137,10 @@ export async function devinSessionOwner(
   fetcher: Fetcher,
   timeoutMs = 60_000,
 ): Promise<string | undefined> {
-  const url = `${trimBase(base)}/v3/organizations/${encodeURIComponent(orgId)}/sessions/${encodeURIComponent(sessionId)}`;
+  const url = restUrl(
+    base,
+    `/v3/organizations/${encodeURIComponent(orgId)}/sessions/${encodeURIComponent(sessionId)}`,
+  );
   return quietFor(timeoutMs, "Devin's session lookup", async (signal) => {
     const res = await fetcher(url, { headers: { Authorization: `Bearer ${token}` }, signal });
     if (res.status === 401) throw new DevinAuthError("Devin refused the token (401)");
