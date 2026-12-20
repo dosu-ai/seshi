@@ -345,7 +345,7 @@ describe("hooks and the uploader (F9.1)", () => {
         stdin: JSON.stringify({ session_id: SESSION, cwd: join(other.dir, "code") }),
         env: { NO_COLOR: "1" },
       });
-      expect(line.out).toBe("Session Capture ◉ · sign in · 1 queued");
+      expect(line.out).toBe("Session Capture ◉ · sign in");
     } finally {
       other.cleanup();
     }
@@ -782,7 +782,11 @@ describe("the status line (F9.4, B1.6)", () => {
   it("says Session Capture with ◉ or ⏸, and what needs action after a separator", async () => {
     expect((await status()).out).toBe("Session Capture ◉");
     await hook();
-    expect((await status()).out).toBe("Session Capture ◉ · 1 queued");
+    expect((await status()).out).toBe("Session Capture ◉");
+    const fresh = await machine.seshi(["statusline", "--json"], { stdin: "" });
+    expect(JSON.parse(fresh.out).problems).toEqual([]);
+    const full = await machine.seshi(["capture", "status", "--json"]);
+    expect(JSON.parse(full.out).uploader.queued).toBe(1);
     await daemon();
     expect((await status()).out).toBe("Session Capture ◉");
     await machine.seshi(["capture", "pause", "2h"]);
@@ -828,8 +832,14 @@ describe("the status line (F9.4, B1.6)", () => {
     },
   );
 
-  it("paints the glyph and problems, never only colour", async () => {
+  it("shows a stuck queue in JSON and paints the glyph and problem, never only colour", async () => {
     await hook();
+    // Backdate the hook's file as if the uploader never started.
+    const spool = join(stateDir(), "spool");
+    const [name] = readdirSync(spool);
+    renameSync(join(spool, name), join(spool, name.replace(/^\d+-/, "00000000000000-")));
+    const json = await machine.seshi(["statusline", "--json"], { stdin: "" });
+    expect(JSON.parse(json.out).problems).toEqual(["1 queued"]);
     const painted = (await status({})).out;
     expect(painted).toContain("\x1b[");
     const sgr = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");

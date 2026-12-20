@@ -11,7 +11,7 @@ import {
   sessionKey,
   sessionPlaces,
   sessionWord,
-  spoolCount,
+  spoolSummary,
   stateFacts,
   statusLine,
 } from "@seshi/capture/fast";
@@ -196,7 +196,8 @@ export async function run(ctx: CommandContext): Promise<number> {
   const line = statusLine({
     state,
     decision,
-    spooled: spoolCount(paths),
+    spool: spoolSummary(paths),
+    now,
     ...(key ? { session: key } : {}),
   });
   if (json) {
