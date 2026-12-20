@@ -1880,6 +1880,229 @@ describe("the server's exclude list (GET /v1/capture/rules)", () => {
       expect(sent()).not.toContain("clients");
     });
 
+    it("a provisional root cannot admit a scoped child, including after its real parent is found", async () => {
+      const cwd = join(dir, "app");
+      const path = transcript("kid");
+      write(path, [
+        { id: "kid", cwd },
+        { id: "kid", text: "one" },
+      ]);
+      await updateState(paths, (st) => {
+        for (const [id, folder] of [
+          ["root", cwd],
+          ["other", join(dir, "elsewhere")],
+        ] as const)
+          st.sessions[`fake:${id}`] = {
+            agent: "fake",
+            session_id: id,
+            cwd: folder,
+            first_seen: clock.toISOString(),
+          };
+        st.sessions["fake:kid"] = {
+          agent: "fake",
+          session_id: "kid",
+          cwd,
+          path,
+          upload_folders: [cwd],
+          parent_session_id: "root",
+          parent_stand_in: true,
+          first_seen: clock.toISOString(),
+        };
+      });
+      const up = listed({ agents: [moving] });
+      await up.pass();
+      expect(server.uploads).toEqual([]);
+      expect(session("kid").upload_blocked).toBe(true);
+      write(path, [
+        { id: "kid", cwd, parent: "other" },
+        { id: "kid", text: "two" },
+      ]);
+      await up.pass();
+      expect(server.uploads).toEqual([]);
+      expect(session("kid").parent_session_id).toBe("other");
+      expect(session("kid").parent_stand_in).toBeUndefined();
+    });
+
+    it("holds a scoped session by its recorded folders and its parent's, reading no log", async () => {
+      const app = join(dir, "app");
+      const other = join(dir, "other");
+      for (const id of ["moved", "kid"]) {
+        write(transcript(id), [
+          { id, cwd: app },
+          { id, text: "one" },
+        ]);
+      }
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+        const at = clock.toISOString();
+        const scoped = { upload_folders: [app], first_seen: at };
+        st.sessions["fake:moved"] = {
+          agent: "fake",
+          session_id: "moved",
+          path: transcript("moved"),
+          cwd: app,
+          folders: [app, other],
+          ...scoped,
+        };
+        // Its parent has no log here: only the state says where it was.
+        st.sessions["fake:root"] = {
+          agent: "fake",
+          session_id: "root",
+          cwd: other,
+          first_seen: at,
+        };
+        st.sessions["fake:kid"] = {
+          agent: "fake",
+          session_id: "kid",
+          path: transcript("kid"),
+          cwd: app,
+          parent_session_id: "root",
+          ...scoped,
+        };
+      });
+      let reads = 0;
+      onRead = () => {
+        reads++;
+      };
+      const up = listed({ agents: [moving] });
+      await up.pass();
+      await up.pass();
+      expect(reads).toBe(0);
+      expect(server.uploads).toEqual([]);
+      expect(session("moved").upload_blocked).toBe(true);
+      expect(session("kid").upload_blocked).toBe(true);
+    });
+
+    it("stops a scoped session a pause finds held, as it stops any other", async () => {
+      const app = join(dir, "app");
+      const other = join(dir, "other");
+      write(transcript("held"), [
+        { id: "held", cwd: app },
+        { id: "held", text: "one" },
+      ]);
+      await updateState(paths, (st) => {
+        st.uploader = { ...st.uploader, last_sweep: clock.toISOString() };
+        st.paused = { at: clock.toISOString() };
+        st.sessions["fake:held"] = {
+          agent: "fake",
+          session_id: "held",
+          path: transcript("held"),
+          cwd: app,
+          folders: [app, other],
+          upload_folders: [app],
+          first_seen: clock.toISOString(),
+        };
+      });
+      await listed({ agents: [moving] }).pass();
+      expect(server.uploads).toEqual([]);
+      expect(session("held").frozen).toMatchObject({ offset: 0 });
+    });
+
+    it("releases the folder limit after a successful backfill, before later live turns", async () => {
+      const path = transcript("active");
+      const cwd = join(dir, "app");
+      write(path, [
+        { id: "active", cwd },
+        { id: "active", text: "one" },
+      ]);
+      await updateState(paths, (st) => {
+        st.sessions["fake:active"] = {
+          agent: "fake",
+          session_id: "active",
+          path,
+          cwd,
+          first_seen: clock.toISOString(),
+          upload_folders: [cwd],
+        };
+      });
+      const up = listed({ agents: [moving] });
+      await up.pass();
+      expect(sent()).toContain('"one"');
+      expect(session("active").upload_folders).toBeUndefined();
+      append(path, { id: "active", moved: join(dir, "other") });
+      append(path, { id: "active", text: "two" });
+      await up.pass();
+      expect(sent()).toContain('"two"');
+    });
+
+    it("does not lift a backfill restriction for a hook already in the spool", async () => {
+      const path = transcript("prior");
+      const cwd = join(dir, "app");
+      write(path, [
+        { id: "prior", cwd },
+        { id: "prior", moved: join(dir, "other") },
+      ]);
+      hooked("prior", path);
+      clock = new Date(clock.getTime() + 1000);
+      await updateState(paths, (st) => {
+        st.sessions["fake:prior"] = {
+          agent: "fake",
+          session_id: "prior",
+          path,
+          cwd,
+          first_seen: clock.toISOString(),
+          upload_folders: [cwd],
+          upload_scoped_at: clock.toISOString(),
+        };
+      });
+      const up = listed({ agents: [moving] });
+      await up.pass();
+      expect(session("prior").upload_blocked).toBe(true);
+      expect(server.uploads).toEqual([]);
+      clock = new Date(clock.getTime() + 1000);
+      hooked("prior", path);
+      await up.pass();
+      expect(session("prior").upload_folders).toBeUndefined();
+      expect(server.uploads).toHaveLength(1);
+    });
+
+    it("enforces a queued backfill's folder on a different uploader and later retries", async () => {
+      const path = transcript("queued");
+      const cwd = join(dir, "app");
+      write(path, [
+        { id: "queued", cwd },
+        { id: "queued", text: "one" },
+      ]);
+      await updateState(paths, (st) => {
+        st.sessions["fake:queued"] = {
+          agent: "fake",
+          session_id: "queued",
+          path,
+          cwd,
+          upload_folders: [cwd],
+          first_seen: clock.toISOString(),
+          last_seen: clock.toISOString(),
+        };
+      });
+      append(path, { id: "queued", moved: join(dir, "other") });
+      append(path, { id: "queued", text: "two" });
+      await listed({ agents: [moving] }).pass();
+      await listed({ agents: [moving] }).pass({ sweep: true });
+      expect(server.uploads).toEqual([]);
+    });
+
+    it("sends no more of a session once it moved out of what the pass admits", async () => {
+      const path = transcript("scoped");
+      write(path, [
+        { id: "scoped", cwd: join(dir, "app") },
+        { id: "scoped", text: "one" },
+      ]);
+      const app = join(dir, "app");
+      const inApp = (s: SessionState) =>
+        [s.cwd, ...(s.folders ?? [])].every((f) => f === undefined || f.startsWith(app));
+      const up = listed({ agents: [moving] });
+      await up.pass({ sweep: true, admits: inApp });
+      expect(sent()).toContain('"one"');
+      // Still running, it moves out.
+      append(path, { id: "scoped", moved: join(dir, "other") });
+      append(path, { id: "scoped", text: "two" });
+      await up.pass({ admits: inApp });
+      expect(sent()).not.toContain('"two"');
+      // A pass that admits everything sends it.
+      await up.pass();
+      expect(sent()).toContain('"two"');
+    });
+
     it("keeps a subagent out when its parent moved into an excluded folder in the same pass", async () => {
       write(transcript("parent"), [
         { id: "parent", cwd: join(dir, "app") },

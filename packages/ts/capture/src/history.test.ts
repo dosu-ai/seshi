@@ -342,6 +342,23 @@ describe("scannedBytes", () => {
 });
 
 describe("withFound", () => {
+  it("keeps a hook's root provisional until a real parent is identified", () => {
+    const provisional = entry("s1", { parent_session_id: "root", parent_stand_in: true });
+    const saved = entry("s1");
+    keepHistory(saved, provisional);
+    expect(saved.parent_stand_in).toBe(true);
+    for (const parent of ["root", "middle"]) {
+      const next = { ...saved };
+      const resolved = withFound(next, { parent_session_id: parent });
+      expect(resolved.parent_stand_in).toBeUndefined();
+      keepHistory(next, resolved);
+      expect(next.parent_session_id).toBe(parent);
+      expect(next.parent_stand_in).toBeUndefined();
+      keepHistory(next, provisional);
+      expect(next.parent_stand_in).toBeUndefined();
+      expect(next.parent_session_id).toBe(parent);
+    }
+  });
   it("adds the folder a find names to those it was in, and keeps the one it is in now", () => {
     expect(withFound(entry("s1", { cwd: "/b" }), { cwd: "/a" })).toMatchObject({
       cwd: "/b",

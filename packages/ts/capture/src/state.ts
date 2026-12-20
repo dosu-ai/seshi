@@ -30,6 +30,12 @@ export interface SessionState {
   agent: string;
   session_id: string;
   path?: string;
+  /** A session queued only by upload --in stays scoped on background retries. */
+  upload_folders?: string[];
+  /** Only a capture event later than this selection can lift its scope. */
+  upload_scoped_at?: string;
+  /** A pending scoped backfill can no longer establish that it is in bounds. */
+  upload_blocked?: true;
   cwd?: string;
   folders?: string[];
   /** How far into its transcript (`path`, the file `ino`) the agent's `folders` has read, in
@@ -182,6 +188,21 @@ export function emptyState(): CaptureState {
 
 export function sessionKey(agent: string, sessionId: string): string {
   return `${agent}:${sessionId}`;
+}
+
+/** Lifts `upload --in`'s scope from `session`: live rules decide it again. */
+export function clearUploadScope(session: SessionState): void {
+  delete session.upload_folders;
+  delete session.upload_scoped_at;
+  delete session.upload_blocked;
+}
+
+/** Whether `a` and `b` hold the same `upload --in` selection (or both none). */
+export function sameUploadScope(a: SessionState, b: SessionState): boolean {
+  return (
+    a.upload_scoped_at === b.upload_scoped_at &&
+    JSON.stringify(a.upload_folders) === JSON.stringify(b.upload_folders)
+  );
 }
 
 /** The session id an upload uses: the agent's own, or `<id>~<n>` after `n` retractions. */

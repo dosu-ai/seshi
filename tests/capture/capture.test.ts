@@ -17,12 +17,14 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { acquireUploaderLock, capturePaths, updateState } from "@seshi/capture";
 import { HttpSeshi } from "@seshi/client";
 import {
   addDevinNodes,
@@ -46,7 +48,7 @@ import { archiveId, ensureLayout, FsStore, keys, readChanges } from "@seshi/stor
 import { credentialFor } from "seshi/account";
 import { INTEGRATIONS } from "seshi/integrations";
 import { main } from "seshi/main";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Machine, startServer, type TestServer } from "../tooling/cli";
 import { transcript } from "../tooling/testdata";
 
@@ -2032,6 +2034,240 @@ describe("seshi upload (F8.1)", () => {
     expect((await machine.seshi(["upload"])).code).toBe(2);
     expect((await machine.seshi(["upload", "--since", "lots"])).code).toBe(2);
     expect((await machine.seshi(["upload", "--since", "7d", "--all"])).code).toBe(2);
+  });
+
+  it("takes a time for --since too: the sessions that started at or after it", async () => {
+    const count = async (since: string) =>
+      JSON.parse((await machine.seshi(["upload", "--since", since, "--dry-run", "--json"])).out)
+        .preview.sessions;
+    // The fixture's session started on 2026-09-01.
+    expect(await count("2026-08-31T00:00:00Z")).toBe(1);
+    expect(await count("2026-09-02")).toBe(0);
+    expect((await machine.seshi(["upload", "--since", "soon"])).code).toBe(2);
+    // Not July 2001, nor a day in June.
+    expect((await machine.seshi(["upload", "--since", "7"])).code).toBe(2);
+    expect((await machine.seshi(["upload", "--since", "2026-11-01junk"])).code).toBe(2);
+  });
+
+  it("sends only the sessions in a folder with --in, and lists no others", async () => {
+    const elsewhere = "4b2e3d4c-5b6a-4789-9abc-def012345678";
+    writeFileSync(
+      join(file, "..", `${elsewhere}.jsonl`),
+      HEAD.replaceAll('"cwd":"/repo/app"', '"cwd":"/elsewhere/tool"'),
+    );
+    // Only by its text is this one under /repo: it is /other.
+    const climbed = "5b2e3d4c-5b6a-4789-9abc-def012345678";
+    writeFileSync(
+      join(file, "..", `${climbed}.jsonl`),
+      HEAD.replaceAll('"cwd":"/repo/app"', '"cwd":"/repo/app/../../other"'),
+    );
+    // This one's transcript starts in /elsewhere/tool, then works in /repo/app.
+    const moved = "6b2e3d4c-5b6a-4789-9abc-def012345678";
+    writeFileSync(
+      join(file, "..", `${moved}.jsonl`),
+      HEAD.replace('"cwd":"/repo/app"', '"cwd":"/elsewhere/tool"'),
+    );
+    const run = await machine.seshi(["upload", "--since", "3650d", "--in", "/repo", "--json"]);
+    expect(run.code, run.err).toBe(0);
+    expect(JSON.parse(run.out).sessions.map((s: { key: string }) => s.key)).toEqual([
+      `claude-code:${SESSION}`,
+    ]);
+    expect(await stored()).toMatchObject({ status: "stored" });
+    expect(state().sessions[`claude-code:${SESSION}`]?.upload_folders).toBeUndefined();
+    expect(await stored(elsewhere)).toBeNull();
+    expect(await stored(climbed)).toBeNull();
+    expect(await stored(moved)).toBeNull();
+    // Whole folder names only.
+    const partial = await machine.seshi(["upload", "--since", "3650d", "--in", "/rep", "--json"]);
+    expect(JSON.parse(partial.out).sessions).toEqual([]);
+    // Where `..` after a folder name leads depends on links its text can't show.
+    const climbing = ["upload", "--since", "3650d", "--in", "/repo/app/../lib"];
+    expect((await machine.seshi(climbing)).code).toBe(2);
+    // Joined to its option, as the GitHub Action passes it, a folder may start with `-`.
+    const dashed = await machine.seshi(["upload", "--since=3650d", "--in=-repo", "--json"]);
+    expect(dashed.code, dashed.err).toBe(0);
+    expect(JSON.parse(dashed.out).sessions).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "retains --in across a held uploader lock and retries outside the foreground command",
+    async () => {
+      const paths = capturePaths({
+        home: machine.dir,
+        env: machine.env,
+        platform: process.platform,
+      });
+      const lock = acquireUploaderLock(paths);
+      if (!lock) throw new Error("test uploader lock unavailable");
+      const cwd = join(project, "src");
+      const outside = join(machine.dir, "outside");
+      mkdirSync(outside);
+      writeFileSync(file, HEAD.replaceAll('"/repo/app"', JSON.stringify(cwd)));
+      const run = machine.seshi(["upload", file, "--in", project, "--json"]);
+      try {
+        await vi.waitFor(() =>
+          expect(state().sessions[`claude-code:${SESSION}`]?.upload_folders).toContain(project),
+        );
+        symlinkSync(outside, cwd);
+      } finally {
+        lock.release();
+      }
+      await daemon();
+      expect(JSON.parse((await run).out).sessions[0].reason).toContain("held by upload --in");
+      const resend = await machine.seshi(["capture", "resend", "--session", SESSION]);
+      expect(resend.code).toBe(6);
+      expect(resend.out).toContain("pending upload --in");
+      expect(state().sessions[`claude-code:${SESSION}`]?.rebuild).toBeUndefined();
+      expect((await daemon()).summary).toMatchObject({ uploaded: 0, queued: 0 });
+      expect(await stored()).toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "scopes a known session --in frees from a hold, so the background uploader keeps to --in",
+    async () => {
+      const paths = capturePaths({
+        home: machine.dir,
+        env: machine.env,
+        platform: process.platform,
+      });
+      const cwd = join(project, "src");
+      const outside = join(machine.dir, "outside");
+      mkdirSync(outside);
+      writeFileSync(file, HEAD.replaceAll('"/repo/app"', JSON.stringify(cwd)));
+      const key = `claude-code:${SESSION}`;
+      // Known already (a hook saw it), and held: nothing sends it until --in lifts that.
+      await updateState(paths, (st) => {
+        st.sessions[key] = {
+          agent: "claude-code",
+          session_id: SESSION,
+          path: file,
+          held_at_size: statSync(file).size,
+          first_seen: new Date().toISOString(),
+        };
+      });
+      const lock = acquireUploaderLock(paths);
+      if (!lock) throw new Error("test uploader lock unavailable");
+      const run = machine.seshi(["upload", file, "--in", project, "--json"]);
+      try {
+        await vi.waitFor(() => expect(state().sessions[key]?.upload_folders).toContain(project));
+        expect(state().sessions[key]?.held_at_size).toBeUndefined();
+        symlinkSync(outside, cwd);
+      } finally {
+        lock.release();
+      }
+      await daemon();
+      await run;
+      await daemon();
+      expect(await stored()).toBeNull();
+    },
+  );
+
+  /** A subagent of the fixture's session, in /repo/app as it is. */
+  const subagent = () => {
+    const sub = join(file.replace(/\.jsonl$/, ""), "subagents", "agent-abc.jsonl");
+    mkdirSync(join(sub, ".."), { recursive: true });
+    writeFileSync(sub, HEAD.replaceAll('"sessionId":"sess1"', `"sessionId":"${SESSION}"`));
+    return sub;
+  };
+
+  it("leaves an in-folder subagent out when the parent worked elsewhere", async () => {
+    const sub = subagent();
+    writeFileSync(file, HEAD.replaceAll('"/repo/app"', '"/outside"'));
+    const run = await machine.seshi(["upload", sub, "--in", "/repo", "--json"]);
+    expect(JSON.parse(run.out).sessions).toMatchObject([
+      { result: "skipped", reason: "a parent session worked outside the --in folder" },
+    ]);
+    expect(await stored("agent-abc")).toBeNull();
+  });
+
+  it("says --in leaves an in-folder subagent out because its parent is not known", async () => {
+    const sub = subagent();
+    unlinkSync(file);
+    const run = await machine.seshi(["upload", sub, "--in", "/repo", "--json"]);
+    expect(JSON.parse(run.out).sessions).toMatchObject([
+      { result: "skipped", reason: "its parent session is not known, which --in needs" },
+    ]);
+    expect(await stored("agent-abc")).toBeNull();
+  });
+
+  it("says so when --in leaves out a transcript named on the command line", async () => {
+    const elsewhere = "4b2e3d4c-5b6a-4789-9abc-def012345678";
+    const other = join(file, "..", `${elsewhere}.jsonl`);
+    writeFileSync(other, HEAD.replaceAll('"cwd":"/repo/app"', '"cwd":"/elsewhere/tool"'));
+    const run = await machine.seshi(["upload", other, file, "--in", "/repo", "--json"]);
+    expect(run.code, run.err).toBe(0);
+    expect(JSON.parse(run.out).sessions).toEqual([
+      {
+        path: other,
+        key: `claude-code:${elsewhere}`,
+        result: "skipped",
+        reason: "not only in the --in folder",
+      },
+      { path: file, key: `claude-code:${SESSION}`, result: "uploaded" },
+    ]);
+    expect(await stored(elsewhere)).toBeNull();
+  });
+
+  it("leaves out with --in a Grok Build session, which names no folder", async () => {
+    const name = project.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const dir = join(machine.dir, ".cursor", "projects", name, "agent-transcripts");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "c-1.jsonl"), '{"role":"user","message":{"content":"hi"}}\n');
+    const run = await machine.seshi([
+      "upload",
+      "--since",
+      "3650d",
+      "--in",
+      project,
+      "--dry-run",
+      "--json",
+    ]);
+    expect(run.code, run.err).toBe(0);
+    const doc = JSON.parse(run.out);
+    expect(doc.preview.sessions).toBe(0);
+    expect(doc.sessions).toEqual([]);
+  });
+
+  it("judges with --in by what hooks queued too, as in CI, where no uploader takes it in first", async () => {
+    // A Grok Build session: its transcript names no folder, its queued hook does.
+    const name = project.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const dir = join(machine.dir, ".cursor", "projects", name, "agent-transcripts");
+    mkdirSync(dir, { recursive: true });
+    const grok = join(dir, "c-1.jsonl");
+    const line = (role: string, text: string) =>
+      `${JSON.stringify({ role, message: { content: [{ type: "text", text }] } })}\n`;
+    writeFileSync(
+      grok,
+      line("user", "<user_query>\nExplain the auth flow\n</user_query>") +
+        line("assistant", `The auth flow: ${"details ".repeat(400)}`),
+    );
+    const stop = await machine.seshi(["hook", "cursor", "stop"], {
+      stdin: JSON.stringify({
+        conversation_id: "c-1",
+        workspace_roots: [project],
+        transcript_path: grok,
+      }),
+    });
+    expect(stop.code, stop.err).toBe(0);
+    // The fixture's Claude Code session: its transcript is in /repo/app, its queued hook in
+    // `project` too.
+    expect((await hook()).code).toBe(0);
+    expect(spooled()).toBe(2);
+    const keys = async (folder: string) => {
+      const run = await machine.seshi(["upload", "--since", "3650d", "--in", folder, "--json"]);
+      expect(run.code, run.err).toBe(0);
+      return JSON.parse(run.out).sessions.map((s: { key: string }) => s.key);
+    };
+    // Its hook saw it in `project` as well, so it isn't only in /repo.
+    expect(await keys("/repo")).toEqual([]);
+    expect(await stored()).toBeNull();
+    const dry = ["upload", "--since", "3650d", "--in", project, "--dry-run", "--json"];
+    expect(JSON.parse((await machine.seshi(dry)).out).preview.sessions).toBe(1);
+    expect(await keys(project)).toEqual(["cursor:c-1"]);
+    expect(await getSession(server.instance.store, OWNER, "cursor", "c-1")).toMatchObject({
+      status: "stored",
+    });
   });
 
   it("backfills every past session with --all, however old", async () => {

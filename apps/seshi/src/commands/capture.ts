@@ -1530,6 +1530,8 @@ function unfreeze(s: SessionState): boolean {
 
 function notResendable(state: CaptureState, s: SessionState): string | undefined {
   if (s.retract === "pending" || sessionToggle(state, s.agent, s) === "off") return "turned off";
+  if (s.upload_folders)
+    return "pending upload --in, check the session and its parents and run seshi upload again";
   if (!s.sent) return "never uploaded from here";
   if (!s.path || !existsSync(s.path)) return "its transcript is gone";
   return undefined;
