@@ -2,8 +2,6 @@
 import { parseArgs } from "node:util";
 import { ampUpload } from "@seshi/integration-amp/convert";
 
-export { AmpFormatError, ampUpload, isCount } from "@seshi/integration-amp/convert";
-
 if (import.meta.main) {
   try {
     const { values } = parseArgs({

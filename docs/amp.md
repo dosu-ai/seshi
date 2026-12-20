@@ -186,6 +186,6 @@ share a timestamp, so those steps import without metrics.
 
 `--upload` prints a `POST /v1/sessions` body instead of the document. It sends nothing.
 The envelope includes the first repository, branch, commit and `amp.creator` label when
-available. For API pages, `ampUpload(thread, pages)` in `scripts/amp-to-atif.ts` takes a thread
+available. For API pages, `ampUpload(thread, pages)` in `integrations/amp/src/convert.ts` takes a thread
 list entry to supply that metadata. `parentThreadID` becomes `parent_session_id`; confirm
 the relationship and access to both threads before supplying it.

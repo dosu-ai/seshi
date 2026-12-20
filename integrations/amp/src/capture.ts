@@ -20,6 +20,7 @@ import {
   expandTilde,
   type HookHandler,
   handedTranscriptDir,
+  handedTranscriptPath,
   type InstallContext,
   type Installer,
   type InstallPlan,
@@ -27,11 +28,13 @@ import {
   type InstallStatus,
   installOwnedFiles,
   type OwnedFile,
+  onPath,
   ownedFileNotes,
   ownedFileState,
   payloadObject,
   planOwnedFiles,
   removeOwnedFiles,
+  stringAfter,
   stringField,
   type TranscriptInfo,
 } from "@seshi/kit";
@@ -42,7 +45,7 @@ export const AGENT = "amp";
 export const THREAD_ID = /^T-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
 /** How long `amp threads export` may take before the hand-over gives up. */
-const EXPORT_TIMEOUT_MS = 90_000;
+const EXPORT_TIMEOUT_MS = 120_000;
 
 /** The thread a payload names, and where Amp ran. */
 function which(payload: unknown): { session_id: string; cwd?: string } {
@@ -53,11 +56,14 @@ function which(payload: unknown): { session_id: string; cwd?: string } {
   return { session_id: id, ...(cwd ? { cwd } : {}) };
 }
 
-/** Amp's environment without seshi's own variables: Amp needs none of them. */
+/** Amp's environment, proxy settings included, without seshi's API and OTLP credentials or the
+ * import script's thread API token: Amp needs none of them. */
 function ampEnv(host: CaptureHost): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(host.env)) {
-    if (value !== undefined && !key.startsWith("SESHI_") && !key.startsWith("OTEL_")) {
+    const seshis =
+      key.startsWith("SESHI_") || key.startsWith("OTEL_") || key === "AMP_THREADS_TOKEN";
+    if (value !== undefined && !seshis) {
       env[key] = value;
     }
   }
@@ -122,20 +128,20 @@ export const AMP_HOOKS: readonly HookHandler[] = [
   },
 ];
 
-const HEAD = '{"schema_version":"ATIF-v1.8","session_id":';
+/** A thread file's name: `<thread id>.json`. */
+const isThreadFile = (name: string) => name.endsWith(".json") && THREAD_ID.test(name.slice(0, -5));
 
 /** Which thread a document seshi wrote is: its file name, which the document must name too. */
 export function identifyAmpThread(path: string, head: string): TranscriptInfo | null {
-  if (!path.endsWith(".json") || !head.startsWith(HEAD)) return null;
   const id = basename(path, ".json");
-  if (!THREAD_ID.test(id) || !head.startsWith(`${HEAD}${JSON.stringify(id)},`)) return null;
-  return { session_id: id };
+  if (!isThreadFile(basename(path)) || !head.startsWith('{"schema_version":"ATIF-')) return null;
+  return stringAfter(head, "session_id") === id ? { session_id: id } : null;
 }
 
 export function locateAmpThread(sessionId: string, host: CaptureHost): string | undefined {
   if (!THREAD_ID.test(sessionId)) return undefined;
-  const file = join(handedTranscriptDir(host, AGENT), `${sessionId}.json`);
-  return existsSync(file) ? file : undefined;
+  const file = handedTranscriptPath(host, AMP_CAPTURE, sessionId);
+  return file && existsSync(file) ? file : undefined;
 }
 
 /** Amp's settings folder: `$XDG_CONFIG_HOME/amp`, else `~/.config/amp` (on Windows too). */
@@ -163,7 +169,9 @@ const RESTART = "Amp loads plugins when it starts: restart Amp to load it";
 
 export const ampInstaller: Installer = {
   detect: (host) =>
-    existsSync(ampConfigDir(host)) || existsSync(join(host.home, ".local", "share", "amp")),
+    existsSync(ampConfigDir(host)) ||
+    existsSync(join(host.home, ".local", "share", "amp")) ||
+    onPath(host, "amp"),
 
   async install(context: InstallContext): Promise<InstallReport> {
     const { changed, notes } = installOwnedFiles(owned(context), AGENT);
@@ -204,7 +212,7 @@ export const AMP_CAPTURE: CaptureAgent = {
       root: "~/.local/state/seshi/transcripts/amp",
       resolve: (host) => handedTranscriptDir(host, AGENT),
       depths: [1],
-      match: (relative) => /^T-[\w-]+\.json$/.test(relative),
+      match: isThreadFile,
     },
   ],
   identify: identifyAmpThread,

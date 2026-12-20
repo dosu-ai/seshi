@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type CaptureHost, handedTranscriptDir } from "@seshi/kit";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   AMP_CAPTURE,
   AMP_HOOKS,
@@ -59,7 +59,7 @@ function fakeAmp(): void {
   mkdirSync(join(dir, "bin"));
   writeFileSync(
     join(dir, "bin", "amp"),
-    `#!/bin/sh\necho "$@ $SESHI_TOKEN" >> "${join(dir, "calls")}"\n/bin/cat "${dir}/$3.json"\n`,
+    `#!/bin/sh\necho "$@ $SESHI_TOKEN$AMP_THREADS_TOKEN" >> "${join(dir, "calls")}"\n/bin/cat "${dir}/$3.json"\n`,
     { mode: 0o700 },
   );
 }
@@ -69,7 +69,7 @@ it.skipIf(process.platform === "win32")(
   async () => {
     fakeAmp();
     writeFileSync(join(dir, `${THREAD}.json`), JSON.stringify(exported));
-    host = { ...host, env: { ...host.env, SESHI_TOKEN: "secret" } };
+    host = { ...host, env: { ...host.env, SESHI_TOKEN: "secret", AMP_THREADS_TOKEN: "api" } };
     const result = parse("Stop", { session_id: THREAD, cwd: dir });
     expect(result.captures).toMatchObject([{ session_id: THREAD, cwd: dir }]);
     const read = result.captures[0]?.read;
@@ -145,9 +145,7 @@ it("installs, reports and removes its plugin in Amp's settings folder", async ()
 
   expect((await ampInstaller.uninstall(context)).changed).toEqual([pluginPath(host)]);
   expect((await ampInstaller.status(context)).installed).toBe(false);
-});
-
-it("falls back to ~/.config/amp without XDG_CONFIG_HOME", () => {
+  // Without XDG_CONFIG_HOME it falls back to ~/.config/amp.
   expect(pluginPath({ ...host, env: {} })).toBe(
     join(host.home, ".config", "amp", "plugins", "seshi.ts"),
   );
@@ -180,36 +178,37 @@ process.stdin.on("end", () => {
 
     const notes: string[] = [];
     const ctx = { ui: { notify: async (message: string) => notes.push(message) } };
-    expect(handlers.get("agent.end")?.({ thread: { id: THREAD }, status: "done" }, ctx)).toBe(
-      undefined,
-    );
+    // Three turns end at once: one hand-over runs, and one more after it covers the other two.
+    for (let turn = 0; turn < 3; turn++) {
+      expect(handlers.get("agent.end")?.({ thread: { id: THREAD }, status: "done" }, ctx)).toBe(
+        undefined,
+      );
+    }
     handlers.get("session.start")?.({ thread: { id: THREAD } }, ctx);
     handlers.get("agent.end")?.({ thread: {} }, ctx);
 
-    const deadline = Date.now() + 10_000;
-    const lines = () => {
-      try {
-        return readFileSync(record, "utf8").trim().split("\n");
-      } catch {
-        return [];
-      }
-    };
-    while ((lines().length < 2 || notes.length < 1) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    const calls = lines()
-      .map((line) => JSON.parse(line))
-      .sort((a, b) => a.args[2].localeCompare(b.args[2]));
-    expect(calls).toEqual([
+    const calls = () =>
+      readFileSync(record, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .map(({ args, input }) => ({ args, input: JSON.parse(input) }));
+    await vi.waitFor(() => expect(calls()).toHaveLength(3), { timeout: 10_000 });
+    const cwd = process.cwd();
+    const stops = calls().filter((call) => call.args[2] === "Stop");
+    expect(calls().filter((call) => call.args[2] === "SessionStart")).toEqual([
+      { args: ["hook", "amp", "SessionStart"], input: { session_id: THREAD, cwd } },
+    ]);
+    expect(stops).toEqual([
       {
-        args: ["hook", "amp", "SessionStart"],
-        input: JSON.stringify({ session_id: THREAD, cwd: process.cwd() }),
+        args: ["hook", "amp", "Stop"],
+        input: { session_id: THREAD, cwd, ended_at: expect.any(Number) },
       },
       {
         args: ["hook", "amp", "Stop"],
-        input: JSON.stringify({ session_id: THREAD, cwd: process.cwd() }),
+        input: { session_id: THREAD, cwd, ended_at: expect.any(Number) },
       },
     ]);
-    expect(notes).toEqual(["captured"]);
+    await vi.waitFor(() => expect(notes).toEqual(["captured"]));
   },
 );

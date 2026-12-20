@@ -1,7 +1,9 @@
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { LockTimeout, readText, withLock, writePrivateFile } from "@seshi/capture";
 import { HttpSeshi } from "@seshi/client";
+import { exportThread, THREAD_ID } from "@seshi/integration-amp/capture";
 import { AmpFormatError, ampUpload, isCount } from "@seshi/integration-amp/convert";
 import { isJsonObject, jsonText } from "@seshi/kit";
 import { SessionConflict } from "@seshi/model";
@@ -10,8 +12,6 @@ const USAGE = `usage: seshi local exec -- bun scripts/import-amp.ts [--ids <file
 Sync new and growing unarchived threads using AMP_THREADS_TOKEN and the signed-in Amp CLI.
 Override sync with one thread ID per line (--ids) or one full CLI export (--stdin).
 Only use --replace for edited history or --rebuild for late usage. See docs/amp.md.`;
-
-const THREAD_ID = /^T-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
 function readCheckpoint(path: string): Record<string, number> {
   const text = readText(path);
@@ -67,25 +67,8 @@ async function approvedIds(file: string) {
   return new Set(lines);
 }
 
-// Preserve Amp's proxy settings, but keep local exec's API and OTLP credentials out of Amp.
-const ampEnv = { ...process.env };
-delete ampEnv.AMP_THREADS_TOKEN;
-for (const key of Object.keys(ampEnv)) {
-  if (key.startsWith("SESHI_") || key.startsWith("OTEL_")) delete ampEnv[key];
-}
-
-async function exportThread(id: string) {
-  const child = Bun.spawn(["amp", "threads", "export", id], {
-    env: ampEnv,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "ignore",
-    timeout: 120_000,
-  });
-  const [code, text] = await Promise.all([child.exited, new Response(child.stdout).text()]);
-  if (code !== 0) throw new Error("export failed");
-  return text;
-}
+// exportThread keeps local exec's API and OTLP credentials and AMP_THREADS_TOKEN out of Amp.
+const host = { env: process.env, home: homedir(), platform: process.platform };
 
 let problem = "check the running sandbox, ID file and arguments";
 try {
@@ -129,7 +112,7 @@ try {
   async function submit(expected?: string, listedCount?: number) {
     let step = "export failed";
     try {
-      const text = expected ? await exportThread(expected) : await Bun.stdin.text();
+      const text = expected ? await exportThread(host, expected) : await Bun.stdin.text();
       step = "export is not JSON";
       const thread: unknown = JSON.parse(text);
       step = "upload failed";
