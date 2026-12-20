@@ -10,12 +10,14 @@ import {
   type Connector,
   type ConnectorContext,
   type Cursor,
+  isJsonObject as isObject,
   normalizeRemote,
   repoLabel,
   secretValue,
   serviceEnvelopeIdentity,
 } from "@seshi/kit";
 import { type Claims, ENVELOPE_SCHEMA, type Envelope } from "@seshi/model";
+import { AGENT } from "../capture";
 import {
   AcpClient,
   acpUrl,
@@ -31,7 +33,6 @@ import {
 import { convertSession, linkedKeys, namedRepos, parentOf } from "./convert";
 
 export const DEVIN_CLOUD_SOURCE = "devin-cloud";
-const DEVIN_FORMAT_ID = "devin";
 const DEFAULT_API = "https://api.devin.ai";
 
 const DAY = 86_400_000;
@@ -120,9 +121,6 @@ export interface DevinCloudCursor {
   /** Sessions to read again: running, failed, or sent without some output. */
   pending: string[];
 }
-
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The checkpoint as this connector wrote it; null before the first run. */
 export function readDevinCloudCursor(raw: Cursor | null): DevinCloudCursor {
@@ -318,6 +316,8 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
       const id = ctx.source.id;
       const now = ctx.now().getTime();
       const save = () => ctx.checkpoint.write(cursor as unknown as Cursor);
+      /** The exclude entry that matches any of `repos`. */
+      const excludedBy = (repos: readonly string[]) => ctx.excludedBy?.(matchable(repos));
       /** Each session's archived repositories, read once a poll. */
       const archive = new Map<string, string[]>();
       // An old session can reappear without the repositories it used to name.
@@ -417,7 +417,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         }
         let newest = cursor.window;
         let budget = config.max_sessions;
-        let settled = true;
         const fetcher = (input: string, init?: RequestInit) => ctx.fetch(input, init);
         const listedById = new Map(mine.map((s) => [s.sessionId, s]));
         /** Let go this poll with a session they wait on: passed over when their turn comes. */
@@ -459,10 +458,18 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             provenance: { cursor: where },
           });
         };
+        /** Sets `seen` from the session's listed activity, and returns that activity. */
         const seenNow = (key: string, e: SessionEntry) => {
           const listedAs = listedById.get(key);
           const seen = listedAs && activity(listedAs);
           if (seen) e.seen = seen;
+          return seen;
+        };
+        /** Counts `key` as let go: no longer pending, seen as listed now. */
+        const release = (key: string, e: SessionEntry) => {
+          tally.unread++;
+          pending.delete(key);
+          return seenNow(key, e);
         };
         /** Lets `id` go after its last failed read, until its activity moves, and the sessions
          * waiting for that read with it, under one notice: none holds the window or the reads.
@@ -477,10 +484,8 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           failed = `session ${id} could not be read`,
           again = false,
         ) => {
-          tally.unread++;
-          pending.delete(id);
+          release(id, entry);
           delete entry.failures;
-          seenNow(id, entry);
           entry.unread = why;
           const waiting = [...pending].filter(
             (k) =>
@@ -490,9 +495,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           );
           for (const k of waiting) {
             const e = cursor.sessions[k] as SessionEntry;
-            tally.unread++;
-            pending.delete(k);
-            seenNow(k, e);
+            release(k, e);
             e.at = ctx.now().toISOString();
             released.add(k);
           }
@@ -534,6 +537,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           await letGo(parent, entry, why, child, failed, again);
           return { unread: parent };
         };
+        const noteExcluded = (key: string, by: string) => {
+          tally.excluded++;
+          ctx.excluded?.();
+          ctx.log.info(`session ${key}: not stored, the org excludes ${by} ([capture] exclude)`);
+        };
         /** Parents this source does not store, as looked up this poll. */
         const lookedUp = new Map<string, Verdict>();
         /** What `parent` passes on to `child`: its repositories and its own parent's, up the
@@ -546,12 +554,13 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           trail: ReadonlySet<string> = new Set([child]),
         ): Promise<Verdict> => {
           if (trail.has(parent)) return { repos: [] };
+          /** Remembered for the rest of this poll. */
+          const memo = (verdict: Verdict) => {
+            lookedUp.set(parent, verdict);
+            return verdict;
+          };
           const leaveOut = (by: string): Verdict => {
-            tally.excluded++;
-            ctx.excluded?.();
-            ctx.log.info(
-              `session ${parent}: not stored, the org excludes ${by} ([capture] exclude)`,
-            );
+            noteExcluded(parent, by);
             cursor.sessions[parent] = { excluded: by, at: ctx.now().toISOString() };
             return { excluded: by };
           };
@@ -566,7 +575,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           let read = false;
           if (repos !== undefined) {
             // The list as it is now: what it excludes needs no ancestor read.
-            const by = ctx.excludedBy?.(matchable(repos));
+            const by = excludedBy(repos);
             if (by !== undefined) return { excluded: by };
           } else {
             const earlier = lookedUp.get(parent);
@@ -586,7 +595,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             // Read this poll and failed: the child waits for it.
             if (handled.has(parent)) return { wait: parent };
             // What it is known to have named settles it before its archive is read.
-            const noted = ctx.excludedBy?.(matchable(known?.observed ?? []));
+            const noted = excludedBy(known?.observed ?? []);
             if (noted !== undefined) return leaveOut(noted);
             let observed: string[];
             try {
@@ -595,10 +604,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               if (!(err instanceof HistoryUnreadable)) throw err;
               tally.errors++;
               ctx.log.error(`${err.message}; tried again next poll`);
-              lookedUp.set(parent, { wait: parent });
-              return { wait: parent };
+              return memo({ wait: parent });
             }
-            const denied = ctx.excludedBy?.(matchable(observed));
+            const denied = excludedBy(observed);
             if (denied !== undefined) return leaveOut(denied);
             // Once a poll: should it fail, the parent's other children wait for the next.
             lookedUp.set(parent, { wait: parent });
@@ -623,17 +631,14 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 gone !== undefined,
                 `the owner of session ${parent} could not be looked up`,
               );
-              lookedUp.set(parent, failed);
-              return failed;
+              return memo(failed);
             }
             if (owner !== self.user_id) {
-              lookedUp.set(parent, { repos: observed });
-              return { repos: observed };
+              return memo({ repos: observed });
             }
             // A read like any other, out of max_sessions.
             if (budget <= 0) {
-              lookedUp.set(parent, { spent: parent });
-              return { spent: parent };
+              return memo({ spent: parent });
             }
             let replayed: Replay;
             try {
@@ -642,14 +647,13 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               replayed = await (await live()).replay(parent);
             } catch (err) {
               const failed = await failedRead(parent, child, err, gone !== undefined);
-              lookedUp.set(parent, failed);
-              return failed;
+              return memo(failed);
             }
             const named = namedRepos(replayed.updates, replayed.session);
             repos = [...new Set([...named, ...observed])];
             repo = repoOf(named) ?? null;
             // Its own repositories settle it before its parent is read.
-            const by = ctx.excludedBy?.(matchable(repos));
+            const by = excludedBy(repos);
             if (by !== undefined) return leaveOut(by);
             above = parentOf(replayed.updates);
             read = true;
@@ -682,8 +686,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           const resolved = cursor.sessions[parent];
           if (resolved && "repos" in verdict) resolved.repos = verdict.repos;
           if (read && ("excluded" in verdict || "repos" in verdict)) {
-            const by =
-              "excluded" in verdict ? verdict.excluded : ctx.excludedBy?.(matchable(verdict.repos));
+            const by = "excluded" in verdict ? verdict.excluded : excludedBy(verdict.repos);
             if (by !== undefined) return leaveOut(by);
           }
           return verdict;
@@ -704,10 +707,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           // It waits again below, if it still does.
           delete entry.waits;
 
-          const exclude = async (by: string) => {
-            tally.excluded++;
-            ctx.excluded?.();
-            ctx.log.info(`session ${key}: not stored, the org excludes ${by} ([capture] exclude)`);
+          /** Not saved here: the caller saves, the session's handling last. */
+          const exclude = (by: string) => {
+            noteExcluded(key, by);
             // On `entry` itself, which is what the session's handling saves last.
             for (const field of [
               "seen",
@@ -723,14 +725,15 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             cursor.sessions[key] = entry;
             pending.delete(key);
             handled.add(key);
-            await save();
           };
           // Before anything of the session is read: an excluded one never enters seshi. The
           // repositories its last read named, and its parents', count too, then those archived.
-          let excludedBy = ctx.excludedBy?.(
-            matchable([...session.repos, ...(known?.repos ?? []), ...(known?.observed ?? [])]),
-          );
-          if (excludedBy === undefined) {
+          let excluding = excludedBy([
+            ...session.repos,
+            ...(known?.repos ?? []),
+            ...(known?.observed ?? []),
+          ]);
+          if (excluding === undefined) {
             let past: string[];
             try {
               past = await historical(key, known);
@@ -743,10 +746,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               continue;
             }
             if (past.length) entry.observed = past;
-            excludedBy = ctx.excludedBy?.(matchable(past));
+            excluding = excludedBy(past);
           }
-          if (excludedBy !== undefined) {
-            await exclude(excludedBy);
+          if (excluding !== undefined) {
+            exclude(excluding);
+            await save();
             continue;
           }
           if (session.statusEnum === "running") {
@@ -759,7 +763,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           // Out of reads: the rest wait for the next poll, children held here still finish.
           if (replay === undefined && budget <= 0) {
             more = true;
-            settled = false;
             continue;
           }
           /** Left for later, in this poll or the next: nothing of it is saved now. */
@@ -781,7 +784,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             if ("wait" in verdict || "spent" in verdict) {
               if ("spent" in verdict) {
                 more = true;
-                settled = false;
               }
               // Its parent, or an ancestor further up.
               const on = "wait" in verdict ? verdict.wait : verdict.spent;
@@ -791,16 +793,13 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               return undefined;
             }
             if ("excluded" in verdict) {
-              await exclude(verdict.excluded);
+              exclude(verdict.excluded);
               return undefined;
             }
             if ("unread" in verdict) {
               // Let go with it, until its own activity moves.
-              tally.unread++;
-              pending.delete(key);
+              const seen = release(key, entry);
               entry.waits = verdict.unread;
-              const seen = activity(session);
-              if (seen) entry.seen = seen;
               // Named in that one's record when let go with it, else recorded here.
               if (!noticed.has(key)) {
                 await recordUnread(
@@ -819,7 +818,6 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               if ((await follow(entry.parent)) === undefined) continue;
               if (budget <= 0) {
                 more = true;
-                settled = false;
                 later = true;
                 continue;
               }
@@ -834,9 +832,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
             // A parent read can end this poll. Checkpoint what we already
             // learned from the child, even when that read has to wait.
             entry.observed = [...new Set([...own, ...(entry.observed ?? [])])];
-            const denied = ctx.excludedBy?.(matchable(entry.observed));
+            const denied = excludedBy(entry.observed);
             if (denied !== undefined) {
-              await exclude(denied);
+              exclude(denied);
               continue;
             }
             let inherited: Inherited = { repos: [] };
@@ -853,9 +851,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               ...new Set([...own, ...inherited.repos, ...(entry.repos ?? []), ...entry.observed]),
             ];
             delete entry.observed;
-            const excludedNow = ctx.excludedBy?.(matchable(repos));
+            const excludedNow = excludedBy(repos);
             if (excludedNow !== undefined) {
-              await exclude(excludedNow);
+              exclude(excludedNow);
               continue;
             }
             entry.repos = repos;
@@ -870,10 +868,15 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 for (let b = 0; b < keys.length; b += resourceBatch) {
                   const batch = keys.slice(b, b + resourceBatch);
                   const urls = await (await live()).resourceUrls(key, batch);
-                  for (let i = 0; i < urls.length; i += DOWNLOADS_AT_ONCE) {
-                    await Promise.all(
-                      urls.slice(i, i + DOWNLOADS_AT_ONCE).map(async ({ url, headers }, j) => {
-                        if (!url) return;
+                  // `DOWNLOADS_AT_ONCE` workers; none starts another once one has failed.
+                  let next = 0;
+                  let failed = false;
+                  const worker = async () => {
+                    while (!failed && next < urls.length) {
+                      const i = next++;
+                      const { url, headers } = urls[i] as (typeof urls)[number];
+                      if (!url) continue;
+                      try {
                         const read = await quietFor(
                           timeoutMs,
                           "a download",
@@ -882,13 +885,19 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                             return res.ok ? readCapped(res, downloadLimit, alive) : undefined;
                           },
                         );
-                        if (read === undefined) return;
-                        const name = batch[i + j] as string;
+                        if (read === undefined) continue;
+                        const name = batch[i] as string;
                         contents.set(name, read.text);
                         if (read.cut) oversized.add(name);
-                      }),
-                    );
-                  }
+                      } catch (err) {
+                        failed = true;
+                        throw err;
+                      }
+                    }
+                  };
+                  await Promise.all(
+                    Array.from({ length: Math.min(DOWNLOADS_AT_ONCE, urls.length) }, worker),
+                  );
                 }
               } catch (err) {
                 if (ctx.signal.aborted || err instanceof Unreachable) throw err;
@@ -921,7 +930,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 schema: ENVELOPE_SCHEMA,
                 source: DEVIN_CLOUD_SOURCE,
                 source_id: id,
-                format: DEVIN_FORMAT_ID,
+                format: AGENT,
                 session_key: key,
                 payload: {
                   kind: "log",
@@ -976,8 +985,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               }
             }
             delete entry.failures;
-            const seen = activity(session);
-            if (seen) entry.seen = seen;
+            seenNow(key, entry);
           } catch (err) {
             if (ctx.signal.aborted || err instanceof DevinAuthError || err instanceof Unreachable) {
               throw err;
@@ -1005,15 +1013,12 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         // session still to be read again. It reaches the newest `updatedAt` listed, any
         // member's, by Devin's clock: what the listing filters on, so it moves while the member
         // is idle, and seshi's clock never enters.
-        if (settled) {
+        if (!more) {
           for (const s of listed) if (later(s.updatedAt, newest)) newest = s.updatedAt;
-          for (const s of mine) {
-            const at = activity(s);
-            if (later(at, newest)) newest = at;
-          }
           let waiting: string | undefined;
           for (const s of mine) {
             const at = activity(s);
+            if (later(at, newest)) newest = at;
             if (pending.has(s.sessionId) && at && (waiting === undefined || later(waiting, at))) {
               waiting = at;
             }
@@ -1025,8 +1030,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           }
           // A session to read again stays listed, the window never passing it; one no longer
           // listed was deleted, or left the organization.
-          const listedIds = new Set(mine.map((s) => s.sessionId));
-          for (const id of [...pending]) if (!listedIds.has(id)) pending.delete(id);
+          for (const id of [...pending]) if (!listedById.has(id)) pending.delete(id);
         }
         cursor.pending = [...pending];
       } finally {

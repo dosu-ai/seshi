@@ -1,7 +1,7 @@
 import { normalized } from "@seshi/formats/testing";
 import { describe, expect, test } from "vitest";
 import { DEVIN_FORMAT } from "../index";
-import { CUT_OUTPUT, convertSession, lineDiff, linkedKeys } from "./convert";
+import { CUT_OUTPUT, convertSession, lineDiff, linkedKeys, namedRepos } from "./convert";
 
 type Json = Record<string, unknown>;
 
@@ -250,11 +250,7 @@ describe("convertSession", () => {
         "cognition.ai/repo": "acme/tools",
       }),
     ];
-    expect(convertSession("devin-aaaa", withRepo, named, new Map()).repos.sort()).toEqual([
-      "acme/app",
-      "acme/lib",
-      "acme/tools",
-    ]);
+    expect(namedRepos(withRepo, named).sort()).toEqual(["acme/app", "acme/lib", "acme/tools"]);
   });
 
   test("an edit carrying its text inline is a diff, and needs no download", () => {

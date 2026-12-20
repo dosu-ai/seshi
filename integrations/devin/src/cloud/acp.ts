@@ -2,10 +2,10 @@
  * needs. Devin calls the endpoint unstable, and `_cognition.ai/resource/load` (what its web app
  * reads full outputs with) is not in its published API. */
 
-type Json = Record<string, unknown>;
+import { isObject, type Json, meta, str } from "./json";
 
-const isObject = (v: unknown): v is Json =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
+/** The base URL without its trailing slashes. */
+const trimBase = (base: string) => base.replace(/\/+$/, "");
 
 /** The part of a WebSocket the client uses, so tests can stand one in. */
 export interface AcpSocket {
@@ -60,7 +60,7 @@ export interface DevinSelf {
 export function acpUrl(base: string): string {
   const url = new URL(base);
   url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
-  url.pathname = `${url.pathname.replace(/\/+$/, "")}/acp/live`;
+  url.pathname = `${trimBase(url.pathname)}/acp/live`;
   return url.toString();
 }
 
@@ -99,7 +99,7 @@ export async function devinSelf(
   timeoutMs = 60_000,
 ): Promise<DevinSelf> {
   const body = await quietFor(timeoutMs, "Devin's /v3/self", async (signal) => {
-    const res = await fetcher(`${base.replace(/\/+$/, "")}/v3/self`, {
+    const res = await fetcher(`${trimBase(base)}/v3/self`, {
       headers: { Authorization: `Bearer ${token}` },
       signal,
     });
@@ -131,7 +131,7 @@ export async function devinSessionOwner(
   fetcher: Fetcher,
   timeoutMs = 60_000,
 ): Promise<string | undefined> {
-  const url = `${base.replace(/\/+$/, "")}/v3/organizations/${encodeURIComponent(orgId)}/sessions/${encodeURIComponent(sessionId)}`;
+  const url = `${trimBase(base)}/v3/organizations/${encodeURIComponent(orgId)}/sessions/${encodeURIComponent(sessionId)}`;
   return quietFor(timeoutMs, "Devin's session lookup", async (signal) => {
     const res = await fetcher(url, { headers: { Authorization: `Bearer ${token}` }, signal });
     if (res.status === 401) throw new DevinAuthError("Devin refused the token (401)");
@@ -158,9 +158,6 @@ export interface Replay {
   updates: Json[];
   session: Json;
 }
-
-const meta = (v: Json): Json => (isObject(v._meta) ? v._meta : {});
-const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 
 function listed(raw: unknown): ListedSession | undefined {
   if (!isObject(raw) || typeof raw.sessionId !== "string") return undefined;
@@ -219,9 +216,9 @@ export class AcpClient {
   static async connect(options: AcpClientOptions): Promise<AcpClient> {
     options.signal.throwIfAborted();
     const socket = (options.socket ?? bunSocket)(options.url, options.token);
-    const client = new AcpClient(socket, options.timeoutMs ?? 60_000, options.signal);
-    options.signal.throwIfAborted();
     const timeoutMs = options.timeoutMs ?? 60_000;
+    const client = new AcpClient(socket, timeoutMs, options.signal);
+    options.signal.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
       let done = false;
       const settle = (error?: Error) => {

@@ -1,12 +1,9 @@
 /** A Devin Cloud replay as the ATIF document a local Devin session becomes, so both are read
  * alike. */
 
-type Json = Record<string, unknown>;
+import { DEVIN_ATIF_VERSION } from "../db";
+import { isObject, type Json, meta, str } from "./json";
 
-const isObject = (v: unknown): v is Json =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-const meta = (v: Json): Json => (isObject(v._meta) ? v._meta : {});
-const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 const blocks = (content: unknown): Json[] =>
   (Array.isArray(content) ? content : content === undefined ? [] : [content]).filter(isObject);
 const textOf = (content: unknown) =>
@@ -62,6 +59,12 @@ export function lineDiff(before: string, after: string): string {
   return [`@@ line ${start + 1} @@`, ...removed, ...added].join("\n");
 }
 
+/** The current value of one of the session's options. */
+const configOption = (session: Json, id: string) =>
+  (Array.isArray(session.configOptions) ? session.configOptions : [])
+    .filter(isObject)
+    .find((o) => o.configId === id)?.currentValue;
+
 /** The repositories a replay names. */
 export function namedRepos(updates: readonly Json[], session: Json): string[] {
   const repos = new Set<string>();
@@ -70,9 +73,7 @@ export function namedRepos(updates: readonly Json[], session: Json): string[] {
     const named = u ? str(meta(u)["cognition.ai/repo"]) : undefined;
     if (named) repos.add(named);
   }
-  const chosen = (Array.isArray(session.configOptions) ? session.configOptions : [])
-    .filter(isObject)
-    .find((o) => o.configId === "repos")?.currentValue;
+  const chosen = configOption(session, "repos");
   for (const r of Array.isArray(chosen) ? chosen : String(chosen ?? "").split(/[\s,]+/)) {
     if (typeof r === "string" && r !== "") repos.add(r);
   }
@@ -111,7 +112,6 @@ export interface Converted {
   complete: boolean;
   parent?: string;
   ownerEmail?: string;
-  repos: string[];
 }
 
 export interface ConvertOptions {
@@ -385,13 +385,9 @@ export function convertSession(
     revision !== undefined && title !== undefined ? `${revision}#${fingerprint(title)}` : revision;
 
   const sm = meta(session);
-  const option = (id: string) =>
-    (Array.isArray(session.configOptions) ? session.configOptions : [])
-      .filter(isObject)
-      .find((o) => o.configId === id)?.currentValue;
-  const version = str(option("devin_version")) ?? "cloud";
+  const version = str(configOption(session, "devin_version")) ?? "cloud";
   const document: Json = {
-    schema_version: "ATIF-v1.7",
+    schema_version: DEVIN_ATIF_VERSION,
     session_id: sessionId,
     agent: { name: "devin", version },
     extra: {
@@ -416,6 +412,5 @@ export function convertSession(
     complete,
     ...(parent ? { parent } : {}),
     ...(ownerEmail ? { ownerEmail } : {}),
-    repos: namedRepos(updates, session),
   };
 }
