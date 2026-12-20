@@ -52,6 +52,7 @@
     "@seshi/integration-datadog-trajectory": "workspace:*",
     "@seshi/integration-droid": "workspace:*",
     "@seshi/integration-gemini-cli": "workspace:*",
+    "@seshi/integration-grok": "workspace:*",
     "@seshi/integration-opencode": "workspace:*",
     "@seshi/integration-pi": "workspace:*",
     "@seshi/kit": "workspace:*",

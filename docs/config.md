@@ -424,13 +424,14 @@ The `redactor` step also accepts `categories` (`name`, `description`, `examples`
 
 Configures external ingestion sources beyond direct uploads. Every source requires a unique `id` (lowercase letters and digits separated by single `-`; `"upload"` is reserved) and `type`, and supports `enabled` (default `true`), `visibility`, `[sources.filter]` overrides, and `labels` (up to 32 key/value strings following [Labels](#labels) rules, overriding labels in ingested data). Each source writes as service account `svc:<id>`.
 
-The worker polls `datadog`, `cursor-cloud`, `claude-compliance`, and `s3` sources on their configured `interval` (`seshi sync status` lists active pollers); `otlp` sources are push-only. Unparseable items are logged under `sources/<id>/failed/` and inspected with `seshi sync failed <id>`.
+The worker polls `datadog`, `cursor-cloud`, `devin-cloud`, `claude-compliance`, and `s3` sources on their configured `interval` (`seshi sync status` lists active pollers); `otlp` sources are push-only. Unparseable items are logged under `sources/<id>/failed/` and inspected with `seshi sync failed <id>`.
 
 | `type` | Fields and defaults | Guide |
 |---|---|---|
 | `otlp` | `quiet_period` (`"10m"`): publishes sessions after spans stay quiet for this duration. Receives pushes at `POST /otlp/v1/traces` and `POST /otlp/v1/logs` authenticated with a service token for this source. | [otlp.md](otlp.md) |
 | `datadog` | `site` (`"datadoghq.com"`), `api_url` (overrides `https://api.<site>`; `https` or localhost `http`), `api_key`, `app_key` (secrets), `ml_app`, `tags` (`key:value`, all must match), `interval` (`"5m"`), `overlap` (`"10m"`), `lag` (`"2m"`), `backfill` (`"7d"`), `page_size` (`500`, max `5000`), `quiet_period` (`"10m"`). | [datadog.md](datadog.md) |
 | `cursor-cloud` | `api_key` (secret), `api_url` (overrides `https://api.cursor.com`; `https` or localhost `http`), `interval` (`"5m"`), `lookback` (`"25h"`), `max_streams` (`20`, max `60`), `usage` (`true`). | [cursor-cloud.md](cursor-cloud.md) |
+| `devin-cloud` | `token` (secret: a member's personal access token), `org_id` (the Devin organization to read), `api_url` (overrides `https://api.devin.ai`; `https` or localhost `http`), `interval` (`"5m"`), `lookback` (`"25h"`, first poll only), `max_sessions` (`20`, max `200`), `full_output` (`false`; `true` downloads full command output and edited files through a call outside Devin's published API). | [devin-cloud.md](devin-cloud.md) |
 | `claude-compliance` | `api_key` (secret: Compliance Access Key), `api_url` (overrides `https://api.anthropic.com`), `interval` (`"5m"`), `lookback` (`"30d"`), `product_surfaces` (`[]` = all), `organization_ids` (`[]` = all), `user_ids` (`[]` = all, max `10`), `max_sessions` (`50`, max `1000`). | [claude-compliance.md](claude-compliance.md) |
 | `s3` | `url`, `prefix`, `credentials` or `role` (`arn`, `external_id`), `region`, `endpoint`, `account_id`, `account_name`, `include` globs, `format` (`"auto"`), `ordered_keys` (`false`), `interval` (`"5m"`), `path`. | [s3-sync.md](s3-sync.md) |
 

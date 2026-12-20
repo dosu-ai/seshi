@@ -12,6 +12,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -183,6 +184,50 @@ describe.skipIf(windows)("install.sh", () => {
     } finally {
       server.stop(true);
     }
+  });
+
+  it("gives up on a download that stalls instead of waiting for ever", async () => {
+    writeRelease(root, "1.2.3");
+    const args = join(dir, "curl-args");
+    // curl's exit code when a transfer stays under --speed-limit for --speed-time.
+    fake("curl", `echo "$@" >> "${args}"; exit 28`);
+    const ran = await install(["--base-url", base(), "--dir", join(dir, "bin")]);
+    expect(ran.code).not.toBe(0);
+    expect(readFileSync(args, "utf8")).toContain(
+      "--connect-timeout 30 --speed-limit 1024 --speed-time 60",
+    );
+    // wget, where there is no curl, gives up when nothing arrives for a minute.
+    expect(readFileSync(SCRIPT, "utf8")).toContain("wget --https-only -q --timeout=60 ");
+  });
+
+  it("keeps a download on https, whatever its scheme's case, and through a plain mirror's redirects", async () => {
+    const args = join(dir, "curl-args");
+    fake("curl", `echo "$@" >> "${args}"; exit 22`);
+    const bin = join(dir, "bin");
+    await install(["--version", "1.2.3", "--base-url", "HTTPS://mirror.invalid/r", "--dir", bin]);
+    await install(["--version", "1.2.3", "--base-url", "http://127.0.0.1:9/r", "--dir", bin]);
+    const calls = readFileSync(args, "utf8").split("\n");
+    expect(calls.find((c) => c.includes("HTTPS://mirror.invalid"))).toContain("--proto =https");
+    expect(calls.find((c) => c.includes("http://127.0.0.1:9"))).toContain("--proto-redir =https");
+    // wget, where there is no curl, follows no redirect from a plain mirror.
+    expect(readFileSync(SCRIPT, "utf8")).toContain("wget --max-redirect=0 ");
+  });
+
+  it("refuses a file: mirror where there is wget but no curl, which it needs", async () => {
+    writeRelease(root, "1.2.3");
+    // wget, and what the script runs before it downloads.
+    const tools = join(dir, "tools");
+    mkdirSync(tools);
+    for (const name of ["mktemp", "rm"]) symlinkSync(Bun.which(name) as string, join(tools, name));
+    const calls = join(dir, "wget-calls");
+    fake("wget", `echo "$@" >> "${calls}"; exit 1`);
+    const ran = await install(["--base-url", base(), "--dir", join(dir, "bin")], {
+      shell: "/bin/sh",
+      env: { PATH: `${fakes}:${tools}` },
+    });
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain("a file: --base-url needs curl");
+    expect(existsSync(calls)).toBe(false);
   });
 
   it("refuses an archive that does not match SHA256SUMS and installs nothing", async () => {

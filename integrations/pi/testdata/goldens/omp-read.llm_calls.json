@@ -1,0 +1,30 @@
+[
+  {
+    "id": "32eaf565",
+    "model": "fake-1",
+    "provider": "fake",
+    "usage": {
+      "input_tokens": 101,
+      "output_tokens": 51,
+      "cache_read_input_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "total_tokens": 152
+    },
+    "stop_reason": "toolUse",
+    "request_id": "chatcmpl-1"
+  },
+  {
+    "id": "8180ffa9",
+    "model": "fake-1",
+    "provider": "fake",
+    "usage": {
+      "input_tokens": 102,
+      "output_tokens": 52,
+      "cache_read_input_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "total_tokens": 154
+    },
+    "stop_reason": "stop",
+    "request_id": "chatcmpl-2"
+  }
+]
