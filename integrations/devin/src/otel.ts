@@ -143,7 +143,11 @@ export const devinAttributes: SpanAttributeMapper = {
     switch (kind) {
       case "user_prompt": {
         const prompt = nonBlank(a.string("prompt"));
-        if (prompt !== undefined) out.input = [{ role: "user", content: prompt, timestamp: at }];
+        if (prompt !== undefined) {
+          out.input = [{ role: "user", content: prompt, timestamp: at }];
+          // Typed, not a replayed history: the same words typed again are a new message.
+          out.input_event = kind;
+        }
         break;
       }
       case "assistant_response": {
