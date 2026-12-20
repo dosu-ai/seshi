@@ -10,13 +10,14 @@ import {
   LayoutError,
   readLayout,
   type Store,
+  StoreError,
   setLayout,
 } from "@seshi/store";
-import { openAccount } from "../account/account";
+import { credentialLocation, openAccount } from "../account/account";
 import { writeServerlessConfig } from "../account/cli-file";
 import { EXIT } from "../cli/exit";
 import { failWith, Refused } from "../cli/failures";
-import { emit, helpOrUsageError, takeJson } from "../cli/output";
+import { CREDENTIAL_USAGE, emit, helpOrUsageError, takeJson } from "../cli/output";
 import { type BucketKey, bucketKeyFromEnv, saveBucketKey } from "../serverless/keys";
 import { openServerlessStore, refusalOf, runStorageTest, storageRefusal } from "../serverless/open";
 import { expandHome, homeFor } from "../serverless/settings";
@@ -29,6 +30,7 @@ const USAGE = [
   "",
   "Set this machine up to write a shared bucket directly, with no server (F11). To use a seshi",
   "server instead: seshi login --server <url>.",
+  CREDENTIAL_USAGE,
 ].join("\n");
 
 /** What `--admin` writes when the bucket has no shared settings yet (F11.6). */
@@ -69,7 +71,10 @@ function keyFallback(url: string): string {
   if (url.startsWith("gs://")) {
     return "Application Default Credentials are used (GOOGLE_APPLICATION_CREDENTIALS, gcloud's application-default login, else the metadata server), or none with STORAGE_EMULATOR_HOST";
   }
-  return "the AWS_* / S3_* / R2_* variables in the environment are used";
+  if (url.startsWith("r2://")) {
+    return "the R2_* / S3_* / AWS_* variables in the environment are used";
+  }
+  return "the AWS_* / S3_* variables in the environment are used, else the ECS task role, EKS Pod Identity, or EC2 instance role";
 }
 
 async function askKey(ctx: CommandContext, url: string): Promise<BucketKey | undefined> {
@@ -97,7 +102,13 @@ async function askKey(ctx: CommandContext, url: string): Promise<BucketKey | und
     // A SAS token is a query string with a signature; an account key is base64.
     return /(^|[?&])sig=/.test(given) ? { sas_token: given } : { account_key: given };
   }
-  const id = (await terminal.ask("Bucket access key id (empty: use the environment): ")).trim();
+  const id = (
+    await terminal.ask(
+      url.startsWith("r2://")
+        ? "Bucket access key id (empty: use the environment): "
+        : "Bucket access key id (empty: use environment or IAM role): ",
+    )
+  ).trim();
   if (!id) return undefined;
   const secret = (await terminal.ask("Secret access key: ", { hidden: true })).trim();
   if (!secret) throw new Refused(EXIT.usage, "usage", "no secret access key given");
@@ -156,7 +167,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     return helpOrUsageError(ctx, json, "--url is s3://, r2://, az://, gs:// or file://", USAGE);
   }
   try {
-    const account = openAccount(ctx);
+    const account = await openAccount(ctx);
     const named = values.owner ?? account.cli.user ?? ctx.env.USER ?? ctx.env.USERNAME;
     const owner = named !== undefined ? usernameOwner(named) : undefined;
     if (owner === undefined) {
@@ -176,8 +187,11 @@ export async function run(ctx: CommandContext): Promise<number> {
     if (values["key-from-env"]) {
       try {
         key = bucketKeyFromEnv(ctx.env, url, values["account-name"]);
-      } catch {
-        // Only reading the gs:// key file GOOGLE_APPLICATION_CREDENTIALS names can fail here.
+      } catch (err) {
+        if (err instanceof StoreError) {
+          return helpOrUsageError(ctx, json, `--key-from-env: ${err.message}`, USAGE);
+        }
+        // Reading the gs:// key file GOOGLE_APPLICATION_CREDENTIALS names can fail here.
         return helpOrUsageError(
           ctx,
           json,
@@ -279,7 +293,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       `This machine now writes ${url} directly, as ${owner}.`,
       `  marker        ${created ? "created" : "found"} (${marker.schema}, mode ${marker.mode ?? "not set"})`,
       `  storage test  conditional uploads ok; conditional deletes ${storage.conditionalDelete ? "ok" : "not supported"}`,
-      `  bucket key    ${key ? `in the ${account.secrets.kind}` : url.startsWith("file://") ? "none (a folder)" : "from the environment"}`,
+      `  bucket key    ${key ? `in ${credentialLocation(account.secrets.kind)}` : url.startsWith("file://") ? "none (a folder)" : "from the environment"}`,
       ...(values.admin
         ? [`  shared config ${pushed ? `wrote ${SHARED_PREFIX}${SHARED_CONFIG}` : "already there"}`]
         : []),

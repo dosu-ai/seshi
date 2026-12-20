@@ -97,6 +97,10 @@ docker compose up -d --wait
 (Google Cloud Storage) in `.env`, with the region, account id, or account name and the
 credentials beside it (or the cloud's standard environment variables or workload identity;
 [docs/config.md](../../docs/config.md#store) lists each). `.env.example` shows the lines.
+On an EC2 instance with an IAM instance profile, omit `SESHI_STORE__CREDENTIALS__*`,
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, set `SESHI_STORE__REGION`,
+and set the instance's IMDSv2 hop limit (`HttpPutResponseHopLimit`) to `2` or higher so the
+container can reach `169.254.169.254`.
 With the default SQLite search backend, the `/data` volume only holds the search index, which
 the server rebuilds from the bucket if it is lost.
 

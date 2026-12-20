@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
 import { hostname } from "node:os";
-import { ensurePrivateDir, LocalLock, readText, writePrivateFile } from "./files";
+import { ensurePrivateDir, LocalLock, processAlive, readText, writePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
 
 /** An uploader that has not beaten for this long is taken to be gone. */
@@ -15,16 +15,7 @@ export interface UploaderLock {
   beat: string;
 }
 
-export function processAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM: it exists, and belongs to someone else.
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
+export { processAlive };
 
 export function readUploaderLock(paths: CapturePaths): UploaderLock | undefined {
   try {

@@ -325,6 +325,7 @@ describe("a running uploader", () => {
               server: "https://s.example",
               mode: "oidc",
               session: { issued_at: expires, expires_at: expires },
+              generation: `renewed-${expires}`,
               signed_in_at: "2026-12-01T00:00:00Z",
             },
           },
