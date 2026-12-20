@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-const flush = new URL("./flush.ts", import.meta.url).pathname;
+const flush = new URL("./flush.ts", import.meta.url).href;
 const SIZE = 440_000;
 
 /** Runs a process that writes `SIZE` bytes, runs `then` (the flush, by default) and exits
