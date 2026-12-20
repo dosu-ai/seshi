@@ -31,6 +31,7 @@ import {
   type SocketFactory,
 } from "./acp";
 import { convertSession, linkedKeys, namedRepos, parentOf } from "./convert";
+import { fingerprint } from "./json";
 
 export const DEVIN_CLOUD_SOURCE = "devin-cloud";
 const DEFAULT_API = "https://api.devin.ai";
@@ -433,6 +434,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
         const held = new Map<string, Replay>();
         /** Children put behind their parent this poll: once is enough. */
         const behind = new Set<string>();
+        /** The session each child was put behind this poll, so a loop of listed parents ends. */
+        const putBehind = new Map<string, string>();
+        /** Listed sessions whose read failed this poll: what they were known to name is not
+         * what they name now, so their children wait for them. */
+        const failedNow = new Set<string>();
         /** What a child takes from its parents: their repositories, and the one it is shown
          * with when it names none. */
         type Inherited = { repos: string[]; repo?: string };
@@ -566,17 +572,36 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           };
           const known = cursor.sessions[parent];
           if (known?.excluded !== undefined) return { excluded: known.excluded };
+          if (failedNow.has(parent)) {
+            return known?.unread !== undefined ? { unread: parent } : { wait: parent };
+          }
           if (queued.has(parent) && !handled.has(parent)) {
-            return behind.has(child) ? { wait: parent } : { first: parent };
+            if (behind.has(child)) return { wait: parent };
+            // A loop of listed parents: `parent` already waits, through any others, on `child`.
+            // It passes on what it is known to name, as a loop of unlisted ones passes on none.
+            for (
+              let p = putBehind.get(parent), n = 0;
+              p !== undefined && n <= putBehind.size;
+              n++
+            ) {
+              if (p === child) {
+                return {
+                  repos: [...new Set([...(known?.repos ?? []), ...(known?.observed ?? [])])],
+                };
+              }
+              p = putBehind.get(p);
+            }
+            return { first: parent };
           }
           let repos = known?.repos && [...new Set([...known.repos, ...(known.observed ?? [])])];
           let repo = known?.repo;
           let above = known?.parent;
           let read = false;
           if (repos !== undefined) {
-            // The list as it is now: what it excludes needs no ancestor read.
+            // The list as it is now: what it excludes needs no ancestor read, and leaves it out
+            // for good, as a parent read now would be.
             const by = excludedBy(repos);
-            if (by !== undefined) return { excluded: by };
+            if (by !== undefined) return leaveOut(by);
           } else {
             const earlier = lookedUp.get(parent);
             if (earlier !== undefined) return earlier;
@@ -685,7 +710,11 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           // parent link is pruned or no longer readable.
           const resolved = cursor.sessions[parent];
           if (resolved && "repos" in verdict) resolved.repos = verdict.repos;
-          if (read && ("excluded" in verdict || "repos" in verdict)) {
+          // One of the member's own parents, read now or before, is left out with what excludes it.
+          if (
+            (read || known?.repos !== undefined) &&
+            ("excluded" in verdict || "repos" in verdict)
+          ) {
             const by = "excluded" in verdict ? verdict.excluded : excludedBy(verdict.repos);
             if (by !== undefined) return leaveOut(by);
           }
@@ -706,6 +735,8 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
           delete entry.unread;
           // It waits again below, if it still does.
           delete entry.waits;
+          // New activity has its own polls for missing output.
+          if (moved) delete entry.tries;
 
           /** Not saved here: the caller saves, the session's handling last. */
           const exclude = (by: string) => {
@@ -775,6 +806,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               // That ancestor next, then this session again.
               if (replay !== undefined) held.set(key, replay);
               behind.add(key);
+              putBehind.set(key, verdict.first);
               const at = queue.findIndex((s) => s.sessionId === verdict.first);
               const first = at >= 0 ? queue.splice(at, 1) : [];
               queue.unshift(...first, session);
@@ -895,9 +927,12 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                       }
                     }
                   };
-                  await Promise.all(
+                  // Every download started ends before the replay is converted.
+                  const ends = await Promise.allSettled(
                     Array.from({ length: Math.min(DOWNLOADS_AT_ONCE, urls.length) }, worker),
                   );
+                  const failure = ends.find((e) => e.status === "rejected");
+                  if (failure) throw failure.reason;
                 }
               } catch (err) {
                 if (ctx.signal.aborted || err instanceof Unreachable) throw err;
@@ -914,9 +949,15 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               oversized,
             });
             const steps = converted.document.steps as unknown[];
-            const same =
-              converted.revision === entry.revision && converted.complete === entry.complete;
-            if (steps.length === 0 || converted.revision === undefined || same) {
+            // What was downloaded is part of what is sent: a replay of the same revision with an
+            // output now downloaded, or full_output turned on, is a new upload, not a repeat.
+            const downloaded = [...contents].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+            const revision =
+              converted.revision !== undefined && downloaded.length > 0
+                ? `${converted.revision}+${fingerprint(JSON.stringify(downloaded))}`
+                : converted.revision;
+            const same = revision === entry.revision && converted.complete === entry.complete;
+            if (steps.length === 0 || revision === undefined || same) {
               tally.unchanged++;
             } else {
               const redactToolCalls = ctx.toolCallsRedactedBy?.(matchable(repos));
@@ -925,7 +966,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               if (converted.ownerEmail && converted.ownerEmail.length <= 320) {
                 claims.email = converted.ownerEmail;
               }
-              const where = `${key}@${converted.revision}${converted.complete ? "" : "~cut"}`;
+              const where = `${key}@${revision}${converted.complete ? "" : "~cut"}`;
               const envelope: Envelope = {
                 schema: ENVELOPE_SCHEMA,
                 source: DEVIN_CLOUD_SOURCE,
@@ -956,7 +997,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 // A refusal is final for this revision; a later change is sent again.
                 tally.refused++;
                 ctx.log.error(`session ${key}: refused (${outcome.code}: ${outcome.message})`);
-                entry.revision = converted.revision;
+                entry.revision = revision;
                 entry.complete = converted.complete;
               } else if (outcome.status === "filtered") {
                 // Too short to keep yet: sent again when it changes.
@@ -967,7 +1008,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
                 if (outcome.status === "dropped") tally.dropped++;
                 else if (outcome.status === "unchanged") tally.unchanged++;
                 else tally.stored++;
-                entry.revision = converted.revision;
+                entry.revision = revision;
                 entry.complete = converted.complete;
               }
             }
@@ -978,11 +1019,9 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               // Read again for its outputs, a few polls, then kept as it is.
               tally.partial++;
               entry.tries = (entry.tries ?? 0) + 1;
+              // Its stored completeness stays: a later read that gets the output still sends it.
               if (entry.tries < OUTPUT_ATTEMPTS) pending.add(key);
-              else {
-                pending.delete(key);
-                entry.complete = true;
-              }
+              else pending.delete(key);
             }
             delete entry.failures;
             seenNow(key, entry);
@@ -991,6 +1030,7 @@ export function devinCloudConnector(options: DevinCloudConnectorOptions = {}): C
               throw err;
             }
             const why = (err as Error).message;
+            failedNow.add(key);
             entry.failures = (entry.failures ?? 0) + 1;
             if (entry.failures < READ_ATTEMPTS) {
               tally.errors++;

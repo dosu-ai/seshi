@@ -1847,4 +1847,92 @@ describe("devin-cloud source", () => {
     expect(devin.loads).toBe(2);
     expect(((ctx.submitted[0] as Envelope).payload as { text: string }).text).toContain("out k3");
   });
+
+  test("a session out of polls for its output gets polls again on new activity, and is sent once read", async () => {
+    const devin = new FakeDevin();
+    const key = "terminal_contents/devin-a/1.bin";
+    const a = devin.add("devin-a", {
+      updates: [user("Build it.", 0), ...shellWithOutput(key, "x".repeat(1000))],
+    });
+    devin.contents.set(key, "x".repeat(4000));
+    devin.downloads = false;
+    const ctx = new FakeContext(devin, FULL_OUTPUT);
+    for (let i = 0; i < 5; i++) await ctx.poll();
+    let cursor = readDevinCloudCursor(ctx.cursor);
+    expect(cursor.pending).toEqual([]);
+    expect(cursor.sessions["devin-a"]?.complete).toBe(false);
+    // Its activity moves, with no event of its own: the same revision.
+    a.sort = devinTime(ctx.now);
+    a.updated = devinTime(ctx.now);
+    await ctx.poll();
+    cursor = readDevinCloudCursor(ctx.cursor);
+    expect(cursor.sessions["devin-a"]?.tries).toBe(1);
+    expect(cursor.pending).toEqual(["devin-a"]);
+    devin.downloads = true;
+    await ctx.poll();
+    const last = ctx.submitted.at(-1) as Envelope;
+    expect(last.idempotency_key.endsWith("~cut")).toBe(false);
+    expect((last.payload as { text: string }).text).toContain("x".repeat(4000));
+  });
+
+  test("full outputs turned on and read again make a new upload, not a repeat", async () => {
+    const devin = new FakeDevin();
+    const key = "terminal_contents/devin-a/1.bin";
+    devin.add("devin-a", {
+      updates: [user("Build it.", 0), ...shellWithOutput(key, "x".repeat(1000))],
+    });
+    devin.contents.set(key, "x".repeat(4000));
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    const preview = ctx.submitted[0] as Envelope;
+    ctx.cursor = rewindDevinCloud(ctx.cursor, new Date(T0 - 60_000));
+    const full = new FakeContext(devin, FULL_OUTPUT);
+    full.cursor = ctx.cursor;
+    full.answers = ctx.answers;
+    await full.poll();
+    const sent = full.submitted[0] as Envelope;
+    expect(sent.idempotency_key).not.toBe(preview.idempotency_key);
+    expect((sent.payload as { text: string }).text).toContain("x".repeat(4000));
+  });
+
+  test("two listed sessions that name each other as parent are both stored", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: T0, updates: childUpdates("q") });
+    devin.add("devin-q", { at: T0 + 1000, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key).sort()).toEqual(["devin-p", "devin-q"]);
+    expect(readDevinCloudCursor(ctx.cursor).pending).toEqual([]);
+  });
+
+  test("a child waits for a listed parent whose read failed, not its old repositories", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: T0, repos: ["acme/app"] });
+    devin.add("devin-c", { at: T0 + 1000, updates: childUpdates("p") });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    expect(ctx.submitted).toHaveLength(2);
+    devin.touch("devin-p", ctx.now);
+    devin.touch("devin-c", ctx.now + 1000);
+    devin.broken.add("devin-p");
+    await ctx.poll();
+    expect(ctx.submitted).toHaveLength(2);
+    const cursor = readDevinCloudCursor(ctx.cursor);
+    expect(cursor.sessions["devin-c"]?.waits).toBe("devin-p");
+    expect([...cursor.pending].sort()).toEqual(["devin-c", "devin-p"]);
+  });
+
+  test("a stored parent the list now excludes is left out for good when a child asks", async () => {
+    const devin = new FakeDevin();
+    devin.add("devin-p", { at: T0, repos: ["acme/app"] });
+    const ctx = new FakeContext(devin);
+    await ctx.poll();
+    ctx.exclude = ["acme/app"];
+    devin.add("devin-c", { at: ctx.now, updates: childUpdates("p") });
+    await ctx.poll();
+    expect(ctx.submitted.map((e) => e.session_key)).toEqual(["devin-p"]);
+    const cursor = readDevinCloudCursor(ctx.cursor);
+    expect(cursor.sessions["devin-p"]?.excluded).toBe("acme/app");
+    expect(cursor.sessions["devin-c"]?.excluded).toBe("acme/app");
+  });
 });
