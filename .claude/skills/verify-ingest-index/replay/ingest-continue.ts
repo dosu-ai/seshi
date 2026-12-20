@@ -1,8 +1,10 @@
-// F6 (Ingest.tla NamedTracesExist, MCIngestContinue.cfg): a continuation's hash covers where it
-// starts (`source@from_record`) and its own events, not the prefix. A replace that ends at the
-// same record as the trace it replaced (the same turns with other text, as a redaction leaves
-// them) lets the same continuation, sent again on top of it, have the hash of the trace the
-// replace is about to delete: it finds that object, names it, and the replace deletes it.
+// F6 (Ingest.tla NamedTracesExist, MCOps), fixed: a continuation's hash covers
+// where it starts (`source@from_record`) and its own events, not the prefix. A replace that ends
+// at the same record as the trace it replaced (the same turns with other text, as a redaction
+// leaves them) lets the same continuation, sent again on top of it, have the hash of the trace
+// the replace is about to delete: it finds that object, writes it again and names it, and the
+// replace's delete removed it. The replace now deletes If-Match the ETag it read just before it
+// moved the pointer, so the continuation's write makes that delete fail.
 import { getBytes, readMetadata } from "@seshi/store";
 import { archive, OWNER, pauseAt, tempStore, traceKey, upload, verdict } from "./harness";
 

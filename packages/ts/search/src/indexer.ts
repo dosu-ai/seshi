@@ -303,13 +303,22 @@ export function tracesFrom(metadata: SessionMetadata, hash: string): string[] {
   return at < 0 ? currentTraces(metadata) : metadata.traces.slice(at).map((t) => t.content_hash);
 }
 
+/** Whether `metadata` shows the change `entry` announces, so the entry is done with. Its writer
+ * read the pointer, wanted the change against it, and wrote the entry before writing the pointer
+ * (`updateMetadataWithChange`), so the metadata read after the entry is that pointer, which
+ * must not show the change, or a later one. A replace shows once its trace is the session's
+ * only one: a session that already starts with the same trace (a replace by the log as it was
+ * before its continuations) does not show it until the replace lands. Continuations published
+ * on top since then hide it again; the entry then ages out (`FEED_LAG_MS`). */
 export function shows(metadata: SessionMetadata | null, entry: ChangeEntry): boolean {
   if (metadata === null) return entry.kind === "tombstone";
   if (metadata.status === "redacted") return true;
   if (entry.kind === "tombstone") return false;
   if (entry.kind === "visibility_changed") return metadata.visibility === entry.visibility;
   if (entry.content_hash === null) return true;
-  if (entry.replace === true) return metadata.traces[0]?.content_hash === entry.content_hash;
+  if (entry.replace === true) {
+    return metadata.traces.length === 1 && metadata.traces[0]?.content_hash === entry.content_hash;
+  }
   return metadata.traces.some((t) => t.content_hash === entry.content_hash);
 }
 
@@ -341,6 +350,11 @@ interface Replaced {
 type Plan =
   | { kind: "remove"; removal: Removal; metadata: SessionMetadata | null }
   | { kind: "apply"; update: SessionUpdate; metadata: SessionMetadata };
+
+/** When the plan's metadata was read. */
+function readAtOf(plan: Plan): number {
+  return plan.kind === "apply" ? (plan.update.read_at ?? 0) : plan.removal.read_at;
+}
 
 /** The records a plan writes: its session's row, and its events. */
 function weight(plan: Plan): number {
@@ -779,11 +793,15 @@ export class Indexer {
   ): Promise<boolean> {
     const plans = [...batch.plans.values()];
     const metadata = new Map([...batch.plans].map(([a, plan]) => [a, plan.metadata]));
-    const nowMs = this.now().getTime();
+    // An entry ages out by when its session's metadata was read, not by now: a metadata read
+    // the lag after the entry shows its change if it ever will (its writer moves the pointer
+    // within the lag). Judged by now, a pass slow between its read and this commit takes an
+    // entry as done against metadata read before the change landed.
+    const readAt = new Map([...batch.plans].map(([a, plan]) => [a, readAtOf(plan)]));
     const done = batch.entries.filter(({ key, entry }) => {
       if (!entry || !HEX64.test(entry.archive_id)) return true;
       const at = parseChangeKey(key.slice(prefix.length))?.at ?? 0;
-      if (nowMs - at >= this.lagMs) return true;
+      if ((readAt.get(entry.archive_id) ?? 0) - at >= this.lagMs) return true;
       return shows(metadata.get(entry.archive_id) ?? null, entry);
     });
     const committed = await this.index.commit({

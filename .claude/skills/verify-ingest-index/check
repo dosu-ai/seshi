@@ -1,7 +1,7 @@
 #!/bin/sh
-# Model-check the ingest and indexing pipelines, then replay each known finding against the
+# Model-check the ingest and indexing pipelines, then replay each fixed finding against the
 # real code. Run from anywhere; prints one line per job and exits 1 when any job's outcome is
-# not the one recorded in EXPECT below (a new break, or a known finding gone: see SKILL.md).
+# not the one recorded in EXPECT or REPLAYS below (a broken rule, or a finding back: SKILL.md).
 #
 #   .claude/skills/verify-ingest-index/check            every job
 #   .claude/skills/verify-ingest-index/check models     only the TLC jobs
@@ -18,27 +18,22 @@ TLC_TOOL='http:tla2tools[url=https://github.com/tlaplus/tlaplus/releases/downloa
 JAVA_TOOL='java@temurin-25'
 
 # job | spec | config | rule checked (blank: the config's own rules) | expected outcome
-# Expected is "pass", or the rule TLC reports broken. A finding fixed in the code flips its
-# line to "pass"; record it here and in SKILL.md together.
+# Expected is "pass", or the rule TLC reports broken while a finding is open (record it here
+# and in SKILL.md together).
 EXPECT='
-ingest-rest     |MCIngest|MCIngestRest     |                        |pass
-index-rest      |MCIndex |MCIndexRest      |                        |pass
-F1-sweep        |MCIngest|MCIngestSweep    |NamedTracesExist        |NamedTracesExist
-F2-parallel     |MCIngest|MCIngestParallel |NamedTracesExist        |NamedTracesExist
-F6-continue     |MCIngest|MCIngestContinue |NamedTracesExist        |NamedTracesExist
-F3-visibility   |MCIndex |MCIndex          |IndexHoldsVisibility    |IndexHoldsVisibility
-F4-replace-first|MCIndex |MCIndex          |IndexHoldsCurrentTraces |IndexHoldsCurrentTraces
-F5-slow-pass    |MCIndex |MCIndexSlow      |IndexHoldsCurrentTraces |IndexHoldsCurrentTraces
+ingest          |MCIngest|MCIngest         |                        |pass
+index           |MCIndex |MCIndex          |                        |pass
+index-chain     |MCIndex |MCIndexChain     |                        |pass
 '
 
-# replay script | expected: "reproduced" (exit 1) while the finding is open, else "fixed"
+# replay script | expected: "fixed" (exit 0), or "reproduced" (exit 1) while a finding is open
 REPLAYS='
-F1-sweep         ingest-sweep.ts      reproduced
-F2-parallel      ingest-giveup.ts     reproduced
-F6-continue      ingest-continue.ts   reproduced
-F3-visibility    index-visibility.ts  reproduced
-F4-replace-first index-replace.ts     reproduced
-F5-slow-pass     index-slow-pass.ts   reproduced
+F1-sweep         ingest-sweep.ts      fixed
+F2-parallel      ingest-giveup.ts     fixed
+F3-visibility    index-visibility.ts  fixed
+F4-replace-first index-replace.ts     fixed
+F5-slow-pass     index-slow-pass.ts   fixed
+F6-continue      ingest-continue.ts   fixed
 '
 
 # The jobs run TLC from a temp dir, so paths are made absolute against where check was run.

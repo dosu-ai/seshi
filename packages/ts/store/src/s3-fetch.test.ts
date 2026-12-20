@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { gzipJsonDeterministic } from "./json";
 import { publishObject } from "./publish";
 import { parseS3Url, S3Store } from "./s3";
 import {
@@ -374,10 +375,13 @@ describe("publishObject on S3 under SSE-KMS", () => {
     };
     const seen: string[] = [];
     const store = S3Store.fromUrl("s3://b/p", { region: "us-east-1", credentials, fetch });
-    const body = new TextEncoder().encode("a trace");
+    const body = gzipJsonDeterministic({ trace: "a trace" });
     expect(createHash("md5").update(body).digest("hex")).not.toBe(KMS_ETAG);
-    expect(await publishObject(store, "t.json.gz", body, "application/gzip")).toBe("written");
-    expect(seen).toEqual(["HEAD", "PUT", "HEAD", "GET"]);
+    expect((await publishObject(store, "t.json.gz", body, "application/gzip")).outcome).toBe(
+      "written",
+    );
+    // Read what is there, write, then verify: the ETag says nothing, so read it back.
+    expect(seen).toEqual(["GET", "PUT", "HEAD", "GET"]);
   });
 });
 

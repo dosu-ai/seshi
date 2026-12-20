@@ -1,8 +1,8 @@
-// F5 (Index.tla IndexHoldsCurrentTraces, MCIndexSlow.cfg): flush() counts an entry as done once
-// it is older than the lag by the clock at commit, not when plan() read the metadata. A pass
-// that reads a session's metadata just before a tombstone lands and commits more than the lag
-// after the entry was written takes the tombstone as done against the metadata it read: the
-// deleted session stays in the index, searchable.
+// F5 (Index.tla IndexHoldsCurrentTraces, MCIndexSlow.cfg), fixed: flush() used to count an
+// entry as done once it was older than the lag by the clock at commit. A pass that read a
+// session's metadata just before a tombstone landed, and committed more than the lag after the
+// entry was written, took the tombstone as done against the metadata it read, and the deleted
+// session stayed searchable. Now an entry is aged by when its session was read (read_at).
 import { tombstone } from "@seshi/pipeline";
 import { FEED_LAG_MS, Indexer } from "@seshi/search";
 import { readMetadata } from "@seshi/store";

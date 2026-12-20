@@ -1,6 +1,8 @@
-// F1 (Ingest.tla NamedTracesExist, MCIngestSweep.cfg): the orphan sweep deletes a trace object
-// that a retried upload has just refreshed and is about to name, because writing the same bytes
-// again leaves the object's ETag (its MD5) as it was, so the sweep's If-Match delete still holds.
+// F1 (Ingest.tla NamedTracesExist, MCIngestSweep.cfg), fixed: the orphan sweep stats an old,
+// unnamed trace object, a retried upload finds it and names it, and the sweep then deletes it.
+// It held because writing the same bytes again left the object's ETag (its MD5) as it was. Now
+// every trace write carries a stamp of its own (store/src/stamp.ts), publishObject writes an
+// object it finds again, and the sweep deletes If-Match the ETag it read: that delete gets a 412.
 import { utimesSync } from "node:fs";
 import { join } from "node:path";
 import { keys, readMetadata, sweepTraces } from "@seshi/store";
