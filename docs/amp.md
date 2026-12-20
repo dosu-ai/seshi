@@ -1,5 +1,13 @@
 # Sync Amp threads
 
+**To capture new threads as you work, install the plugin:** `seshi capture install amp` writes
+`~/.config/amp/plugins/seshi.ts` (under `$XDG_CONFIG_HOME/amp` when set). Restart Amp to load
+it. When a turn ends, the plugin runs `seshi hook amp Stop`, which exports the thread with
+`amp threads export` and uploads it as ATIF through the normal capture pipeline, so capture
+rules, pause and redaction apply. It uses the same converter as this script, with the thread ID
+as the session ID. The plugin only sees threads run in that Amp install; the sync below covers
+older threads and ones started on the web or another machine.
+
 Run `scripts/import-amp.ts` periodically to search your Amp threads in `seshi local`.
 **The first sync covers all your nonempty, unarchived threads in the token's scope.** Later
 runs list them again but only export new threads and threads with more messages. To limit

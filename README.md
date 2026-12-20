@@ -197,7 +197,7 @@ keeps its own in `~/.grok`.
 | The CLIs above that seshi captures, in your own sandboxes, CI or eval harnesses | ✓ | `seshi capture install` in the sandbox, [seshi's GitHub Action or an upload step in CI](docs/ci.md), or transcripts written to a bucket an [S3 source](docs/s3-sync.md) polls |
 | Any agent that writes OpenTelemetry GenAI spans | ✓ | The [OTLP endpoint](docs/otlp.md) |
 | Cursor Cloud Agents | ✓ | A [Cursor Cloud source](docs/cursor-cloud.md) polls Cursor's Cloud Agents API with a Cursor API key |
-| Amp (preview) | ✓ | [Sync your threads or import selected IDs](docs/amp.md) into `seshi local` from a source checkout, manually or on a schedule |
+| Amp (preview) | ✓ | `seshi capture install amp` adds a plugin that captures each thread when a turn ends; [sync or import selected IDs](docs/amp.md) to backfill older threads or ones started elsewhere |
 | Devin Cloud | ✓ | A [Devin Cloud source](docs/devin-cloud.md) per member replays their sessions through Devin's ACP endpoint with their personal access token |
 | Codex cloud, GitHub Copilot coding agent | — | |
 

@@ -2,9 +2,9 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { LockTimeout, readText, withLock, writePrivateFile } from "@seshi/capture";
 import { HttpSeshi } from "@seshi/client";
+import { AmpFormatError, ampUpload, isCount } from "@seshi/integration-amp/convert";
 import { isJsonObject, jsonText } from "@seshi/kit";
 import { SessionConflict } from "@seshi/model";
-import { AmpFormatError, ampUpload, isCount } from "./amp-to-atif";
 
 const USAGE = `usage: seshi local exec -- bun scripts/import-amp.ts [--ids <file> | --stdin [--replace | --rebuild]]
 Sync new and growing unarchived threads using AMP_THREADS_TOKEN and the signed-in Amp CLI.
