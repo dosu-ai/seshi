@@ -1,7 +1,7 @@
 {
   "name": "@seshi/integration-pi",
   "private": true,
-  "description": "Pi: the session log adapter, and live capture through a pi extension.",
+  "description": "pi and its fork Oh My Pi: the session log adapter, and live capture through a pi extension.",
   "type": "module",
   "exports": {
     ".": {
@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@seshi/formats": "workspace:*",
-    "@seshi/kit": "workspace:*"
+    "@seshi/kit": "workspace:*",
+    "@seshi/model": "workspace:*"
   }
 }

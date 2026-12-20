@@ -1,6 +1,10 @@
 import type { CommandContext } from "../commands/index";
 import { EXIT, type ExitCode } from "./exit";
 
+export const CREDENTIAL_USAGE =
+  "By default, secrets are stored in plaintext in credentials.json (mode 0600; user profile on Windows).\n" +
+  "For the OS keychain with file fallback, set keychain = true in the CLI config or SESHI_KEYCHAIN=true.";
+
 export function takeJson(argv: readonly string[]): { json: boolean; rest: string[] } {
   const rest = argv.filter((a) => a !== "--json");
   return { json: rest.length !== argv.length, rest };

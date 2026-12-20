@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import { AnthropicProvider } from "./anthropic";
 import { reviewerFromConfig } from "./build";
 import { LlmDecision } from "./decision";
+import { GeminiDecisions } from "./gemini-decisions";
 import { OpenAiCompatibleProvider } from "./openai";
 import { OpenAiDecisions } from "./openai-decisions";
+import { OpenRouterDecisions } from "./openrouter-decisions";
 import { loadPolicy, matches, policyHash, providerFactory, ReviewSetupError } from "./policy";
 import { DEFAULT_CATEGORIES, DEFAULT_DECISION_PROMPT, DEFAULT_REDACTOR_PROMPT } from "./prompts";
 import { FakeProvider } from "./testing";
@@ -119,9 +121,10 @@ describe("loadPolicy", () => {
 
   it("pins the default policy's hash", async () => {
     // The seam itself leaves a policy's hash alone; only the default prompt's text moves it. It
-    // moved once here, from 807e750d…, when the default drop cases changed. Change it on purpose.
+    // moved from 807e750d… and then from 9398edab… when the default drop cases changed (the second
+    // time to name layoffs and terminations). Change it on purpose.
     const policy = await loadPolicy(one({}), { providers: fakes });
-    expect(policy.hash).toBe("9398edab445a366a29386e7558382db915795eec0715ad2eed74031cb073b489");
+    expect(policy.hash).toBe("81943c90fa71a7105d871d44d6260057cc67fbb0cfba09285f5e4aab84ce2249");
   });
 
   it("builds the decision prompt from drop_when and the redactor's categories", async () => {
@@ -192,6 +195,89 @@ describe("loadPolicy", () => {
       "Choose redact only when you can point to specific text",
     );
     expect(policy.maxInputChars).toBe(100_000);
+  });
+
+  it("builds gemini-decisions as the decision step, with its own defaults", async () => {
+    const policy = await loadPolicy(
+      one({
+        decision: { provider: "gemini-decisions", api_key: "gm-key" },
+        redactor: { provider: "anthropic", api_key: "sk-ant" },
+      }),
+    );
+    expect(policy.decision.provider).toBeInstanceOf(GeminiDecisions);
+    expect(policy.decision).toMatchObject({
+      timeoutMs: 10_000,
+      thresholds: { drop: 0.75, redact: 0.5 },
+    });
+    expect(policy.decision.provider).toMatchObject({
+      kind: "gemini-decisions",
+      model: "gemini-decision-2",
+      endpoint: "https://generativelanguage.googleapis.com",
+    });
+    expect((policy.decision.provider as GeminiDecisions).instructions).toContain(
+      "Choose redact only when you can point to specific text",
+    );
+    expect(policy.maxInputChars).toBe(100_000);
+  });
+
+  it("builds openrouter-decisions with a compact question per policy and a question per category", async () => {
+    const policy = await loadPolicy(
+      one({
+        decision: { provider: "openrouter-decisions", api_key: "or-key" },
+        redactor: { provider: "anthropic", api_key: "sk-ant" },
+      }),
+    );
+    expect(policy.decision.provider).toBeInstanceOf(OpenRouterDecisions);
+    expect(policy.decision).toMatchObject({
+      timeoutMs: 10_000,
+      thresholds: { drop: 0.7, redact: 0.5 },
+    });
+    expect(policy.decision.provider).toMatchObject({
+      kind: "openrouter-decisions",
+      model: "langchain/raven-1",
+      endpoint: "https://openrouter.ai",
+    });
+    const questions = (policy.decision.provider as OpenRouterDecisions).questions;
+    expect(Object.keys(questions)).toEqual(["label", "remove_0", "remove_1", "remove_2"]);
+    expect(questions.label?.instructions).toContain("Choose redact only for specific text");
+    expect(policy.maxInputChars).toBe(400_000);
+  });
+
+  it("splits parts labelled redact back to the redactor's size for openrouter-decisions", async () => {
+    const policy = await loadPolicy(
+      one({
+        decision: { provider: "openrouter-decisions", api_key: "or-key" },
+        redactor: { provider: "anthropic", api_key: "sk-ant" },
+      }),
+    );
+    expect(policy.redactorInputChars).toBe(100_000);
+    // Setting max_input_chars to the decision's size also sizes the redactor: a different policy.
+    const both = await loadPolicy(
+      one({
+        max_input_chars: 400_000,
+        decision: { provider: "openrouter-decisions", api_key: "or-key" },
+        redactor: { provider: "anthropic", api_key: "sk-ant" },
+      }),
+    );
+    expect(both.redactorInputChars).toBe(400_000);
+    expect(both.hash).not.toBe(policy.hash);
+  });
+
+  it("refuses an openrouter-decisions prompt too long for one question", async () => {
+    await expect(
+      loadPolicy(
+        one({
+          decision: {
+            provider: "openrouter-decisions",
+            api_key: "or-key",
+            prompt: "x".repeat(3_000),
+          },
+          redactor: { provider: "anthropic", api_key: "sk-ant" },
+        }),
+      ),
+    ).rejects.toThrow(
+      /review policy 'p' decision: question 'label' is about \d+ tokens; openrouter-decisions takes at most 500/,
+    );
   });
 
   it("hashes a decision model's effective thresholds and long context", async () => {

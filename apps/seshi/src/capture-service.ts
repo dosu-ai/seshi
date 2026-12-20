@@ -26,12 +26,22 @@ export interface ServiceReport {
   notes?: string[];
 }
 
+/** seshi's folders, and every variable an agent's sweep reads to find its sessions. */
 export const CARRIED_ENV = [
   "XDG_STATE_HOME",
   "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "COPILOT_HOME",
+  "PI_CODING_AGENT_DIR",
+  "PI_CODING_AGENT_SESSION_DIR",
+  "DEVIN_SESSIONS_DIR",
+  "OPENCODE_DB",
+  "PI_CONFIG_DIR",
+  "OMP_PROFILE",
+  "PI_PROFILE",
+  "GROK_HOME",
 ] as const;
 const XDG_ONLY = new Set(["XDG_STATE_HOME", "XDG_CONFIG_HOME"]);
 
@@ -43,7 +53,8 @@ export function carriedEnvironment(
   if (platform === "win32") return carried;
   for (const name of CARRIED_ENV) {
     const value = env[name];
-    if (value) carried[name] = value;
+    // An empty `OMP_PROFILE` still says something: Oh My Pi's default profile, over `PI_PROFILE`.
+    if (value || (value === "" && name === "OMP_PROFILE")) carried[name] = value;
   }
   return carried;
 }
@@ -208,7 +219,9 @@ async function install(context: ServiceContext): Promise<ServiceReport> {
       writeFileAtomic(entry, systemdUnit(context.command, carried), 0o644);
       const problems = await runAll(context, [
         ["systemctl", "--user", "daemon-reload"],
-        ["systemctl", "--user", "enable", "--now", SYSTEMD_UNIT],
+        ["systemctl", "--user", "enable", SYSTEMD_UNIT],
+        // A running service keeps its old command and environment until it restarts.
+        ["systemctl", "--user", "restart", SYSTEMD_UNIT],
       ]);
       return { entry, changed: true, problems };
     }

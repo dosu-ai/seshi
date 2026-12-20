@@ -33,7 +33,17 @@ export interface CommandSpec {
 export const HELP_GROUPS: readonly { title: string; commands: readonly string[] }[] = [
   {
     title: "getting started",
-    commands: ["local", "login", "capture", "search", "sessions", "explore", "doctor", "whoami"],
+    commands: [
+      "local",
+      "setup",
+      "login",
+      "capture",
+      "search",
+      "sessions",
+      "explore",
+      "doctor",
+      "whoami",
+    ],
   },
   {
     title: "team",
@@ -94,8 +104,12 @@ export const COMMANDS: Readonly<Record<string, CommandSpec>> = {
   },
   local: {
     summary:
-      "start a private local sandbox with a redacted sample session (or: local <cmd>, local capture, local reset)",
+      "local dev sandbox with HTTP/OTLP API, SQLite search and browser UI (up|down|status|push|seed|env|exec|logs|open|reset|rm)",
     load: () => import("./local"),
+  },
+  setup: {
+    summary: "preview or enable real agent capture into a local store (setup --local)",
+    load: () => import("./setup"),
   },
   login: {
     summary: "sign in to a seshi server",

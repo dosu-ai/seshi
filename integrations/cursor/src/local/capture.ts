@@ -16,7 +16,7 @@
  * (`./results`). */
 
 import { existsSync, readdirSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 import {
   applyFileChanges,
   attachStatusLine,
@@ -25,6 +25,7 @@ import {
   captureCommandPrompt,
   commandLine,
   detachStatusLine,
+  expandTilde,
   type FileChange,
   type HookCapture,
   type HookHandler,
@@ -33,9 +34,12 @@ import {
   type InstallPlan,
   type InstallReport,
   type InstallStatus,
+  installedCommandLines,
   installSkill,
   isSeshiHook,
   jsonText,
+  legacyHookPrograms,
+  legacyStatusLine,
   payloadObject,
   plannedJson,
   planSkill,
@@ -107,7 +111,34 @@ function resultHook(event: (typeof RESULT_EVENTS)[number]): HookHandler {
   };
 }
 
-export const CURSOR_HOOKS: readonly HookHandler[] = [
+/** Whether `path` is a grok log under `$GROK_HOME/sessions/`. */
+function inGrokHome(path: string, host: CaptureHost): boolean {
+  const home = host.env.GROK_HOME;
+  if (!home || basename(path) !== "updates.jsonl") return false;
+  const inside = relative(join(expandTilde(home, host.home), "sessions"), path);
+  return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside);
+}
+
+/** Why a call is from the grok CLI, which runs `~/.cursor/hooks.json` when its
+ * `cursor_hook_entries` is on. grok sends Cursor's fields, its own session id as
+ * `conversation_id`, with its log under `.grok/sessions/` or `$GROK_HOME/sessions/` (none before
+ * a prompt) and its session in `GROK_SESSION_ID`. grok's own hooks capture it. */
+function fromGrok(payload: unknown, host: CaptureHost): string | undefined {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
+  const object = payload as Record<string, unknown>;
+  const path = stringField(object, "transcript_path");
+  if (path && (/[\\/]\.grok[\\/]sessions[\\/]/.test(path) || inGrokHome(path, host))) {
+    return `its log ${path}`;
+  }
+  const id = stringField(object, "conversation_id") ?? stringField(object, "session_id");
+  const env = host.env;
+  if (env.GROK_HOOK_EVENT && id && id === env.GROK_SESSION_ID) {
+    return "GROK_SESSION_ID names this session";
+  }
+  return undefined;
+}
+
+const HOOKS: readonly HookHandler[] = [
   { event: "stop", parse: (payload, host) => ({ captures: [capture(payload, false, host)] }) },
   { event: "sessionEnd", parse: (payload, host) => ({ captures: [capture(payload, true, host)] }) },
   {
@@ -116,6 +147,7 @@ export const CURSOR_HOOKS: readonly HookHandler[] = [
     // when the hook blocks the prompt, and the model has nothing to do.
     event: "beforeSubmitPrompt",
     reply: (message) => ({ continue: false, user_message: message }),
+    blocks: true,
     parse(payload) {
       const asked = captureCommandPrompt(
         stringField(payloadObject(payload, AGENT), "prompt") ?? "",
@@ -130,6 +162,19 @@ export const CURSOR_HOOKS: readonly HookHandler[] = [
   },
   ...RESULT_EVENTS.map(resultHook),
 ];
+
+export const CURSOR_HOOKS: readonly HookHandler[] = HOOKS.map((handler) => ({
+  ...handler,
+  parse(payload, host) {
+    const grok = fromGrok(payload, host);
+    if (grok)
+      return {
+        captures: [],
+        ignored: `${AGENT} ${handler.event}: ignored a call from grok (${grok})`,
+      };
+    return handler.parse(payload, host);
+  },
+}));
 
 /** Which conversation an agent transcript is: its file name. The first records must look like
  * Cursor's (`{role, message}`). */
@@ -201,7 +246,17 @@ function statusLineConfig(context: InstallContext) {
   const path = cliConfigPath(context);
   const config = readJsonConfig(path);
   const target = statusTarget(context);
-  return { path, config, target, ...attachStatusLine(config, context.command, target) };
+  return {
+    path,
+    config,
+    target,
+    ...attachStatusLine(
+      config,
+      context.command,
+      target,
+      installedCommandLines(context, skillsDir(context)),
+    ),
+  };
 }
 
 /** The change uninstall makes to the CLI's config, worked out without making it. */
@@ -209,7 +264,12 @@ function planStatusLine(context: InstallContext): FileChange[] {
   const path = cliConfigPath(context);
   if (!existsSync(path)) return [];
   const config = readJsonConfig(path);
-  const status = detachStatusLine(config, statusTarget(context));
+  const status = detachStatusLine(
+    config,
+    statusTarget(context),
+    context.command,
+    installedCommandLines(context, skillsDir(context)),
+  );
   if (!status.touched) return [];
   return [{ path, text: jsonText(config) }, ...status.remove.map((file) => ({ path: file }))];
 }
@@ -255,10 +315,11 @@ function planHooks(context: InstallContext): FileChange[] {
   if (!existsSync(path)) return [];
   const config = readJsonConfig(path);
   const table = hooksTable(config, path);
+  const commands = installedCommandLines(context, skillsDir(context));
   let touched = false;
   for (const event of Object.keys(table)) {
     const hooks = list(table[event]);
-    const kept = hooks.filter((h) => !isSeshiHook(h.command, AGENT, commandLine(context.command)));
+    const kept = hooks.filter((h) => !isSeshiHook(h.command, AGENT, commands));
     if (kept.length === hooks.length) continue;
     touched = true;
     if (kept.length > 0) table[event] = kept;
@@ -272,18 +333,33 @@ function hooksConfig(context: InstallContext): { path: string; config: Record<st
   const path = hooksPath(context);
   const config = readJsonConfig(path);
   const table = hooksTable(config, path);
+  const commands = installedCommandLines(context, skillsDir(context));
   for (const event of CURSOR_EVENTS) {
     const command = `${commandLine(context.command)} hook ${AGENT} ${event}`;
     const hooks = list(table[event]);
-    const ours = hooks.filter((h) => isSeshiHook(h.command, AGENT, commandLine(context.command)));
-    if (ours.length > 0) for (const hook of ours) hook.command = command;
-    else hooks.push({ command });
-    table[event] = hooks;
+    // Move seshi's hook in place; drop a duplicate.
+    const ours = hooks.filter((h) => isSeshiHook(h.command, AGENT, commands));
+    const kept = hooks.filter((h) => h === ours[0] || !ours.includes(h));
+    if (ours[0]) ours[0].command = command;
+    else kept.push({ command });
+    table[event] = kept;
   }
   return { path, config: { version: config.version ?? 1, ...config, hooks: table } };
 }
 
 export const cursorInstaller: Installer = {
+  legacyPrograms(context) {
+    const path = hooksPath(context);
+    const table = hooksTable(readJsonConfig(path), path);
+    return legacyHookPrograms(
+      AGENT,
+      CURSOR_EVENTS,
+      (event) => list(table[event]).map((h) => h.command),
+      legacyStatusLine(readJsonConfig(cliConfigPath(context)), statusTarget(context)),
+      installedCommandLines(context, skillsDir(context)),
+    );
+  },
+
   detect: (host) => existsSync(cursorDir(host)),
 
   async install(context: InstallContext): Promise<InstallReport> {
@@ -342,9 +418,9 @@ export const cursorInstaller: Installer = {
     const path = hooksPath(context);
     const present = existsSync(path);
     const table = present ? hooksTable(readJsonConfig(path), path) : {};
+    const commands = installedCommandLines(context, skillsDir(context));
     const missing = CURSOR_EVENTS.filter(
-      (e) =>
-        !list(table[e]).some((h) => isSeshiHook(h.command, AGENT, commandLine(context.command))),
+      (e) => !list(table[e]).some((h) => isSeshiHook(h.command, AGENT, commands)),
     );
     const skill = skillStatus(skillsDir(context));
     return {
@@ -358,7 +434,13 @@ export const cursorInstaller: Installer = {
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install cursor`]
           : []),
         ...(existsSync(cliConfigPath(context))
-          ? statusLineNotes(readJsonConfig(cliConfigPath(context)), statusTarget(context), AGENT)
+          ? statusLineNotes(
+              readJsonConfig(cliConfigPath(context)),
+              statusTarget(context),
+              AGENT,
+              context.command,
+              installedCommandLines(context, skillsDir(context)),
+            )
           : []),
         ...skill.notes,
       ],

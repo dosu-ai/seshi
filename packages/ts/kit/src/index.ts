@@ -17,6 +17,7 @@ export type {
   HeadValue,
   JsonObject,
   NormalizedTranscript,
+  NormalizeHints,
   ReceivedSpan,
   SpanAdapter,
   SpanAttribute,
@@ -53,9 +54,11 @@ export {
   payloadObject,
   type StoredSession,
   type SweepPath,
+  stringAfter,
   stringField,
   type TranscriptComposer,
   type TranscriptInfo,
+  traceparentId,
 } from "./capture";
 export { type ClaudeStyleHooks, claudeStyleHooks, type HookEventRole } from "./claude-hooks";
 export {
@@ -67,19 +70,34 @@ export {
 export {
   applyFileChanges,
   commandLine,
+  commandWords,
+  FIRST_LINE_BYTES,
   type FileChange,
+  HEAD_BYTES,
+  isSeshiCommand,
   isSeshiHook,
   isSeshiStatusline,
   jsonText,
+  normalCommandLine,
   plannedJson,
   plannedRemoval,
   plannedText,
+  readHead,
   readJsonConfig,
   readTextFile,
   writeChangedFile,
   writeFileAtomic,
   writeJsonConfig,
 } from "./files";
+export {
+  eventHooks,
+  eventsWithOurs,
+  hookTable,
+  type OwnHook,
+  withHookTable,
+  withOurHooks,
+  withoutOurHooks,
+} from "./hook-table";
 export {
   editJsonc,
   jsoncConfigText,
@@ -100,6 +118,7 @@ export {
 export { normalizeRemote, repoLabel } from "./remote";
 export {
   captureSkill,
+  installedCommandLines,
   installSkill,
   isOurSkill,
   planSkill,
@@ -112,9 +131,13 @@ export {
   attachStatusLine,
   chainedNote,
   detachStatusLine,
+  legacyHookPrograms,
+  legacyStatusLine,
+  lostNote,
   type StatusLineTarget,
   savedStatusLine,
   statusLineNotes,
+  usesStatusLineChain,
 } from "./statusline";
 export {
   blankEncoded,
@@ -122,9 +145,12 @@ export {
   blankStrings,
   blankUnknown,
   byType,
+  GROK_NOTE_OPEN,
+  isGrokNote,
   isJsonObject,
   type RecordShape,
   redactCommandOutput,
+  redactGrokNotes,
   redactRecords,
   redactTagBodies,
   reshape,
@@ -168,6 +194,12 @@ export interface ConnectorContext<C = Readonly<Record<string, unknown>>> {
    * calls redacted, whatever its `repo` says. */
   submit(envelope: Envelope, options?: { redactToolCalls?: string }): Promise<SubmitOutcome>;
   readonly checkpoint: CheckpointHandle;
+  /** Source-local policy inputs that a later full replay still needs after
+   * its polling checkpoint expires. Writes can only add repositories. */
+  readonly repositoryHistory?: {
+    read(session: string): Promise<string[]>;
+    remember(session: string, repos: readonly string[]): Promise<void>;
+  };
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
   readonly log: ConnectorLogger;
   readonly signal: AbortSignal;
@@ -204,6 +236,8 @@ export interface Connector<C = Readonly<Record<string, unknown>>> {
   readonly kind: string;
   run(context: ConnectorContext<C>): Promise<ConnectorRunResult | undefined>;
   rewind?(cursor: Cursor | null, since: Date, config: C): Cursor | null;
+  /** Preserve only durable policy inputs when restarting at the initial lookback. */
+  reset?(cursor: Cursor): Cursor | null;
 }
 
 export interface Integration {

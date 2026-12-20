@@ -45,6 +45,7 @@ import {
   planOwnedFiles,
   readTextFile,
   removeOwnedFiles,
+  stringAfter,
   stringField,
   type TranscriptInfo,
   writeJsonConfig,
@@ -138,6 +139,8 @@ export const OPENCODE_HOOKS: readonly HookHandler[] = [
     // sends it to the model.
     event: "Command",
     reply,
+    // The plugin takes no answer to mean seshi is missing, and says so in place of the command.
+    repeatable: true,
     parse(payload) {
       const args = stringField(payloadObject(payload, AGENT), "arguments") ?? "";
       const asked = captureCommandPrompt(`/${CAPTURE_COMMAND} ${args}`);
@@ -149,17 +152,6 @@ export const OPENCODE_HOOKS: readonly HookHandler[] = [
     },
   },
 ];
-
-/** A JSON string value that starts right after `key` in `text`, decoded. */
-function stringAfter(text: string, key: string): string | undefined {
-  const match = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(text);
-  if (!match) return undefined;
-  try {
-    return JSON.parse(`"${match[1]}"`) as string;
-  } catch {
-    return undefined;
-  }
-}
 
 /** Which session an export seshi wrote is: its file name, and, from the session's `info` (which
  * seshi writes first, before `messages`), where it ran, when it started and its parent. Whatever

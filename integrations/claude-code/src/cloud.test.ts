@@ -99,6 +99,18 @@ describe("seshi's cloud hooks in a repository", () => {
     expect(() => cloudScript('https://a".com', "1.0.0")).toThrow();
   });
 
+  it("keeps one of its hooks per matcher, and uninstalls past a group it cannot read", () => {
+    install();
+    const written = settings();
+    const stop = written.hooks.Stop[0].hooks[0];
+    written.hooks.Stop.push({ hooks: [{ ...stop, timeout: 1 }] }, { hooks: "theirs" });
+    writeFileSync(settingsFile(), JSON.stringify(written));
+    install();
+    expect(settings().hooks.Stop).toEqual([{ hooks: [stop] }, { hooks: "theirs" }]);
+    applyFileChanges(cloudUninstallChanges(repo));
+    expect(settings().hooks).toEqual({ Stop: [{ hooks: "theirs" }] });
+  });
+
   it("refuses hooks it cannot read rather than lose them, and leaves groups it never touched", () => {
     mkdirSync(join(repo, ".claude"));
     writeFileSync(settingsFile(), JSON.stringify({ hooks: { Stop: { hooks: [] } } }));

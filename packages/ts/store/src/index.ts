@@ -1,8 +1,11 @@
 export {
   type AwsCredentialOptions,
   type AwsCredentialSource,
+  type AwsCredentialSourceInfo,
   AwsCredentialsError,
   containerCredentials,
+  describeAwsCredentialSource,
+  envAwsCredentials,
   instanceCredentials,
   isAwsEndpoint,
   roleCredentials,

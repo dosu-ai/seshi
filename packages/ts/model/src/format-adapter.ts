@@ -1,3 +1,4 @@
+import type { PullRequestLink } from "./generated/trace";
 import type { LlmCall } from "./schemas/trace";
 import type { NormalizedRecord } from "./schemas/trajectory";
 import type { SpanAdapter } from "./spans";
@@ -9,6 +10,20 @@ export interface Chunk {
   /** The session the log is of, for an adapter whose chunks do not say (a Codex rollout's
    * `session_meta` is in its first chunk only). */
   session_id: string;
+}
+
+/** What the caller knows of a transcript besides its text, for an adapter whose log records no
+ * times (Cursor's): what it dates records from when the log itself does not say. */
+export interface NormalizeHints {
+  /** When the file the transcript was read from was made: its birth time, else its last
+   * modification. Dates a session whose log says nothing of when it started. */
+  file_time?: Date;
+  /** With a chunk: the time of the session's last record stored before it, which the chunk's
+   * records follow until one of them is dated. */
+  after?: Date;
+  /** The most code points normalization keeps of one tool result or one tool call's arguments
+   * (`[limits] max_tool_chars`): `DEFAULT_MAX_TOOL_CHARS` when absent, `null` for no cap. */
+  max_tool_chars?: number | null;
 }
 
 /** A top-level key's value in a document's head: its kind, and the text of a string. */
@@ -35,10 +50,14 @@ export interface FormatDetection {
   record?: (row: JsonObject) => boolean;
 }
 
-/** A transcript's records with the LLM calls their `llm_call` fields name. */
+/** A transcript's records with the LLM calls their `llm_call` fields name, and the pull requests
+ * the agent recorded. */
 export interface NormalizedTranscript {
   records: NormalizedRecord[];
   llm_calls?: LlmCall[];
+  /** The pull requests the transcript says the agent opened, from what the agent recorded about
+   * them rather than from the records (Claude Code's `pr-link` rows). */
+  pull_requests?: PullRequestLink[];
 }
 
 /** A document that holds other sessions as well as its own (an ATIF document's embedded
@@ -73,7 +92,11 @@ export interface FormatAdapter {
    * omitted. */
   readonly version?: string;
   readonly detect?: FormatDetection;
-  normalize(transcript: string, chunk?: Chunk): NormalizedRecord[] | NormalizedTranscript;
+  normalize(
+    transcript: string,
+    chunk?: Chunk,
+    hints?: NormalizeHints,
+  ): NormalizedRecord[] | NormalizedTranscript;
   /** For a format that also arrives as span sets (OTLP, Datadog): how its spans are grouped,
    * normalized and assembled (X4.2). A format without it takes logs only. */
   readonly spans?: SpanAdapter;
@@ -82,4 +105,6 @@ export interface FormatAdapter {
    * `parent_session_id`; `undefined` when it embeds none. Throws, as `normalize` does, for a
    * document it refuses. */
   split?(transcript: string, sessionKey: string): FormatSplit | undefined;
+  /** The parent session a log names (a Droid subagent's first line), for uploads that name none. */
+  parent?(transcript: string): string | undefined;
 }

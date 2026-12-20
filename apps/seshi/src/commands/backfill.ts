@@ -21,6 +21,9 @@ export interface BackfillRequest {
   /** Do not offer (`--no-backfill`): print how to do it later. */
   skip?: boolean;
   json: boolean;
+  /** Close with where to search and browse (the default). `false` when the caller prints its
+   * own next steps after this. */
+  nextSteps?: boolean;
 }
 
 export interface BackfillResult {
@@ -155,7 +158,7 @@ export async function offerBackfill(
   const sent = report.outcomes.filter((o) => o.result === "uploaded").length;
   if (report.cancelled) {
     say(
-      `  ${style.status("Cancelled", "warn")}: ${sent} sent and kept; ${report.cancelled.forgotten} not sent and forgotten.`,
+      `  ${style.status("Cancelled", "warn")}: ${sent} sent and kept; ${report.cancelled.forgotten} not sent and forgotten${report.cancelled.skipped ? `; ${report.cancelled.skipped} previously skipped ${report.cancelled.skipped === 1 ? "session was" : "sessions were"} left for a later run` : ""}.`,
     );
   } else {
     const held = report.outcomes.filter(
@@ -173,7 +176,11 @@ export async function offerBackfill(
     sent,
     ...(report.code !== EXIT.ok ? { code: report.code } : {}),
   };
-  if (sent > 0) Object.assign(result, await showSearchable(ctx, json, since, preview));
+  if (sent > 0)
+    Object.assign(
+      result,
+      await showSearchable(ctx, json, since, preview, request.nextSteps !== false),
+    );
   return result;
 }
 
@@ -186,6 +193,7 @@ async function showSearchable(
   json: boolean,
   since: string,
   preview: UploadPreview,
+  footer: boolean,
 ): Promise<Pick<BackfillResult, "recent" | "search">> {
   const out: string[] = [];
   const captureCtx: CommandContext = {
@@ -237,7 +245,7 @@ async function showSearchable(
       }
     }
   }
-  if (!json) {
+  if (!json && footer) {
     ctx.stdout("");
     ctx.stdout("  Search your sessions:  seshi search <words>     Browse them:  seshi explore");
   }

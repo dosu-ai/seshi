@@ -64,8 +64,10 @@ const MESSAGE_ROW_KEEP = [
   "apiBlockIndex",
 ];
 
-/** Rows that only say what the session is called or where it was left: kept whole. */
-const KEPT_ROWS = new Set(["summary", "custom-title", "agent-name", "mode", "tag"]);
+/** Rows that only say what the session is called or where it was left, or which pull request it
+ * opened (`pr-link`: its number, URL and repository, which the session's `repo` already names):
+ * kept whole. */
+const KEPT_ROWS = new Set(["summary", "custom-title", "agent-name", "mode", "tag", "pr-link"]);
 
 const OTHER_ROW: RecordShape = { keep: [...ROW_IDS, "subtype", "level", "isMeta", "toolUseID"] };
 

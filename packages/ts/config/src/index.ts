@@ -58,6 +58,8 @@ export {
   cliConfigPath,
   DROP_IN_DIR_NAME,
   findServerConfig,
+  MANAGED_CONFIG_ENV,
+  NO_SYSTEM_CONFIG_ENV,
   NOT_SETTINGS_ENV,
   SERVER_CONFIG_NAME,
   SYSTEM_CONFIG_PATH,
@@ -95,7 +97,15 @@ export type { JsonSchema } from "./shape";
 export { baseLayerIn, baseLayerOf, SHARED_CONFIG, SHARED_PREFIX, safeSharedName } from "./shared";
 export { type ConfigEntry, configEntries, displayTree } from "./show";
 export { stringifyToml, tomlKey, tomlString } from "./toml";
-export { bytes, duration, formatBytes, formatDuration, parseBytes, parseDuration } from "./units";
+export {
+  bytes,
+  duration,
+  formatBytes,
+  formatDuration,
+  parseBytes,
+  parseDuration,
+  parseTime,
+} from "./units";
 
 import { toJSONSchema } from "zod";
 import { cliConfigSchema } from "./cli";

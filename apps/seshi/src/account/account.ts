@@ -11,16 +11,17 @@ import {
   untrustedFile,
 } from "@seshi/config";
 import type { CommandContext } from "../commands/index";
-import { type Credential, credentialFor, type ManagedOrgKey, type Purpose } from "./credential";
-import { LOGINS_FILE, Logins, normalizeServer, SECRETS_FILE } from "./logins";
 import {
-  FallbackSecrets,
-  FileSecrets,
-  fileStamp,
-  keychainSecrets,
-  rememberedSecrets,
-  type SecretBackend,
-} from "./secrets";
+  type Credential,
+  credentialFor,
+  isLoopbackServer,
+  type ManagedOrgKey,
+  matchesLoopbackEnvTarget,
+  type Purpose,
+} from "./credential";
+import { Logins, normalizeServer, SECRETS_FILE } from "./logins";
+import { KeychainWithFallback, MigratingFileSecrets } from "./migrate";
+import { FallbackSecrets, FileSecrets, type SecretBackend } from "./secrets";
 import type { ConfiguredUser } from "./user";
 
 export interface Account {
@@ -42,32 +43,72 @@ export function homeOf(env: Record<string, string | undefined>): string {
   return env.HOME || env.USERPROFILE || homedir();
 }
 
-/** The OS keychain, falling back to `credentials.json` (0600) in `dir` (F8.2). Keychain reads
- * are remembered for the process until the logins file changes (a sign-in or a renewal by
- * another process), so a long-running uploader does not ask the keychain, and on macOS the
- * person, for every upload. */
-export function defaultSecrets(dir: string): FallbackSecrets {
-  const logins = join(dir, LOGINS_FILE);
-  return new FallbackSecrets(
-    rememberedSecrets(keychainSecrets(), { stamp: () => fileStamp(logins) }),
-    new FileSecrets(join(dir, SECRETS_FILE)),
-  );
+export function defaultSecrets(dir: string): FileSecrets {
+  return new FileSecrets(join(dir, SECRETS_FILE));
 }
 
-/** Load the CLI config and open the logins. Throws the loader's `ConfigError` for a CLI config
- * it cannot use. */
-export function openAccount(ctx: CommandContext): Account {
+export function hasLoopbackEnvTarget(env: Record<string, string | undefined>): boolean {
+  const server = env.SESHI_SERVER?.trim();
+  const token = env.SESHI_TOKEN?.trim();
+  return Boolean(server && token && isLoopbackServer(server));
+}
+
+function explicitServerFlag(argv: readonly string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const w = argv[i] ?? "";
+    if (w === "--") break;
+    if (w === "--server") {
+      const next = argv[i + 1];
+      if (next && !next.startsWith("-")) return next;
+      continue;
+    }
+    if (w.startsWith("--server=")) return w.slice("--server=".length);
+  }
+  return undefined;
+}
+
+/** Open the account before a command or uploader uses its credentials. */
+export async function openAccount(ctx: CommandContext): Promise<Account> {
+  const account = inspectAccount(ctx);
+  if (!ctx.secrets && account.secrets instanceof MigratingFileSecrets) {
+    await account.secrets.migrateLogins(account.logins);
+  }
+  return account;
+}
+
+/** Read configuration for previews and target selection without touching the keychain. */
+export function inspectAccount(ctx: CommandContext): Account {
   const env = ctx.env;
   const home = homeOf(env);
   const cliFile = cliConfigPath({ env, home, platform: process.platform });
   const dir = dirname(cliFile);
-  const loaded = loadCliConfig({ env, home });
+  const explicitServer = explicitServerFlag(ctx.argv);
+  const loopbackActive = hasLoopbackEnvTarget(env);
+  const targetsOtherServer =
+    loopbackActive &&
+    explicitServer !== undefined &&
+    !matchesLoopbackEnvTarget(env, explicitServer);
+  const loaded =
+    loopbackActive && !targetsOtherServer
+      ? loadCliConfig({ env, managed: false })
+      : targetsOtherServer
+        ? loadCliConfig({ env: { ...env, SESHI_SERVER: undefined }, home })
+        : loadCliConfig({ env, home });
   for (const warning of loaded.warnings) ctx.stderr(`seshi: warning: ${warning}`);
+  // An explicit false remains a promise not to touch the keychain, even for migration.
+  // A loopback env token (seshi local env) must not migrate the user's real account.
+  const migrate =
+    loaded.origins.get(["keychain"]).source === "default" &&
+    (!loopbackActive || targetsOtherServer);
+  const warn = (line: string) => ctx.stderr(line);
   const secrets =
     ctx.secrets ??
-    (loaded.config.keychain ? defaultSecrets(dir) : new FileSecrets(join(dir, SECRETS_FILE)));
+    (loaded.config.keychain
+      ? new KeychainWithFallback(dir, warn)
+      : migrate
+        ? new MigratingFileSecrets(dir, warn)
+        : defaultSecrets(dir));
   const logins = new Logins(dir, secrets);
-  if (!loaded.config.keychain && !ctx.secrets) warnKeychainLogins(ctx, logins);
   const user = configuredUser(loaded);
   return {
     cli: loaded.config,
@@ -108,22 +149,6 @@ function configuredUser(loaded: Loaded<CliConfig>): ConfiguredUser | undefined {
   return { user, from };
 }
 
-function warnKeychainLogins(ctx: CommandContext, logins: Logins): void {
-  let profiles: ReturnType<Logins["list"]>;
-  try {
-    profiles = logins.list();
-  } catch {
-    return;
-  }
-  for (const profile of profiles) {
-    // A proxy login keeps no secret anywhere.
-    if (profile.stored_in !== "keychain" || profile.mode === "proxy") continue;
-    ctx.stderr(
-      `seshi: warning: keychain = false, but the login for ${profile.server} keeps its secrets in the OS keychain; run \`seshi logout\` with keychain = true to remove them, then sign in again`,
-    );
-  }
-}
-
 /** The server a command talks to: `--server`, else the CLI config's `server`; undefined when
  * neither names one. */
 export function serverOf(account: Account, flag?: string): string | undefined {
@@ -150,10 +175,18 @@ export function accountCredential(
   );
 }
 
+/** Keep the stable backend name for JSON; name the actual file in human output. */
+export function credentialLocation(kind: string): string {
+  if (kind !== "file") return `the ${kind}`;
+  return process.platform === "win32"
+    ? `${SECRETS_FILE} (plaintext in your user profile)`
+    : `${SECRETS_FILE} (plaintext, mode 0600)`;
+}
+
 export function fallbackWarning(account: Account): string | undefined {
   const secrets = account.secrets;
   if (secrets instanceof FallbackSecrets && secrets.fellBack !== undefined) {
-    return `no OS keychain here (${secrets.fellBack}); credentials are in ${join(account.dir, SECRETS_FILE)}, readable only by you`;
+    return `the OS keychain could not store a credential; saved it in ${credentialLocation("file")} instead`;
   }
   return undefined;
 }

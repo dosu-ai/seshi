@@ -95,6 +95,10 @@ export interface SpanPart {
   /** What the span says went in: system instructions and input messages, as records. A chat
    * request repeats the conversation so far; the assembler keeps only what is new. */
   input?: NormalizedRecord[];
+  /** Set when the input is the one new message a logged event carries (Claude Code's
+   * `user_prompt`), to that kind of event. Two events of a kind are two messages, even in the
+   * same words, so the assembler never takes one for a repeat of the other. */
+  input_event?: string;
   /** What came out: the response's messages, as records. */
   output?: NormalizedRecord[];
   /** The tool call an `execute_tool` span ran; written out only when no message already
@@ -106,6 +110,15 @@ export interface SpanPart {
   /** The response id (`gen_ai.response.id`): the same response reported by two spans (an
    * SDK's client span and the API's server span) is kept once. */
   response_id?: string;
+  /** For a producer that logs a model request and its reply as events sharing no id (Devin
+   * CLI): a key they carry. A reply (output, no call) answers the last request (a call, no
+   * output) logged before it under its key, unless that one has a reply already; the two are
+   * then kept as one response. A tool call under the key was made by that last request,
+   * answered or not. Any other part under it (a turn's prompt) ends it: nothing after answers a
+   * request before. */
+  reply_scope?: string;
+  /** Producer order for events with identical end times within this reply scope. */
+  reply_sequence?: number;
   /** Whether the span carried prompt or response content (F4.5). */
   content: boolean;
   /** The span said `unknown` or `withheld` (`SpanContent`): its producer spreads content over

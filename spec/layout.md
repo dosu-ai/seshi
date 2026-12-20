@@ -14,6 +14,7 @@ any other writer must follow the rules below.
   tokens/<id>.json                                        hashed seshi tokens (X5.9)
   sources/<source_id>/
     checkpoint.json                                       a poller's cursor (X7)
+    repository-history/<key_hash>.json                    a pruned Devin session's repositories
     dropped/<stamp>-<key_hash>.json                       an envelope model review dropped (X6.4)
     failed/<stamp>-<key_hash>.json                        an envelope that failed (X4.8)
     health/<yyyy-mm-dd>/<instance>.json                   outcome counters, per instance (X4.8)
@@ -95,6 +96,7 @@ worker by mistake) never silently lose each other's update:
 | `seshi.json` | Created with `If-None-Match: *`; a later org claim with `If-Match` |
 | `metadata.json` | `If-None-Match: *` for a new session, else `If-Match` the ETag read; on `412` re-read and retry |
 | `sources/<id>/checkpoint.json` | `If-Match` (first one `If-None-Match`); on `412` the worker discards its run (X7.3). `seshi reprocess` removes or rewrites it with `If-Match` too |
+| `sources/<id>/repository-history/<key_hash>.json` | `If-Match` the version read (first one `If-None-Match`); on `412` re-read and retry. A write only adds names |
 | `tokens/<id>.json` | Created with `If-None-Match: *`; changes (revoke) with `If-Match` |
 | `assembly/pending/<archive_id>` | Touched unconditionally; deleted with `If-Match`, so a batch that arrived meanwhile keeps it |
 | `review/<n>.json`, drop and failure records | Created with `If-None-Match: *` |
@@ -163,7 +165,12 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
     "parent_session_id": "…",
     "continuation": { "from_record": 6, "prefix_sha256": "…" },
     "normalizer": { "name": "@dosu/seshi", "version": "0.9.0+trajectory.0.4.4",
-                    "format_version": "1+trajectory.0.4.4" }
+                    "format_version": "1+trajectory.0.4.4" },
+    "pull_requests": [
+      { "repo": "github.com/acme/widget", "number": 412,
+        "url": "https://github.com/acme/widget/pull/412", "relation": "created",
+        "source": "tool_output", "tool_call_id": "toolu_…", "at": "…" }
+    ]
   },
   "llm_calls": [
     { "id": "call_1", "model": "claude-sonnet-4-5", "provider": "anthropic",
@@ -179,10 +186,11 @@ Nothing else of a session's content is stored (X6.3): no raw transcript, no payl
 Records may carry `id` (the record's id in its source), `llm_call` (the call in `llm_calls`
 that produced it), and on tool results `withheld` (`sensitive-file` or `secret-output` from the
 rules, `review` when model review withheld it), `duration_ms` and `size` (the result's size
-before normalization cut it to 2,500 characters: `chars`, its length in code points, and
+before normalization cut it to `limits.max_tool_chars` (1 MiB of characters by default; 2,500
+for sessions stored before seshi kept tool output whole): `chars`, its length in code points, and
 `bytes`, the decoded size of its binary parts when the source says; absent on a withheld
 result; a tool result event carries it too); the meta record may carry
-`agent_version`; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
+`agent_version`; a Droid harness notice may carry `synthetic` on its assistant or reasoning record; a user record may carry `synthetic` (`true`: the agent or a plugin added it,
 not the member) and `omitted` (how many injected items the integrator that added them asked
 seshi to leave out there; their text is not stored, so the record's content is empty) and
 `compaction` (`true`: the summary the agent put in place of the conversation before it when it
@@ -195,7 +203,19 @@ source says what each call was sent (OTLP chat spans); it names a record the cal
 rather than copying it, so what a call saw can be rebuilt after the agent compacted or edited its
 history. One exception: a reasoning record the call was sent again that the session does not hold
 at that place (the provider resent thinking the spans never reported) is not named. A call that
-stands for several (a turn with more calls than replies) has none. `events[i].index` is
+stands for several (a turn with more calls than replies) has none. The metadata may carry `pull_requests`: the pull requests (merge requests) the upload that
+wrote the trace showed, one per `repo` and `number`, at most 50 (created ones kept first). Each
+says how it was found (`source`: `agent`, a record the agent wrote about it, Claude Code's
+`pr-link`; `tool_output`, a tool result that printed its URL, with that call's `tool_call_id`)
+and what the session did (`relation`: `created` when the agent recorded it or it is the one PR a
+create command or tool made, the `html_url`/`web_url` of a create tool's answer or the last URL a
+create command prints; `referenced` otherwise). They are read before redaction, so a session whose
+tool calls are redacted (`redact_tool_calls`) still has them; but a tool's link is stored only
+while the result this trace stores still prints its URL (or that list blanked it), so a result
+withheld or redacted by a rule or by review gives none (in a listed repository too: a call the
+rules withhold is judged before its arguments are blanked, and its result withheld). A backfill
+that rewrites a session as one trace keeps every trace's links on it, as the new rules leave them. A later upload of the same session may name the same
+pull request again; readers take the union over the session's traces. `events[i].index` is
 stable for the object's lifetime; anything that addresses a span of a session does so by event
 index range.
 
@@ -220,7 +240,7 @@ tombstoned it has no `head`.
 
 A session whose first envelope model review dropped (F3.4) has a **stub**: a pointer with
 `status: "stored"`, no `head`, no `traces`, and nothing of the dropped content. It holds the
-session's identity (`owner`, `session_id`, `format`, `archive_id`), its `writer`,
+session's identity (`owner`, `session_id`, `format`, `archive_id`), its `parent_session_id` and `repo` when known so continuation redaction uses the same scope, its `writer`,
 `owner_basis` and `visibility`, the `retract_hash`, and where its log ends: `normalized` (the
 byte offset past the dropped envelope and the prefix hash), `dropped_prefix` (the same offset,
 record count and hash, kept once the session has a trace) and `applied` (the drop's answer).
@@ -376,6 +396,11 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
   unfinished listing resumes), `watch_from` and `hold` (with `ordered_keys`), `listed_at`,
   and `epoch` (which reading of the source this is: set when a manifest starts, moved on by
   every rewind; whole objects' idempotency keys carry it).
+- `sources/<id>/repository-history/<key_hash>.json`: a `devin-cloud` source's archive, one per
+  session (the key_hash of its session id): a JSON array of the repositories it named, written
+  when 90 idle days take it out of the checkpoint, and read when it or a child of it comes back,
+  for the exclude and redaction lists. Kept as the checkpoint is: not pruned, and left when the
+  source is removed.
 - `config/seshi.toml` and the files beside it: serverless laptops' shared settings (F11.6),
   and, on a server with `server.runtime_config = store`, its runtime config: the data-policy
   sections (`default_visibility`, `filter`, `redaction`, `review`, `records`, `capture`) under

@@ -22,10 +22,14 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   type FileChange,
+  hookTable,
   jsonText,
   type PlannedFile,
   plannedText,
   readJsonConfig,
+  withHookTable,
+  withOurHooks,
+  withoutOurHooks,
 } from "@seshi/kit";
 import { AGENT, CLAUDE_CODE_EVENTS, CLOUD_HOOKS_ENV, CLOUD_SCRIPT, cloudFolder } from "./capture";
 
@@ -194,60 +198,26 @@ function isOurs(hook: unknown): boolean {
   return CLAUDE_CODE_EVENTS.some((event) => line === command(event));
 }
 
-type Groups = { hooks?: unknown[]; [key: string]: unknown }[];
-
-function hooksTable(path: string, settings: Record<string, unknown>): Record<string, Groups> {
-  const hooks = settings.hooks;
-  if (hooks === undefined) return {};
-  if (typeof hooks !== "object" || hooks === null || Array.isArray(hooks)) {
-    throw new Error(`${path} has a 'hooks' that is not an object`);
-  }
-  return hooks as Record<string, Groups>;
-}
-
-/** An event's hook groups; refuses a value that is not a list rather than lose it. */
-function groupsOf(path: string, table: Record<string, Groups>, event: string): Groups {
-  const groups = table[event];
-  if (groups === undefined) return [];
-  if (!Array.isArray(groups) || groups.some((g) => typeof g !== "object" || g === null)) {
-    throw new Error(`${path} has hooks for ${event} that are not a list of groups`);
-  }
-  return groups;
-}
-
-/** A group's hooks; refuses a value that is not a list. */
-function hooksOf(path: string, event: string, group: Groups[number]): unknown[] {
-  if (group.hooks === undefined) return [];
-  if (!Array.isArray(group.hooks)) {
-    throw new Error(`${path} has a ${event} hook group whose 'hooks' is not a list`);
-  }
-  return group.hooks;
-}
-
 /** The repository's settings with seshi's cloud hooks in them, and the script: what install
  * writes. */
 export function cloudInstallChanges(options: CloudOptions): FileChange[] {
   const path = join(options.repo, SETTINGS);
   const settings = readJsonConfig(path);
-  const table = hooksTable(path, settings);
-  for (const event of CLAUDE_CODE_EVENTS) {
-    const groups = groupsOf(path, table, event);
-    const timeout = event === "SessionStart" ? START_TIMEOUT : TIMEOUT;
-    let found = false;
-    for (const group of groups) {
-      for (const hook of hooksOf(path, event, group)) {
-        if (!isOurs(hook)) continue;
-        Object.assign(hook as object, { type: "command", command: command(event), timeout });
-        found = true;
-      }
-    }
-    if (!found) groups.push({ hooks: [{ type: "command", command: command(event), timeout }] });
-    table[event] = groups;
-  }
-  settings.hooks = table;
+  const table = withOurHooks(
+    hookTable(settings, path),
+    CLAUDE_CODE_EVENTS,
+    isOurs,
+    (event, found) => ({
+      ...found,
+      type: "command",
+      command: command(event),
+      timeout: event === "SessionStart" ? START_TIMEOUT : TIMEOUT,
+    }),
+    path,
+  );
   return [
     { path: join(options.repo, CLOUD_SCRIPT), text: cloudScript(options.server, options.version) },
-    { path, text: jsonText(settings) },
+    { path, text: jsonText({ ...settings, hooks: table }) },
   ];
 }
 
@@ -258,34 +228,9 @@ export function cloudUninstallChanges(repo: string): FileChange[] {
   const changes: FileChange[] = existsSync(script) ? [{ path: script }] : [];
   if (!existsSync(path)) return changes;
   const settings = readJsonConfig(path);
-  const table = hooksTable(path, settings);
-  let touched = false;
-  for (const event of Object.keys(table)) {
-    const groups = groupsOf(path, table, event);
-    const kept: Groups = [];
-    for (const group of groups) {
-      if (group.hooks === undefined) {
-        kept.push(group);
-        continue;
-      }
-      const all = hooksOf(path, event, group);
-      const hooks = all.filter((h) => !isOurs(h));
-      if (hooks.length === all.length) kept.push(group);
-      else {
-        touched = true;
-        if (hooks.length > 0) kept.push({ ...group, hooks });
-      }
-    }
-    if (kept.length > 0) table[event] = kept;
-    else if (groups.length > 0) {
-      delete table[event];
-      touched = true;
-    }
-  }
+  const { table, touched } = withoutOurHooks(hookTable(settings, path), isOurs);
   if (!touched) return changes;
-  if (Object.keys(table).length === 0) delete settings.hooks;
-  else settings.hooks = table;
-  return [...changes, { path, text: jsonText(settings) }];
+  return [...changes, { path, text: jsonText(withHookTable(settings, table)) }];
 }
 
 /** `--dry-run`: what install would do to each file. */

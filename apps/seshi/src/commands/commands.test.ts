@@ -131,6 +131,7 @@ describe("the command groups (F8.1)", () => {
         "search",
         "serve",
         "sessions",
+        "setup",
         "share",
         "sql",
         "sql-worker",

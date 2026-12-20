@@ -232,6 +232,46 @@ describe("an S3 source bucket", () => {
     await expect(open().list("harness/", { limit: 1 })).rejects.toThrow(/503/);
   });
 
+  it("honors AWS_DEFAULT_REGION for both STS and S3, and ignores S3_REGION for STS", async () => {
+    const sts = new FakeSts({
+      roleArn: "arn:aws:iam::1:role/read",
+      issued: { accessKeyId: "ASIA1", secretAccessKey: "tmp", sessionToken: "tok" },
+      now: () => NOW,
+    });
+    const fake = new FakeS3({ bucket: "src", accessKeyId: "ASIA1" });
+    const urls: string[] = [];
+    const bucket = new S3SourceBucket({
+      url: "s3://src/harness",
+      role: { arn: "arn:aws:iam::1:role/read", sessionName: "seshi-evals" },
+      credentials: { accessKeyId: "AKIA", secretAccessKey: "sec" },
+      env: { AWS_DEFAULT_REGION: "eu-west-1" },
+      now: () => NOW,
+      fetch: async (input, init) => {
+        urls.push(input);
+        return input.includes("sts.") ? sts.fetch(input, init) : fake.fetch(input, init);
+      },
+    });
+    await bucket.list("harness/", { limit: 1 });
+    expect(urls[0]).toBe("https://sts.eu-west-1.amazonaws.com/");
+    expect(urls[1]).toContain("src.s3.eu-west-1.amazonaws.com");
+
+    // S3_REGION=auto (e.g. from an S3-compatible store) must not construct sts.auto.amazonaws.com.
+    const r2Urls: string[] = [];
+    const bucket2 = new S3SourceBucket({
+      url: "s3://src/harness",
+      role: { arn: "arn:aws:iam::1:role/read", sessionName: "seshi-evals" },
+      credentials: { accessKeyId: "AKIA", secretAccessKey: "sec" },
+      env: { S3_REGION: "auto" },
+      now: () => NOW,
+      fetch: async (input, init) => {
+        r2Urls.push(input);
+        return input.includes("sts.") ? sts.fetch(input, init) : fake.fetch(input, init);
+      },
+    });
+    await bucket2.list("harness/", { limit: 1 });
+    expect(r2Urls[0]).toBe("https://sts.amazonaws.com/");
+  });
+
   it("assumes a role with its external id and keeps the keys until near expiry", async () => {
     let now = NOW;
     const sts = new FakeSts({

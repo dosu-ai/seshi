@@ -1,124 +1,132 @@
-# Session tools for agents (`seshi mcp`)
+# MCP server
 
-`seshi mcp` lets a coding agent (Claude Code, Grok Build, Codex, anything that speaks MCP) read
-your team's sessions: what was asked, what the agent did, which tools it ran and what they
-printed. It is an MCP server on stdin and stdout with four read-only tools:
+`seshi mcp` exposes a read-only Model Context Protocol (MCP) server over stdin and stdout so coding agents (Claude Code, Codex, Grok Build, and any other MCP client) can query your team's captured sessions.
 
-| Tool | What it gives the agent |
+| Tool | Description |
 |---|---|
-| `list_sessions` | Sessions by who ran them, where (repo, branch) and when, newest first; no search words needed. The last 7 days by default |
-| `search` | Full-text search over the sessions you may read, best first, with each session's best matches |
-| `read_session` | Part of one session's events: a range, the events around one, or one long event in pieces |
-| `sql` | One read-only `SELECT` over the views `sessions`, `events` and `llm_calls`, for questions across sessions: who worked where, token use per model, which tools fail. Listed only where you may use it ([below](#sql)) |
+| `list_sessions` | List sessions filtered by owner, repository, branch, or time window (defaults to the last 7 days), ordered newest first. |
+| `search` | Run full-text search across accessible sessions, ranked by relevance with top matching excerpts. |
+| `read_session` | Read events from a single session by sequence range, around a target sequence number, or paginated for long events. |
+| `sql` | Run a single read-only `SELECT` query against the `sessions`, `events`, and `llm_calls` views. Exposed only when the caller has SQL access ([SQL tool](#sql)). |
 
-The agent sees what you may see: the tools call the server with your credential, so a member
-sees their own sessions and the org's, and never another member's owner-only sessions. The
-design is [seshi/session-tools.md](seshi/session-tools.md).
+Permissions match your active Seshi credential: members see their own sessions plus `org`-visibility sessions, and never another user's private (`owner`-only) sessions. See [seshi/session-tools.md](seshi/session-tools.md) for the underlying design.
 
-## Setting it up
+## Setup
 
-Sign in first (`seshi login`, [cli.md](cli.md#signing-in)), or set up serverless mode
-(`seshi init --serverless`). Then add the server to the agent. In Claude Code:
+First authenticate with your team's server (`seshi login`, see [Signing in](cli.md#signing-in)) or configure serverless mode (`seshi init --serverless`).
 
-```bash
-claude mcp add seshi -- seshi mcp
+### Register with Claude Code or Codex
+
+```sh
+# Claude Code (user scope across all projects)
+claude mcp add --scope user seshi -- seshi mcp
+
+# Codex
+codex mcp add seshi -- seshi mcp
 ```
 
-In Grok Build, Codex or another client, the server is the command `seshi` with the argument `mcp`,
-for example in an `mcp.json`:
+### Register in `mcp.json` (Grok Build and other clients)
+
+Configure the server with command `seshi` and argument `["mcp"]`:
 
 ```json
-{ "mcpServers": { "seshi": { "command": "seshi", "args": ["mcp"] } } }
+{
+  "mcpServers": {
+    "seshi": {
+      "command": "seshi",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
-With no login on the machine (CI, Cursor Cloud), give it a token: `--token <token>`, or the
-`SESHI_TOKEN` environment variable, with `--server <url>` when the CLI config names no server.
-For `sql` from CI, create a service token with the scope:
-`seshi tokens create service --service reports --scope search --scope sql`. A session token is
-renewed through your sign-in as the CLI renews it, so a long agent session keeps working.
-`--tools list_sessions,search` lists only those tools. In serverless mode the tools read the
-bucket and this machine's search index directly. With `--include-private`, `read_session` reads
-others' owner-only sessions too, as the CLI's reads do. `search` and `sql` include them only when
-the laptop's index holds them, which takes `scope = "all"` under `[search]` in the CLI config
-([serverless.md](serverless.md)); at the default scope they answer with an error that says so.
+### Authentication and flags
 
-`seshi mcp` starts even when the server cannot be reached or you are not signed in; every tool
-call then answers with the error, so the agent can tell you what to fix. Nothing but protocol
-messages goes to stdout; warnings go to stderr.
+| Flag / Environment | Description |
+|---|---|
+| `--token <token>` / `SESHI_TOKEN` | Authenticate without an interactive login (for example, in CI or Cursor Cloud). Pair with `--server <url>` if no server is set in CLI config. |
+| `--server <url>` | Override the configured Seshi server URL. |
+| `--tools <list>` | Restrict exposed tools to a comma-separated subset (for example, `--tools list_sessions,search`). |
+| `--include-private` | Serverless mode only. Allows `read_session` to read other owners' private sessions; `search` and `sql` also require `scope = "all"` under `[search]` in CLI config ([Serverless mode](serverless.md)), otherwise they return an error. |
 
-## What the tools answer
+For CI jobs that need SQL access, mint a scoped service token:
 
-Every answer starts with a line saying when it was answered (UTC), whose sessions it covers,
-the window, and how fresh the index is:
-
+```sh
+seshi tokens create service --service reports --scope search --scope sql
 ```
+
+Session tokens renew automatically through your stored login during long agent sessions. In serverless mode, `seshi mcp` reads directly from your configured bucket and local search index.
+
+> [!NOTE]
+> `seshi mcp` starts even if you are signed out or the server is unreachable. Tool calls return structured error messages so the coding agent can instruct you how to fix the connection. Only MCP protocol frames are written to stdout; warnings go to stderr.
+
+## Tool response format
+
+Every tool response begins with a metadata header showing the current UTC timestamp, caller identity and visibility scope, active time window, and search index freshness:
+
+```text
 now 2026-11-25T12:00:00Z · as alice (member: own + org) · window 2026-11-18T12:00:00Z → now · index updated 40 s ago
 ```
 
-`list_sessions` gives a line per session, then `after: <cursor>` (pass it as `after`) or `end`:
+### `list_sessions`
 
-```
+Returns one summary line per session followed by `after: <cursor>` (pass as `after` for pagination) or `end`:
+
+```text
 alice/9f3c…e1 · claude-code/4b1a… · github.com/acme/app@main · 2026-11-25T09:00:00Z → 10:02:41Z · claude-opus-5-5 · team=core
 ```
 
-The first field, `owner/archive_id`, is what `read_session` takes as `session` (so is
-`format/session_id`). `search` gives each session's line with its score, then its best
-matches as `#seq role tool: excerpt`:
+Pass the first field (`owner/archive_id`) or `format/session_id` as the `session` parameter to `read_session`.
 
-```
+### `search`
+
+Returns matching sessions with relevance scores and top excerpts formatted as `#seq role tool: excerpt`:
+
+```text
   #213 tool_result Bash: FAIL src/lance.test.ts > scrub …
 ```
 
-`read_session` with `around: 213` reads the events around that match. It answers the
-session's header (agent, repo, branch, times, events, models, token totals), then a line per
-event, numbered by `seq` (its place in the session, from 0 across its traces):
+### `read_session`
 
-```
+Pass `around: 213` to inspect events surrounding a search match. Responses include a session header (agent, repository, branch, timestamps, event count, models, and token totals) followed by 0-indexed events ordered by `seq`:
+
+```text
 #212 tool_call   Bash 2026-11-25T10:02:03Z  Bash {"command":"bun test packages/ts/search"}
 #213 tool_result Bash ok=0 2026-11-25T10:02:41Z  FAIL src/lance.test.ts > scrub … [+18,422 chars]
 next: 214
 ```
 
-Condensed mode (the default) cuts each tool result to 200 characters, saying how much it left
-out; `mode: "full"` gives them whole. A read stops at `max_chars` (30,000 at most) and says
-`next: <seq>`; `event` and `offset` read one long event in pieces. Each answer stops at
-30,000 characters on a line boundary and says so. Errors (a bad argument, a session that is
-not there or was deleted, the server down) are tool results marked as errors, with the API's
-code and message.
-
-A `seq` is stable while the session's head is: a replace (a whole session uploaded again)
-numbers its events again, and `head` (from an earlier read) makes `read_session` refuse rather
-than read a session that changed.
+- **Condensed mode (default):** Truncates each tool result to 200 characters and reports the omitted character count. Set `mode: "full"` to return complete tool outputs.
+- **Size limits and pagination:** Reads stop at `max_chars` (capped at 30,000 characters on a line boundary) and return `next: <seq>`. Use `event` and `offset` to paginate through a single oversized event.
+- **Sequence stability:** `seq` numbers remain stable while the session head is unchanged. If a full session replacement renumbers events, passing a previously observed `head` causes `read_session` to return a conflict error instead of returning mismatched events.
+- **Errors:** Invalid arguments, missing or deleted sessions, and server errors return MCP error results containing the API error code and message.
 
 ## sql
 
-`sql` runs one read-only statement ([search.md](search.md#sql) has what it may read, its
-limits and who may use it). It is listed:
+The `sql` tool runs a single read-only SQL query against the session index. See [SQL](search.md#sql) for view definitions, row/memory limits, and permission rules.
 
-- **against a server**, when `GET /v1/sql/schema` answers: you hold the `sql` scope (admins
-  do, service tokens created with `--scope sql`, and members signed in to a LanceDB server
-  with `[search.sql] members = true`) and the server can
-  run it (any SQLite server; on LanceDB, the `seshi-server-sql` build). `seshi mcp` asks at
-  the first `tools/list`, waits up to 5 seconds, and if the answer comes later lists `sql`
-  then and tells the client the list changed. When the server says no (no scope, no `sql`
-  there), `sql` stays unlisted, and calling it anyway answers why;
-- **on a serverless laptop**, over the laptop's own search index, as its user.
+### Availability
 
-Its description is written at start-up from the server's schema, so it is the DDL of this
-seshi version, this engine and this caller: it says first which dialect to write (SQLite or
-DuckDB, with the idioms that differ), what `sql` is for and what `search` and `read_session`
-are for instead, the three views with their columns, types and comments, whose sessions they
-hold, the window rule, the limits, and three examples in that dialect. About 4,500 characters.
+- **Server mode:** Listed when `GET /v1/sql/schema` succeeds, meaning your credential has the `sql` scope (admins, service tokens created with `--scope sql`, or members on a LanceDB server with `[search.sql] members = true`) and the server supports SQL (all SQLite servers, or the `seshi-server-sql` build for LanceDB). On the first `tools/list` call, `seshi mcp` waits up to 5 seconds for schema discovery; if it completes later, `seshi mcp` sends a `tools/list_changed` notification. If the server denies SQL access, the tool remains hidden and direct calls explain why.
+- **Serverless mode:** Always available against the local machine's search index under the local user's scope.
 
-Arguments: `sql` (the statement, at most 16 KiB), `since` and `until` (an ISO time or an age:
-`30d`, `12h`; the views hold the sessions overlapping that window, the last 30 days by
-default, at most 400 days) and `max_rows` (200 by default, at most 1,000). The answer is a pipe
-table, `NULL` for nulls, each cell on one line and cut at 300 characters (`…[+n]`), then the
-count and time, and when a limit cut the rows, which one and what to do: `200 rows, cut at
-max_rows = 200: add LIMIT or aggregate`, or `cut at 1 MB of rows: select fewer columns, or
-aggregate`:
+### Dynamic schema description
 
-```
+At startup, `seshi mcp` builds the `sql` tool description (~4,500 characters) dynamically from the active server's DDL. It specifies the SQL dialect (SQLite or DuckDB and key syntax differences), when to prefer `sql` over `search` or `read_session`, all three views with column types and comments, visibility scope, time window rules, execution limits, and three dialect-specific examples.
+
+### Parameters
+
+| Parameter | Description |
+|---|---|
+| `sql` | Read-only `SELECT` statement (maximum 16 KiB). |
+| `since`, `until` | ISO 8601 timestamp or relative duration (for example, `30d`, `12h`). Views include sessions overlapping this window (default: last 30 days; maximum: 400 days). |
+| `max_rows` | Maximum rows returned (default: `200`; maximum: `1000`). |
+
+### Output and truncation
+
+Results render as a Markdown pipe table (`NULL` for nulls, single-line cells truncated at 300 characters with `…[+n]`), followed by row count, execution time, and truncation guidance when a limit is hit (up to `max_rows` or 1 MB of row bytes): `200 rows, cut at max_rows = 200: add LIMIT or aggregate`, or `cut at 1 MB of rows: select fewer columns, or aggregate`:
+
+```text
 now 2026-11-25T12:00:00Z · as ops (admin: every session) · sqlite index, sqlite · window 2026-10-26T12:00:00Z → 2026-11-25T12:00:00Z · index updated 40 s ago
 | owner | model | tokens |
 | --- | --- | --- |
@@ -127,15 +135,13 @@ now 2026-11-25T12:00:00Z · as ops (admin: every session) · sqlite index, sqlit
 2 rows · 231 ms
 ```
 
-The same rows go in the result's `structuredContent` (`columns`, `rows`, `truncated`, and `truncated_by`: `rows`, `bytes`, or
-`characters` when the tool's own 30,000-character cap cut it) for
-clients that read it, as far as they fit in the text. The `events` view's `seq` is
-`read_session`'s, so a row (`owner || '/' || archive_id`, `seq`) leads straight to the events
-around it.
+The same data is included in `structuredContent` (`columns`, `rows`, `truncated`, and `truncated_by`: `rows`, `bytes`, or `characters` when the 30,000-character MCP cap triggers). Because `events.seq` matches `read_session`, you can pass `owner || '/' || archive_id` and `seq` from a SQL row directly into `read_session`.
 
-A statement the check refuses comes back as an error that says where, so the agent can fix it:
+### SQL error codes
 
-```
+Rejected statements include a caret pointing to the offending position so the agent can self-correct:
+
+```text
 now 2026-11-25T12:00:00Z · as ops (admin: every session)
 error sql_refused (HTTP 400): table function read_csv is not allowed
 at character 14 (from 0) of the statement:
@@ -143,27 +149,21 @@ at character 14 (from 0) of the statement:
                 ^
 ```
 
-The other errors are the API's: `sql_error` (an unknown column, a syntax the engine does not
-take), `sql_timeout` and `sql_memory` (a limit stopped it), `sql_runtime`, `sql_busy` (too many
-statements at once: try again), and `sql_unavailable`.
+Other error codes match the HTTP API: `sql_error` (invalid syntax or unknown column), `sql_timeout`, `sql_memory`, `sql_runtime`, `sql_busy` (concurrency limit reached; retry), and `sql_unavailable`.
 
-## The same from the command line and the API
+## CLI and HTTP equivalents
 
-| Tool | CLI | HTTP |
+Every MCP tool maps directly to a CLI command and HTTP endpoint:
+
+| MCP tool | CLI command | HTTP endpoint |
 |---|---|---|
 | `list_sessions` | `seshi sessions recent [filters] [--since 7d]` | `GET /v1/search/sessions` |
 | `search` | `seshi search <words…>` | `GET /v1/search` |
 | `read_session` | `seshi sessions read <session> [--around N] [--full]…` | `GET /v1/sessions/{format}/{id}/events`, `GET /v1/owners/{owner}/sessions/{archive_id}/events` |
 | `sql` | `seshi sql "<statement>"`, `seshi sql --schema` | `POST /v1/sql`, `GET /v1/sql/schema` |
 
-[cli.md](cli.md#commands) has the flags, [search.md](search.md#listing-and-reading-sessions)
-the endpoints, and [`spec/openapi.yaml`](../spec/openapi.yaml) every parameter.
+See [CLI reference](cli.md#commands) for flags, [Listing and reading sessions](search.md#listing-and-reading-sessions) for endpoint behavior, and [`spec/openapi.yaml`](../spec/openapi.yaml) for full parameter schemas.
 
-## Checking it with a real agent
+## End-to-end verification
 
-`bun run test:agent` (nightly in CI, and by hand before a release) starts a seshi server on a
-fixture of four sessions, gives Claude Code in headless mode (`claude -p` with `seshi mcp` as
-its only tools) four tasks with known answers (what someone worked on yesterday, the command
-that failed in a session, the tool that failed most, tokens per model), and checks the tools it
-called and its answers. It needs Claude Code on `PATH` and a model key, so it is not one of the
-pull request checks.
+Run `bun run test:agent` (executed nightly in CI and manually before releases) to test `seshi mcp` against a live agent. The suite starts a local Seshi server seeded with four fixture sessions, runs Claude Code in headless mode (`claude -p`) with `seshi mcp` as its only tool provider, and verifies both tool selection and answer accuracy across four benchmark tasks (recent work summary, failing command lookup, top failing tool, and tokens per model). Because it requires `claude` on `PATH` and an API key, it is excluded from pull request checks.

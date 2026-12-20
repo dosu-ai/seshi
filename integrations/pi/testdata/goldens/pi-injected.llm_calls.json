@@ -1,0 +1,28 @@
+[
+  {
+    "id": "c1000005",
+    "model": "fake-1",
+    "provider": "fake",
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 5,
+      "cache_read_input_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "total_tokens": 15
+    },
+    "stop_reason": "toolUse"
+  },
+  {
+    "id": "c1000007",
+    "model": "fake-1",
+    "provider": "fake",
+    "usage": {
+      "input_tokens": 20,
+      "output_tokens": 8,
+      "cache_read_input_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "total_tokens": 28
+    },
+    "stop_reason": "stop"
+  }
+]

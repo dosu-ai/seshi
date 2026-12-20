@@ -88,16 +88,11 @@ function nonEmptyOptional(
 
 const WITHHELD = new Set(["sensitive-file", "secret-output", "review"]);
 
-/** A user record's labels for content the agent or a plugin added to the turn: `synthetic`,
+/** A user record's labels for content the agent or a plugin added to the turn:
  * `omitted`, the items left out there at their integrator's request, and `compaction`, a summary
  * that replaced the conversation before it. */
 function injected(index: number, record: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  const synthetic = record.synthetic;
-  if (synthetic !== undefined && synthetic !== null) {
-    if (synthetic !== true) fail(index, "synthetic must be true");
-    out.synthetic = true;
-  }
   const omitted = record.omitted;
   if (omitted !== undefined && omitted !== null) {
     if (!Number.isInteger(omitted) || (omitted as number) < 1) {
@@ -129,6 +124,13 @@ function extensions(
   if (role !== "tool") {
     const call = nonEmptyOptional(index, record, "llm_call");
     if (call !== undefined) out.llm_call = call;
+    if (role === "user" || role === "assistant" || role === "reasoning") {
+      const synthetic = record.synthetic;
+      if (synthetic !== undefined && synthetic !== null) {
+        if (synthetic !== true) fail(index, "synthetic must be true");
+        out.synthetic = true;
+      }
+    }
     if (role === "user") Object.assign(out, injected(index, record));
     return out;
   }

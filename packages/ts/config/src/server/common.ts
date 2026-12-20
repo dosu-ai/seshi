@@ -15,6 +15,25 @@ export const storeUrl = z
 
 export const httpUrl = z.url({ protocol: /^https?$/, error: "an http:// or https:// URL" });
 
+/** True for a plain http:// URL to a host other than this machine (localhost, *.localhost,
+ * 127.0.0.0/8, ::1): what is sent there, a key included, crosses the network unencrypted. */
+export function insecureRemoteUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:") return false;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return !(
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "::1" ||
+    /^127(?:\.\d{1,3}){3}$/.test(host)
+  );
+}
+
 export const sourceId = z
   .string()
   .max(63)

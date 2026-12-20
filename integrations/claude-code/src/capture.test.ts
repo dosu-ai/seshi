@@ -147,10 +147,10 @@ describe("Claude Code's hooks run by other agents", () => {
     ).toMatchObject({ captures: [], ignored: expect.stringContaining("Devin") });
   });
 
-  it("ignores Grok Build, Cursor, and payloads that name the session sessionId", () => {
+  it("ignores the grok CLI, Cursor, and payloads that name the session sessionId", () => {
     const grok = { ...host, env: { GROK_HOOK_EVENT: "Stop", GROK_SESSION_ID: "g1" } };
     expect(parse("Stop", { session_id: "g1", hook_event_name: "Stop" }, grok).ignored).toContain(
-      "Grok Build",
+      "the grok CLI (its GROK_ variables are set)",
     );
     const cursorStop = JSON.parse(
       readFileSync(join(HOOKS, "../../../cursor/testdata/hooks/stop.json"), "utf8"),
@@ -179,7 +179,7 @@ describe("Claude Code's hooks run by other agents", () => {
       ["/Users/dev/.cursor/projects/app/agent-transcripts/c1/c1.jsonl", "Cursor"],
       ["/Users/dev/.gemini/tmp/app/chats/session-2026-12-01T10-00-c1.jsonl", "Gemini CLI"],
       ["/Users/dev/.factory/sessions/-Users-dev-app/c1.jsonl", "Factory Droid"],
-      ["/Users/dev/.grok/sessions/c1/updates.jsonl", "Grok Build"],
+      ["/Users/dev/.grok/sessions/c1/updates.jsonl", "the grok CLI"],
     ]) {
       expect(parse("Stop", { ...copilot, transcript_path: path }).ignored).toContain(who);
     }
@@ -405,6 +405,33 @@ describe("the installer (F9.6)", () => {
     expect(again.hooks.Stop[1].hooks[0].command).toBe("seshi hook claude-code Stop");
   });
 
+  it("preserves other programs using the same hook arguments and each session-start matcher", async () => {
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    const audit = { type: "command", command: "/opt/team/audit hook claude-code Stop" };
+    const statusLine = { command: "/opt/team/audit statusline" };
+    const groups = ["startup", "resume"].map((matcher) => ({
+      matcher,
+      hooks: [{ type: "command", command: "seshi hook claude-code SessionStart" }],
+    }));
+    writeFileSync(
+      settings(),
+      JSON.stringify({ hooks: { Stop: [{ hooks: [audit] }], SessionStart: groups }, statusLine }),
+    );
+    await claudeCodeInstaller.install(context());
+    await claudeCodeInstaller.install(context());
+    const after = JSON.parse(readFileSync(settings(), "utf8"));
+    expect(after.hooks.Stop[0].hooks).toEqual([audit]);
+    expect(after.hooks.SessionStart.map((g: { matcher: string }) => g.matcher)).toEqual([
+      "startup",
+      "resume",
+    ]);
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8"))).toEqual({
+      hooks: { Stop: [{ hooks: [audit] }] },
+      statusLine,
+    });
+  });
+
   it("runs someone else's status line before its own, keeps their skill, and says so", async () => {
     mkdirSync(join(home, ".claude", "skills", "session-capture"), { recursive: true });
     const theirs = { type: "command", command: "~/.claude/my-line.py", padding: 1 };
@@ -432,6 +459,50 @@ describe("the installer (F9.6)", () => {
     // Uninstall puts theirs back.
     const removed = await claudeCodeInstaller.uninstall(context());
     expect(removed.changed).toContain(chain);
+    expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine).toEqual(theirs);
+    expect(existsSync(chain)).toBe(false);
+  });
+
+  it("keeps the line it chains when someone quoted the saved file's path by hand", async () => {
+    mkdirSync(join(home, ".claude"));
+    const theirs = { type: "command", command: "~/.claude/my-line.py" };
+    writeFileSync(settings(), JSON.stringify({ statusLine: theirs }));
+    await claudeCodeInstaller.install(context());
+    const chain = chainedStatusPath(context());
+    const quoted = `/opt/seshi/bin/seshi statusline --chain "${chain}"`;
+    const edited = JSON.parse(readFileSync(settings(), "utf8"));
+    writeFileSync(
+      settings(),
+      JSON.stringify({ statusLine: { ...edited.statusLine, command: quoted } }),
+    );
+    // Still chained: install keeps the saved line and seshi's runs it first.
+    await claudeCodeInstaller.install(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine.command).toBe(
+      commandLine(["/opt/seshi/bin/seshi", "statusline", "--chain", chain]),
+    );
+    writeFileSync(
+      settings(),
+      JSON.stringify({ statusLine: { ...edited.statusLine, command: quoted } }),
+    );
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine).toEqual(theirs);
+    expect(existsSync(chain)).toBe(false);
+  });
+
+  it("knows its status line by the command install ran it with, whatever its name", async () => {
+    mkdirSync(join(home, ".claude"));
+    const theirs = { type: "command", command: "~/.claude/my-line.py" };
+    writeFileSync(settings(), JSON.stringify({ statusLine: theirs }));
+    const wrapped = { ...host, command: ["/opt/tools/session-wrapper"] };
+    await claudeCodeInstaller.install(wrapped);
+    // A second install leaves theirs saved, rather than saving its own line, which would run itself.
+    await claudeCodeInstaller.install(wrapped);
+    const chain = chainedStatusPath(wrapped);
+    expect(JSON.parse(readFileSync(chain, "utf8"))).toEqual({ statusLine: theirs });
+    expect((await claudeCodeInstaller.status(wrapped)).notes).toEqual([
+      expect.stringContaining(`yours is kept in ${chain}`),
+    ]);
+    await claudeCodeInstaller.uninstall(wrapped);
     expect(JSON.parse(readFileSync(settings(), "utf8")).statusLine).toEqual(theirs);
     expect(existsSync(chain)).toBe(false);
   });
@@ -481,14 +552,40 @@ describe("the installer (F9.6)", () => {
     },
   );
 
-  it("changes nothing when the uninstall stops at a hook group it cannot read", async () => {
+  it("leaves others' empty events alone, and refuses to install over an event it cannot read", async () => {
+    mkdirSync(join(home, ".claude"));
+    const theirs = { hooks: { Notification: [], Stop: [{ hooks: [] }] } };
+    writeFileSync(settings(), JSON.stringify(theirs));
+    expect(await claudeCodeInstaller.uninstall(context())).toMatchObject({ changed: [] });
+    expect(JSON.parse(readFileSync(settings(), "utf8"))).toEqual(theirs);
+    await claudeCodeInstaller.install(context());
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8")).hooks).toEqual(theirs.hooks);
+    writeFileSync(settings(), JSON.stringify({ hooks: { Stop: { hooks: [] } } }));
+    await expect(claudeCodeInstaller.install(context())).rejects.toThrow(
+      "Claude Code's settings.json has hooks for Stop that are not a list of groups",
+    );
+  });
+
+  it("drops an empty hooks table when it writes the settings", async () => {
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(settings(), JSON.stringify({ statusLine: { type: "command", command: "mine" } }));
+    await claudeCodeInstaller.install(context());
+    const written = JSON.parse(readFileSync(settings(), "utf8"));
+    writeFileSync(settings(), JSON.stringify({ ...written, hooks: {} }));
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8"))).toEqual({
+      statusLine: { type: "command", command: "mine" },
+    });
+  });
+
+  it("leaves a hook group it cannot read as it is, and takes out the rest of seshi's", async () => {
     await claudeCodeInstaller.install(context());
     const written = JSON.parse(readFileSync(settings(), "utf8"));
     written.hooks.Stop.push({ hooks: {} });
     writeFileSync(settings(), JSON.stringify(written));
-    const before = everything();
-    await expect(claudeCodeInstaller.uninstall(context())).rejects.toThrow();
-    expect(everything()).toEqual(before);
+    await claudeCodeInstaller.uninstall(context());
+    expect(JSON.parse(readFileSync(settings(), "utf8")).hooks).toEqual({ Stop: [{ hooks: {} }] });
   });
 
   it("changes nothing when the status line it kept is not a file", async () => {

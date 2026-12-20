@@ -11,7 +11,13 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 import { ServerError } from "@seshi/client";
-import { type CaptureAgent, type CaptureHost, keptAgentDir, type TranscriptInfo } from "@seshi/kit";
+import {
+  type CaptureAgent,
+  type CaptureHost,
+  handedTranscriptPath,
+  keptAgentDir,
+  type TranscriptInfo,
+} from "@seshi/kit";
 import {
   type Claims,
   Forbidden,
@@ -24,6 +30,7 @@ import {
   type Upload,
   VERSION,
 } from "@seshi/model";
+import { pruneTraced } from "./current";
 import { appendLog } from "./files";
 import {
   type History,
@@ -33,13 +40,15 @@ import {
   type ScanCache,
   scannedBytes,
   sessionHistory,
+  sharedLogHistory,
   unchangedLog,
 } from "./history";
 import { resolveLabels } from "./labels";
 import { OrgRulesKeeper } from "./org-rules";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, placeOf } from "./place";
+import { headCommitAt, placeKeys, placeOf, readingsToKeep, sessionPlaces } from "./place";
 import {
+  type DecideInput,
   type Decision,
   decide,
   type Place,
@@ -51,16 +60,29 @@ import { captureRules, compileExcludes, type RulesSnapshot } from "./rules-cache
 import { type HoldWord, RetractRefused, type SessionSink, SignInNeeded } from "./sink";
 import { readSpool, removeSpool, type SpoolEntry } from "./spool";
 import {
+  addDenials,
   type CaptureState,
+  clearUploadScope,
+  type Denial,
+  denialOf,
   freeze,
+  isPaused,
+  KEPT_IN_STORE_MS,
+  keepPlaces,
+  keptPlaces,
   labelsOpen,
+  liftDenials,
   markExcluded,
+  newPlaces,
   newSecret,
+  noteDenial,
   otherFolders,
   pauseWindows,
+  placesAgreeing,
   readState,
   type SentCheck,
   type SessionState,
+  sameUploadScope,
   seenIn,
   sendLimit,
   sessionKey,
@@ -71,7 +93,8 @@ import {
   uploadId,
   waitsForParent,
 } from "./state";
-import { type FoundTranscript, identifySafely, readHead, sweepAgent } from "./sweep";
+import { type FoundTranscript, identifyFiled, readHead, sweepAgent } from "./sweep";
+import { admitsHistory, isIn, recordedOutside } from "./upload-scope";
 import type { HeldUploaderLock } from "./uploader-lock";
 
 export interface PreRedactInput {
@@ -181,6 +204,9 @@ export interface PassOptions {
   sweepSince?: Date;
   /** Look only at these sessions (keys). */
   only?: ReadonlySet<string>;
+  /** Send only sessions whose history, as this pass reads it, this takes (`seshi upload --in`):
+   * one that moved out since it was picked sends no more. */
+  admits?: (session: SessionState) => boolean;
 }
 
 export interface PassSummary {
@@ -218,6 +244,8 @@ interface UploadProgress extends PassProgress {
 }
 
 const SECOND = 1000;
+/** How many embedded sessions a retraction retracts at once. */
+const RETRACT_AT_ONCE = 8;
 
 const bytesOf = (text: string) => Buffer.byteLength(text, "utf8");
 
@@ -280,6 +308,88 @@ function followsTranscriptPath(
   session: SessionState,
 ): entry is HookSpoolEntry & { transcript_path: string } {
   return !!entry.transcript_path && (entry.kind !== "seen" || !session.path);
+}
+
+/** What hooks queued, taken into `state`: where each session's transcript is, every folder it was
+ * in, its parent and labels, and whether it ended, was paused or excluded. Entries for an agent
+ * `knows` doesn't are left out; it returns those agents. */
+export function takeHookEntries(
+  state: CaptureState,
+  entries: readonly SpoolEntry[],
+  knows: (agent: string) => boolean,
+): string[] {
+  const unknown: string[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== "capture" && entry.kind !== "seen" && entry.kind !== "paused") continue;
+    if (!knows(entry.agent)) {
+      unknown.push(entry.agent);
+      continue;
+    }
+    const key = sessionKey(entry.agent, entry.session_id);
+    const session: SessionState = state.sessions[key] ?? {
+      agent: entry.agent,
+      session_id: entry.session_id,
+      first_seen: entry.at,
+    };
+    // A hook saw it: no longer only a backfill's.
+    delete session.backfill_skipped;
+    // A hook left it out by its repo: recorded.
+    if (entry.kind === "seen" && entry.places) session.left_out ??= entry.at;
+    if (entry.kind === "seen" && entry.denied) addDenials(session, entry.denied);
+    if (entry.kind === "capture") liftDenials(session, entry.places);
+    if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
+    for (const folder of entry.folders ?? []) seenIn(session, folder);
+    if (entry.cwd) seenIn(session, entry.cwd);
+    // A root standing in for a parent not known yet never replaces one that is known.
+    const standIn = entry.parent_stand_in === true;
+    if (
+      entry.parent_session_id &&
+      !(standIn && session.parent_session_id && !session.parent_stand_in)
+    ) {
+      session.parent_session_id = entry.parent_session_id;
+      if (standIn) session.parent_stand_in = true;
+      else delete session.parent_stand_in;
+    }
+    // After its parent's earlier entries: a reading that disagrees with theirs is not kept.
+    keepPlaces(session, placesAgreeing(state, session, entry.places));
+    if (entry.kind === "capture") {
+      // A hook that was already waiting for the uploader when the user
+      // scoped a backfill cannot cancel that newer restriction.
+      if (
+        session.upload_folders &&
+        Date.parse(entry.at) > Date.parse(session.upload_scoped_at ?? session.first_seen)
+      ) {
+        clearUploadScope(session);
+      }
+      if (entry.final) session.final = true;
+    }
+    // A hook found an entry of the exclude list deciding it: off for good.
+    if (entry.kind === "seen" && entry.excluded) {
+      const { reason, ...excluded } = entry.excluded;
+      markExcluded(session, excluded, reason, entry.at);
+    }
+    if (entry.kind === "capture" && entry.harness_version) {
+      session.harness_version = entry.harness_version;
+    }
+    if (entry.kind === "capture" && entry.model) session.model = entry.model;
+    if (entry.kind === "capture" && entry.commit) session.commit = entry.commit;
+    // The first labels a hook resolved for the session stay; later hooks' never replace them.
+    // They do replace labels this uploader resolved for it before anything was sent (a sweep
+    // that found the session before its hook's entry reached the spool).
+    if (entry.kind === "capture" && entry.labels && labelsOpen(session)) {
+      session.labels = entry.labels;
+      delete session.labels_by;
+    }
+    if (entry.kind === "paused" && !turnedOnSince(session.toggle, session.toggled_at, entry.at)) {
+      freeze(session, entry.at, uploadedOffset(session));
+    }
+    session.last_seen = entry.at;
+    state.sessions[key] = session;
+    state.agents[entry.agent] ??= { installed_at: entry.at };
+    const agent = state.agents[entry.agent];
+    if (agent && (!agent.hooks_at || agent.hooks_at < entry.at)) agent.hooks_at = entry.at;
+  }
+  return unknown;
 }
 
 function shouldRelocate(session: SessionState): boolean {
@@ -388,16 +498,20 @@ function replacedSince(session: SessionState, from: string, offset: number): boo
   return now !== undefined && (now.head !== sent.head || now.seam !== sent.seam);
 }
 
+/** The session's transcript as `path` identifies it, or why it is not that session's. */
 function whyNotSessionTranscript(
   agent: CaptureAgent,
+  host: CaptureHost,
   path: string,
   session: SessionState,
-): string | undefined {
-  const info = identifySafely(agent, path, readHead(path));
-  if (info?.session_id === session.session_id) return undefined;
-  return info
-    ? `${path} is session ${info.session_id}'s transcript`
-    : `${path} is not a ${agent.name} transcript`;
+): { info: TranscriptInfo; why?: undefined } | { info?: undefined; why: string } {
+  const info = identifyFiled(agent, path, readHead(path), host);
+  if (info?.session_id === session.session_id) return { info };
+  return {
+    why: info
+      ? `${path} is session ${info.session_id}'s transcript`
+      : `${path} is not a ${agent.name} transcript`,
+  };
 }
 
 function mayReplaceOwnSession(session: SessionState): boolean {
@@ -407,6 +521,9 @@ function mayReplaceOwnSession(session: SessionState): boolean {
 type SessionStep = (session: SessionState) => void;
 
 type Rebuild = NonNullable<SessionState["rebuild"]>;
+
+/** Parents' logs a send-time check found, by session id (`Uploader.off`). */
+type ParentLogs = ReadonlyMap<string, string>;
 
 interface SyncOutcome {
   uploaded: number;
@@ -430,6 +547,8 @@ interface Retry {
   replace: boolean;
   forceWhole: boolean;
   recoveries: number;
+  /** The whole log in one upload, not a capped first piece: the server holds more of it. */
+  uncapped: boolean;
 }
 
 /** One send: the session as read before it, what it carries and how. */
@@ -440,6 +559,8 @@ interface Attempt {
   replacing: boolean;
   rebuild: Rebuild | undefined;
   piece: { text: string; end: number };
+  /** A whole log's first piece, cut at the chunk cap: the rest follows as chunks. */
+  firstPiece: boolean;
   /** `sent_check` of the file the piece came from, up to its end. */
   check: SentCheck | undefined;
   secret: string;
@@ -452,6 +573,8 @@ interface Sent {
   result: StoreSessionResult;
   redacted: { text: string; carried?: Record<string, unknown> };
   keptLength: boolean;
+  /** The sessions the upload embeds (`CaptureAgent.embedded`). */
+  embedded?: string[];
 }
 
 /** What an answer leads to: the state changes to save after it, in order, then whether to send
@@ -508,6 +631,13 @@ function onConflictReplaceOwn(retry: Retry): Handled {
     saves: [],
     next: { again: { ...retry, replace: true, recoveries: retry.recoveries + 1 } },
   };
+}
+
+/** Whether `session` has records but no local copy: a chat only in its agent's store, or one whose
+ * copy a hook removed. */
+function recordsWithoutCopy(session: SessionState): boolean {
+  const records = session.places !== undefined || session.left_out !== undefined;
+  return records && !(session.path !== undefined && existsSync(session.path));
 }
 
 export class Uploader {
@@ -674,7 +804,7 @@ export class Uploader {
           (a < b ? -1 : a > b ? 1 : 0),
       );
     const retracted = await this.retractPending(keys, state, summary);
-    const uploaded = await this.uploadPending(keys, state, snapshot, summary);
+    const uploaded = await this.uploadPending(keys, state, snapshot, summary, options.admits);
     snapshot = uploaded.snapshot;
     const succeeded = retracted.succeeded || uploaded.succeeded;
     const transientFailure = uploaded.transientFailure ?? retracted.transientFailure;
@@ -687,6 +817,7 @@ export class Uploader {
     await this.finish(summary, {
       succeeded,
       signedIn,
+      heldSessions: backlog.held,
       ...(transientFailure !== undefined ? { transientFailure } : {}),
       ...(uploaded.held ? { held: true } : {}),
     });
@@ -723,6 +854,7 @@ export class Uploader {
     state: CaptureState,
     initial: RulesSnapshot,
     summary: PassSummary,
+    admits?: PassOptions["admits"],
   ): Promise<UploadProgress> {
     let transientFailure: string | undefined;
     let succeeded = false;
@@ -732,7 +864,8 @@ export class Uploader {
     for (const key of keys) {
       if (summary.signIn) break;
       let session = state.sessions[key];
-      if (!session || this.off(state, session)) continue;
+      // Its decision below reads the logs.
+      if (!session || this.offInState(state, session)) continue;
       const agent = this.agents.get(session.agent);
       if (!agent || !this.due(session)) continue;
       const path = await this.transcriptOf(key, session, agent);
@@ -745,6 +878,17 @@ export class Uploader {
       if (!agent.compose || composed) {
         const size = this.sizeOf(composed ?? path);
         if (size === undefined || !this.pending(session, size, composed ?? path)) continue;
+      }
+      // Held by a folder already recorded: no log needs reading to tell. Not while capture is
+      // paused, which stops the session where it is; an exclusion is recorded once the limit lifts.
+      const recorded = session.upload_folders;
+      if (
+        recorded &&
+        !isPaused(state, this.now()) &&
+        recordedOutside(state, session, recorded, this.host.platform)
+      ) {
+        await this.holdScoped(key, session, true);
+        continue;
       }
       // The server's capture rules, fetched (when due) before the first upload of the pass: a
       // server that serves a list gets nothing this machine holds no copy of it for.
@@ -767,16 +911,29 @@ export class Uploader {
       // Judged by its whole history: the folders its transcript says it moved to, and its
       // parents', read now, from the state as it is (an earlier session may have changed it).
       const history = sessionHistory(agent, this.host, readState(this.paths), session, path, scans);
-      if (history.unreadable) continue;
+      if (history.unreadable) {
+        this.logOnce(`${key}: held until a log it is judged by can be read`);
+        continue;
+      }
       session = await this.keepHistory(key, history, session);
-      const place = placeOf(session.cwd);
-      const decision = this.judged(snapshot, history, agent);
+      const { read: judgedBy, ...facts } = historyFacts(agent, history, this.now());
+      const place = facts.place;
+      const judged = placeKeys(judgedBy);
+      const fresh = newPlaces(session, judged);
+      if (fresh) session = (await this.save(key, (s) => keepPlaces(s, fresh))) ?? session;
+      // Another process (`seshi upload`) recorded one of these folders first, as another repo:
+      // this decision went by a reading its record disagrees with, so the next pass decides.
+      if (Object.entries(judged ?? {}).some(([f, k]) => (session.places?.[f] ?? k) !== k)) continue;
+      const decision = this.judged(snapshot, facts);
       if (decision.excluded) {
         const excluded = decision.excluded;
         const at = this.now().toISOString();
         await this.save(key, (s) => markExcluded(s, excluded, decision.reason, at));
         this.log(`${key}: ${decision.reason}: nothing more of it is sent`);
         continue;
+      }
+      if (noteDenial({ ...session }, decision, judged)) {
+        session = (await this.save(key, (s) => noteDenial(s, decision, judged))) ?? session;
       }
       if (decision.frozen !== undefined && !session.frozen) {
         const offset = decision.frozen;
@@ -787,7 +944,20 @@ export class Uploader {
         };
         this.log(`${key}: stopped by a pause at ${offset} bytes`);
       }
-      if (!decision.capture && decision.frozen === undefined) continue;
+      if (!decision.capture && decision.frozen === undefined) {
+        // Nothing else says so until it is released.
+        if (decision.held !== undefined) this.logOnce(`${key}: ${decision.reason}`);
+        continue;
+      }
+      const scope = session.upload_folders;
+      if (scope) {
+        const blocked = !admitsHistory(history.state, history.session, (s) =>
+          isIn(s, scope, this.host.platform),
+        );
+        await this.holdScoped(key, session, blocked);
+        if (blocked) continue;
+      }
+      if (admits && !admitsHistory(history.state, history.session, admits)) continue;
       // Its parent is the root standing in for one not known yet, and another session under
       // that root has capture off: its own parent may be that one. Held until it is known.
       if (waitsForParent(state, agent.name, session)) continue;
@@ -866,58 +1036,9 @@ export class Uploader {
       return 0;
     }
     await updateState(this.paths, (state) => {
-      for (const { entry } of items) {
-        if (entry.kind !== "capture" && entry.kind !== "seen" && entry.kind !== "paused") continue;
-        if (!this.agents.has(entry.agent)) {
-          this.log(`ignored a hook for an agent this binary does not know: ${entry.agent}`);
-          continue;
-        }
-        const key = sessionKey(entry.agent, entry.session_id);
-        const session: SessionState = state.sessions[key] ?? {
-          agent: entry.agent,
-          session_id: entry.session_id,
-          first_seen: entry.at,
-        };
-        if (followsTranscriptPath(entry, session)) session.path = entry.transcript_path;
-        for (const folder of entry.folders ?? []) seenIn(session, folder);
-        if (entry.cwd) seenIn(session, entry.cwd);
-        // A root standing in for a parent not known yet never replaces one that is known.
-        const standIn = entry.parent_stand_in === true;
-        if (
-          entry.parent_session_id &&
-          !(standIn && session.parent_session_id && !session.parent_stand_in)
-        ) {
-          session.parent_session_id = entry.parent_session_id;
-          if (standIn) session.parent_stand_in = true;
-          else delete session.parent_stand_in;
-        }
-        if (entry.kind === "capture" && entry.final) session.final = true;
-        // A hook found an entry of the exclude list deciding it: off for good.
-        if (entry.kind === "seen" && entry.excluded) {
-          const { reason, ...excluded } = entry.excluded;
-          markExcluded(session, excluded, reason, entry.at);
-        }
-        if (entry.kind === "capture" && entry.harness_version) {
-          session.harness_version = entry.harness_version;
-        }
-        if (entry.kind === "capture" && entry.model) session.model = entry.model;
-        if (entry.kind === "capture" && entry.commit) session.commit = entry.commit;
-        // The first labels a hook resolved for the session stay; later hooks' never replace them.
-        // They do replace labels this uploader resolved for it before anything was sent (a sweep
-        // that found the session before its hook's entry reached the spool).
-        if (entry.kind === "capture" && entry.labels && labelsOpen(session)) {
-          session.labels = entry.labels;
-          delete session.labels_by;
-        }
-        if (
-          entry.kind === "paused" &&
-          !turnedOnSince(session.toggle, session.toggled_at, entry.at)
-        ) {
-          freeze(session, entry.at, uploadedOffset(session));
-        }
-        session.last_seen = entry.at;
-        state.sessions[key] = session;
-        state.agents[entry.agent] ??= { installed_at: entry.at };
+      const entries = items.map((i) => i.entry);
+      for (const agent of takeHookEntries(state, entries, (a) => this.agents.has(a))) {
+        this.log(`ignored a hook for an agent this binary does not know: ${agent}`);
       }
     });
     removeSpool(this.paths, [...items.map((i) => i.name), ...unreadable]);
@@ -928,6 +1049,22 @@ export class Uploader {
     const now = this.now();
     const state = readState(this.paths);
     const additions: SessionState[] = [];
+    // New sessions kept out while in a repo: recorded, not counted as found, to be held later.
+    const leftOut: SessionState[] = [];
+    // Known sessions' folders with nothing recorded yet (from before).
+    const knownRead = new Map<string, Record<string, string>>();
+    // Known chats in an agent's store a repo's or folder's own rule now keeps out.
+    const knownDenied = new Map<string, Record<string, Denial>>();
+    // Known chats in an agent's store that the exclude list now decides.
+    const knownExcluded = new Map<
+      string,
+      { entry: string; from: "server" | "config"; reason: string }
+    >();
+    const sweptAgain = new Set<string>();
+    // Stores this sweep read: only a read store can say a chat is gone.
+    const storesRead = new Set<string>();
+    // Sessions only a skipped backfill had recorded, found by the sweep on its own.
+    const foundOnItsOwn = new Set<string>();
     const paths = new Map<string, string>();
     // What finds say of the parent and folders of sessions the state knows (Antigravity's
     // summaries), which a hook could not tell.
@@ -939,21 +1076,54 @@ export class Uploader {
       const installed = state.agents[agent.name]?.installed_at;
       const floor = since ?? (installed ? new Date(installed) : undefined);
       if (!floor) continue;
+      let storeRead = true;
       const swept = await sweepAgent(agent, this.host, floor.getTime(), {
-        onProblem: (problem) => this.logOnce(`sweep: ${problem}`),
-        known: (id) => state.sessions[sessionKey(agent.name, id)] !== undefined,
+        onProblem: (problem) => {
+          storeRead = false;
+          this.logOnce(`sweep: ${problem}`);
+        },
+        // A backfill's record alone does not let in a session started before the install.
+        known: (id) => {
+          const session = state.sessions[sessionKey(agent.name, id)];
+          return session !== undefined && session.backfill_skipped === undefined;
+        },
       });
+      if (storeRead) storesRead.add(agent.name);
       for (const found of swept) {
         const key = sessionKey(agent.name, found.info.session_id);
         const known = state.sessions[key];
         if (known) {
-          // A session found newer in the agent's store than seshi's copy: the copy catches up,
-          // for a session still captured.
+          if (known.backfill_skipped !== undefined) foundOnItsOwn.add(key);
+          // Record its folders, its parents' too, where nothing is recorded yet (from before).
+          const cwd = known.cwd ?? found.info.cwd;
+          const folders = new Set([
+            cwd,
+            ...(found.info.folders ?? []),
+            ...otherFolders(state, agent.name, known, cwd),
+          ]);
+          const unread = [...folders].filter(
+            (f): f is string => f !== undefined && known.places?.[f] === undefined,
+          );
+          const places = placeKeys(
+            readingsToKeep(
+              keptPlaces(state, agent.name, known),
+              unread.map((f) => [f, placeOf(f)] as const),
+            ),
+          );
+          if (places) knownRead.set(key, places);
+          // Still in its agent's store: a session with records and no copy here stays kept.
+          if (recordsWithoutCopy(known)) sweptAgain.add(key);
           if (found.keep) {
-            const place = placeOf(known.cwd ?? found.info.cwd);
-            if (!this.decision(snapshot, known, place, state).capture || !this.kept(found)) {
-              continue;
+            const folder = known.cwd ?? found.info.cwd;
+            const { decision, places } = this.decided(snapshot, known, folder, state);
+            const denial = denialOf(decision, places);
+            if (denial) knownDenied.set(key, denial);
+            // The exclude list decides it: kept out for good, as a new one is below, so that
+            // dropping the entry later does not send it unasked.
+            if (decision.excluded && !known.excluded) {
+              knownExcluded.set(key, { ...decision.excluded, reason: decision.reason });
             }
+            if (!decision.capture || !this.kept(found)) continue;
           }
           if (known.path !== found.path) paths.set(key, found.path);
           // What its find says of its parent and folders (Antigravity's summaries), which a hook
@@ -989,56 +1159,96 @@ export class Uploader {
           ...(folders_read ? { folders_read } : {}),
           ...(parent_session_id ? { parent_session_id } : {}),
         };
-        const decision = decide(
-          {
-            rules: snapshot.rules,
-            ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-            ...historyFacts(agent, history, now),
-            started,
-          },
-          this.host.platform,
-        );
-        // Kept on this machine for good: recorded so that a later change of its folder or of the
-        // list does not send it (and never written out of the agent's store).
-        if (decision.excluded) {
-          const excluded = decision.excluded;
-          const at = now.toISOString();
-          additions.push({
+        const { read, ...facts } = historyFacts(agent, history, now);
+        const input: DecideInput = {
+          rules: snapshot.rules,
+          ...(snapshot.error ? { rulesError: snapshot.error } : {}),
+          ...facts,
+          started,
+        };
+        const decision = decide(input, this.host.platform);
+        // Where the folders it was judged by are, for when they're gone.
+        const places = placeKeys(read);
+        // Its record, with where its folders are.
+        const keep = (rest: Partial<SessionState>) => {
+          const session: SessionState = {
             agent: agent.name,
             session_id: found.info.session_id,
             ...(found.keep ? {} : { path: found.path }),
             ...learned,
-            first_seen: at,
+            first_seen: now.toISOString(),
             last_seen: new Date(found.mtimeMs).toISOString(),
             started_at: started,
-            excluded: { at, message: decision.reason, entry: excluded.entry, from: excluded.from },
-          });
+            ...rest,
+          };
+          keepPlaces(session, places);
+          return session;
+        };
+        // Kept on this machine for good: recorded so that a later change of its folder or of the
+        // list does not send it (and never written out of the agent's store).
+        if (decision.excluded) {
+          const excluded = decision.excluded;
+          additions.push(
+            keep({
+              excluded: {
+                at: now.toISOString(),
+                message: decision.reason,
+                entry: excluded.entry,
+                from: excluded.from,
+              },
+            }),
+          );
           continue;
         }
-        if (!decision.capture && decision.frozen === undefined) continue;
+        if (!decision.capture && decision.frozen === undefined) {
+          // Kept out while in a repo: recorded, to stay held once the repo is gone.
+          const denial = denialOf(decision, places);
+          if (places) {
+            leftOut.push(
+              keep({
+                left_out: now.toISOString(),
+                ...(denial ? { denied: denial } : {}),
+              }),
+            );
+          }
+          continue;
+        }
         // A session found only in the agent's store is written out for capture alone.
         if (found.keep && (!decision.capture || !this.kept(found))) continue;
-        additions.push({
-          agent: agent.name,
-          session_id: found.info.session_id,
-          path: found.path,
-          ...learned,
-          // No hook saw it: its labels come from this process's environment and its folder.
-          labels: this.resolveLabels(snapshot, placeOf(cwd)),
-          labels_by: "uploader",
-          first_seen: now.toISOString(),
-          last_seen: new Date(found.mtimeMs).toISOString(),
-          started_at: started,
-          ...(decision.frozen !== undefined
-            ? { frozen: { at: now.toISOString(), offset: decision.frozen } }
-            : {}),
-        });
+        additions.push(
+          keep({
+            path: found.path,
+            // No hook saw it: its labels come from this process's environment and its folder.
+            labels: this.resolveLabels(snapshot, placeOf(cwd)),
+            labels_by: "uploader",
+            ...(decision.frozen !== undefined
+              ? { frozen: { at: now.toISOString(), offset: decision.frozen } }
+              : {}),
+          }),
+        );
       }
     }
     await updateState(this.paths, (st) => {
-      for (const session of additions) {
+      for (const session of [...additions, ...leftOut]) {
         const key = sessionKey(session.agent, session.session_id);
         st.sessions[key] ??= session;
+      }
+      for (const [key, places] of knownRead) {
+        const session = st.sessions[key];
+        if (session) keepPlaces(session, places);
+      }
+      for (const [key, denial] of knownDenied) {
+        const session = st.sessions[key];
+        if (session) addDenials(session, denial);
+      }
+      for (const [key, { reason, ...entry }] of knownExcluded) {
+        const session = st.sessions[key];
+        if (session) markExcluded(session, entry, reason, now.toISOString());
+      }
+      for (const key of foundOnItsOwn) delete st.sessions[key]?.backfill_skipped;
+      for (const key of sweptAgain) {
+        const session = st.sessions[key];
+        if (session) session.swept_at = now.toISOString();
       }
       for (const [key, path] of paths) {
         const session = st.sessions[key];
@@ -1067,15 +1277,34 @@ export class Uploader {
       for (const [key, session] of Object.entries(st.sessions)) {
         if (session.retract === "pending") continue;
         if (shouldRelocate(session)) {
-          const found = this.agents.get(session.agent)?.locate?.(session.session_id, this.host);
+          const agent = this.agents.get(session.agent);
+          const found = agent?.locate?.(session.session_id, this.host);
           if (found) {
             session.path = found;
             continue;
           }
+          // The hook removed seshi's export of an excluded chat: it's now one with no file of its
+          // own, recorded as below.
+          if (
+            session.excluded &&
+            agent?.stored &&
+            session.path === handedTranscriptPath(this.host, agent, session.session_id)
+          ) {
+            delete session.path;
+          }
         }
-        // An excluded session with no file of its own (one in an agent's database) stays recorded:
-        // forgotten, a later sweep would find it as new and judge it again.
-        if (!session.path && session.excluded?.entry !== undefined) continue;
+        // An excluded session with no file of its own (one in an agent's database), or one turned
+        // off in an agent with its own store, stays recorded: forgotten, a later sweep would find
+        // it as new and judge it again.
+        if (this.resurfaces(session)) continue;
+        // So does a backfill record with no file: `seshi upload --all` forgets it.
+        if (!session.path && session.backfill_skipped !== undefined) continue;
+        // So does one with records and no local copy while its agent's store may still have it:
+        // only a sweep that read the store can say it's gone.
+        if (recordsWithoutCopy(session) && this.agents.get(session.agent)?.stored) {
+          const seen = Date.parse(session.swept_at ?? session.left_out ?? session.first_seen);
+          if (!storesRead.has(session.agent) || now.getTime() - seen <= KEPT_IN_STORE_MS) continue;
+        }
         const gone = session.path
           ? !existsSync(session.path)
           : now.getTime() - Date.parse(session.first_seen) > 24 * 3600 * SECOND;
@@ -1085,6 +1314,7 @@ export class Uploader {
     });
     if (additions.length > 0) this.log(`sweep found ${additions.length} session(s)`);
     this.pruneKept(readState(this.paths), snapshot, now);
+    pruneTraced(this.paths, now);
     return additions.length;
   }
 
@@ -1105,10 +1335,9 @@ export class Uploader {
         const dir = join(root, id);
         const session = state.sessions[sessionKey(agent.name, id)];
         if (session) {
-          const place = placeOf(session.cwd);
           if (
             session.excluded !== undefined ||
-            turnedOff(this.decision(snapshot, session, place, state))
+            turnedOff(this.decision(snapshot, session, session.cwd, state))
           ) {
             rmSync(dir, { recursive: true, force: true });
           }
@@ -1172,7 +1401,8 @@ export class Uploader {
     await updateState(this.paths, (st) => {
       for (const session of Object.values(st.sessions)) {
         const agent = this.agents.get(session.agent);
-        if (!agent || !session.stored || session.rebuild || this.off(st, session)) continue;
+        // No logs are read in the lock: a rebuild of one off only by them is never sent (`off`).
+        if (!agent || !session.stored || session.rebuild || this.offInState(st, session)) continue;
         const entry = listed.get(`${agent.format}\n${uploadId(session)}`);
         if (!entry || session.rebuilt_for === entry.current) continue;
         const wait = Math.floor(this.random() * this.resendSpreadMs);
@@ -1196,30 +1426,59 @@ export class Uploader {
   private decision(
     snapshot: RulesSnapshot,
     session: SessionState,
-    place: Place,
+    folder: string | undefined,
     state: CaptureState,
   ): Decision {
+    return this.decided(snapshot, session, folder, state).decision;
+  }
+
+  /** `decision`, and the readings of the session's folders to record (`placeKeys`). */
+  private decided(
+    snapshot: RulesSnapshot,
+    session: SessionState,
+    folder: string | undefined,
+    state: CaptureState,
+  ): { decision: Decision; places?: Record<string, string> } {
+    const { read, ...where } = sessionPlaces(state, session.agent, session, folder);
+    const decision = decide(
+      {
+        rules: snapshot.rules,
+        ...(snapshot.error ? { rulesError: snapshot.error } : {}),
+        ...where,
+        ...stateFacts(state, session.agent, session, this.now()),
+      },
+      this.host.platform,
+    );
+    const places = placeKeys(read);
+    return { decision, ...(places ? { places } : {}) };
+  }
+
+  private judged(snapshot: RulesSnapshot, facts: Omit<DecideInput, "rules">): Decision {
     return decide(
       {
         rules: snapshot.rules,
         ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-        place,
-        ...stateFacts(state, session.agent, session, this.now()),
-        seen: otherFolders(state, session.agent, session, place.cwd).map(placeOf),
+        ...facts,
       },
       this.host.platform,
     );
   }
 
-  private judged(snapshot: RulesSnapshot, history: History, agent: CaptureAgent): Decision {
-    return decide(
-      {
-        rules: snapshot.rules,
-        ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-        ...historyFacts(agent, history, this.now()),
-      },
-      this.host.platform,
-    );
+  /** Marks `session` held by its `upload --in` folders, or no longer held, unless they changed
+   * meanwhile. */
+  private async holdScoped(key: string, session: SessionState, blocked: boolean): Promise<void> {
+    if (blocked !== !!session.upload_blocked) {
+      await this.save(key, (s) => {
+        if (!sameUploadScope(s, session)) return;
+        if (blocked) s.upload_blocked = true;
+        else delete s.upload_blocked;
+      });
+    }
+    if (blocked) {
+      this.logOnce(
+        `${key}: held by upload --in, check the session and its parents before uploading again`,
+      );
+    }
   }
 
   /** Save what `history` found: the session's folders and parent, and its parents'. Nothing is
@@ -1237,12 +1496,54 @@ export class Uploader {
     return (await this.save(key, (s) => keepHistory(s, history.session))) ?? history.session;
   }
 
-  private off(state: CaptureState, session: SessionState): boolean {
+  /** Keeps a decision on a session seshi has no copy of (one in an agent's database, kept out by
+   * the exclude list or the server, or turned off): forgotten, the sweep would find it in the
+   * store again and judge it as new. */
+  private resurfaces(session: SessionState): boolean {
+    return (
+      (!session.path && session.excluded !== undefined) ||
+      (session.toggle === "off" && this.agents.get(session.agent)?.stored !== undefined)
+    );
+  }
+
+  /** Turned off as the state file has it (`off` reads the logs too). */
+  private offInState(state: CaptureState, session: SessionState): boolean {
     return (
       session.retract === "pending" ||
       session.excluded !== undefined ||
+      session.backfill_skipped !== undefined ||
       sessionToggle(state, session.agent, session) === "off"
     );
+  }
+
+  /** Turned off, or held, as its decision is (`sharedLogHistory`): so a toggle under the other
+   * name that lands after a pass judged a pi or Oh My Pi subagent still stops what it sends.
+   * `locate` looks for logs that moved, never inside the state's lock; there, the parents' logs
+   * a check before it `found` are found again, so a parent it knew is never unknown. */
+  private off(
+    state: CaptureState,
+    session: SessionState,
+    { locate = false, found }: { locate?: boolean; found?: ParentLogs } = {},
+  ): { off: boolean; found?: ParentLogs } {
+    if (this.offInState(state, session)) return { off: true };
+    // One with no parent: its decision saved any its log names.
+    if (!session.parent_session_id) return { off: false };
+    const agent = this.agents.get(session.agent);
+    const history =
+      agent &&
+      sharedLogHistory(agent, this.host, state, session, { path: session.path, locate, found });
+    if (!history) return { off: false };
+    const logs = new Map<string, string>();
+    for (const s of Object.values(history.state.sessions)) {
+      if (s.agent === session.agent && s.path && s !== history.session)
+        logs.set(s.session_id, s.path);
+    }
+    return {
+      off:
+        history.unreadable ||
+        sessionToggle(history.state, session.agent, history.session) === "off",
+      found: logs,
+    };
   }
 
   private rebuildDue(rebuild: NonNullable<SessionState["rebuild"]>): boolean {
@@ -1278,7 +1579,7 @@ export class Uploader {
     state: CaptureState,
   ): Promise<SessionState> {
     if (session.started_at || session.sent || pauseWindows(state).length === 0) return session;
-    const info = identifySafely(agent, path, readHead(path));
+    const info = identifyFiled(agent, path, readHead(path), this.host);
     let started = info?.started_at;
     if (!started || !Number.isFinite(Date.parse(started))) {
       try {
@@ -1339,24 +1640,41 @@ export class Uploader {
     return found;
   }
 
-  private queued(snapshot: RulesSnapshot): { queued: number; retrying: number } {
+  private queued(snapshot: RulesSnapshot): { queued: number; retrying: number; held: string[] } {
     const state = readState(this.paths);
     let queued = 0;
     let retrying = 0;
+    const held: string[] = [];
     const count = (session: SessionState) => {
       queued++;
       if (session.next_attempt_at !== undefined && session.error?.permanent !== true) retrying++;
     };
-    for (const session of Object.values(state.sessions)) {
+    for (const [key, session] of Object.entries(state.sessions)) {
       if (session.retract === "pending") {
         count(session);
         continue;
       }
-      if (this.off(state, session) || !session.path) continue;
+      if (this.offInState(state, session) || !session.path) continue;
+      if (session.upload_blocked) continue;
       const composed = this.agents.get(session.agent)?.compose?.path(session.session_id, this.host);
       const size = this.sizeOf(composed ?? session.path);
       if (size === undefined || !this.pending(session, size, composed ?? session.path)) continue;
-      const decision = this.decision(snapshot, session, placeOf(session.cwd), state);
+      // A pi or Oh My Pi parent may be known only from its log, and is judged so.
+      const agent = this.agents.get(session.agent);
+      const history =
+        agent && session.parent_session_id
+          ? sharedLogHistory(agent, this.host, state, session, { path: session.path })
+          : undefined;
+      // Held, as its upload is, until those logs can be read.
+      if (history?.unreadable) continue;
+      let decision: Decision;
+      if (history && agent) {
+        const { read: _, ...facts } = historyFacts(agent, history, this.now());
+        decision = this.judged(snapshot, facts);
+      } else {
+        decision = this.decision(snapshot, session, session.cwd, state);
+      }
+      if (decision.held !== undefined) held.push(key);
       if (!decision.capture && decision.frozen === undefined) continue;
       const judged =
         decision.frozen !== undefined && !session.frozen
@@ -1364,7 +1682,7 @@ export class Uploader {
           : session;
       if (this.pending(judged, size, composed ?? session.path)) count(session);
     }
-    return { queued, retrying };
+    return { queued, retrying, held };
   }
 
   private async save(key: string, step: SessionStep): Promise<SessionState | undefined> {
@@ -1429,6 +1747,7 @@ export class Uploader {
     scanned?: NonNullable<SessionState["folders_read"]>,
     sent?: SentCheck,
     paused = false,
+    capped = false,
   ): { text: string; end: number; check?: SentCheck } | null | "changed" | "replaced" {
     const length = size - start;
     if (length <= 0) return null;
@@ -1445,29 +1764,33 @@ export class Uploader {
       }
       // Its times from before the read: a write after it makes the next pass compare the bytes.
       const { mtimeMs, ctimeMs } = fstatSync(fd);
-      let bytes: Buffer;
-      if (scanned?.hash !== undefined) {
-        // One read for the check and the piece: what is sent is what was checked, whatever is
-        // written to the file meanwhile.
-        const checked = scannedBytes(
-          fd,
-          { offset: scanned.offset, hash: scanned.hash },
-          start,
-          size,
-        );
-        if (checked === "changed") return "changed";
-        bytes = checked;
-      } else {
-        const buffer = Buffer.alloc(length);
+      // A capped jsonl piece reads no more than the cap first, not the whole rest of the log
+      // each time: the rest only when the cap holds no place it may be cut.
+      const window =
+        capped && agent.encoding !== "json" ? Math.min(length, this.maxChunkBytes) : length;
+      const read = (upTo: number): Buffer | "changed" => {
+        if (scanned?.hash !== undefined) {
+          // One read for the check and the piece: what is sent is what was checked, whatever is
+          // written to the file meanwhile.
+          return scannedBytes(
+            fd,
+            { offset: scanned.offset, hash: scanned.hash },
+            start,
+            start + upTo,
+          );
+        }
+        const buffer = Buffer.alloc(upTo);
         let got = 0;
-        while (got < length) {
-          const n = readSync(fd, buffer, got, length - got, start + got);
+        while (got < upTo) {
+          const n = readSync(fd, buffer, got, upTo - got, start + got);
           if (n === 0) break;
           got += n;
         }
-        bytes = buffer.subarray(0, got);
-      }
-      const read = bytes.length;
+        return buffer.subarray(0, got);
+      };
+      const first = read(window);
+      if (first === "changed") return "changed";
+      let bytes: Buffer = first;
       if (agent.encoding === "json") {
         const text = bytes.toString("utf8");
         try {
@@ -1475,14 +1798,24 @@ export class Uploader {
         } catch {
           return null;
         }
-        return { text, end: start + read };
+        return { text, end: start + bytes.length };
       }
-      const full = bytes.lastIndexOf(0x0a);
+      let full = bytes.lastIndexOf(0x0a);
+      // The rest of the log after all, when the window holds no place it may be cut.
+      const widen = (): boolean => {
+        if (bytes.length >= length) return false;
+        const rest = read(length);
+        if (rest === "changed") return true;
+        bytes = rest;
+        full = bytes.lastIndexOf(0x0a);
+        return false;
+      };
+      if (full === -1 && widen()) return "changed";
       if (full === -1) return null;
       let cut = full;
-      if (!whole && cut + 1 > this.maxChunkBytes) {
-        const capped = bytes.lastIndexOf(0x0a, this.maxChunkBytes - 1);
-        cut = capped === -1 ? bytes.indexOf(0x0a) : capped;
+      if (capped && cut + 1 > this.maxChunkBytes) {
+        const lastFit = bytes.lastIndexOf(0x0a, this.maxChunkBytes - 1);
+        cut = lastFit === -1 ? bytes.indexOf(0x0a) : lastFit;
       }
       // Only as far as the agent's log may be cut (Antigravity's: past a turn's answers), whole
       // or not: the next piece goes on from where this one ends. Where, in bytes: a byte that
@@ -1497,6 +1830,7 @@ export class Uploader {
       let kept = upTo(cut);
       // Nowhere it may be cut within the cap (a turn's answers longer than it): the first place
       // past it that it may be, not the last.
+      if (kept === 0 && widen()) return "changed";
       if (kept === 0 && cut < full) kept = upTo(full, true);
       if (kept === 0) return null;
       const end = start + kept;
@@ -1563,11 +1897,15 @@ export class Uploader {
     };
   }
 
-  private async keepSecretUnlessTurnedOff(key: string, secret: string): Promise<boolean> {
+  private async keepSecretUnlessTurnedOff(
+    key: string,
+    secret: string,
+    found: ParentLogs | undefined,
+  ): Promise<boolean> {
     let kept = true;
     await updateState(this.paths, (state) => {
       const s = state.sessions[key];
-      if (!s || this.off(state, s)) {
+      if (!s || this.off(state, s, { found }).off) {
         kept = false;
         return false;
       }
@@ -1604,12 +1942,14 @@ export class Uploader {
     const parentLogs = how.parentLogs ?? [];
     const scanned = how.scanned;
     let uploaded = 0;
-    let retry: Retry = { replace: false, forceWhole: false, recoveries: 0 };
+    let retry: Retry = { replace: false, forceWhole: false, recoveries: 0, uncapped: false };
     let rebuilding = false;
     for (;;) {
       const current = readState(this.paths);
       const session = current.sessions[key];
-      if (!session || this.off(current, session)) return { uploaded };
+      if (!session) return { uploaded };
+      const checked = this.off(current, session, { locate: true });
+      if (checked.off) return { uploaded };
       if (!rebuilding && session.rebuild && this.rebuildDue(session.rebuild)) {
         if (this.rebuildsLeft > 0) {
           this.rebuildsLeft--;
@@ -1619,7 +1959,7 @@ export class Uploader {
       const prepared = await this.prepare(
         key,
         agent,
-        { path, from, redactToolCalls, parentLogs, scanned },
+        { path, from, redactToolCalls, parentLogs, scanned, found: checked.found },
         size,
         session,
         retry,
@@ -1654,12 +1994,14 @@ export class Uploader {
       redactToolCalls,
       parentLogs,
       scanned,
+      found,
     }: {
       path: string;
       from: string;
       redactToolCalls: boolean;
       parentLogs: readonly LogRead[];
       scanned: NonNullable<SessionState["folders_read"]> | undefined;
+      found: ParentLogs | undefined;
     },
     size: number,
     session: SessionState,
@@ -1681,11 +2023,14 @@ export class Uploader {
       mustSendWhole(session, path, from, limit, agent);
     const replacing = retry.replace || replaceAgain;
     if (!whole && fileOffset >= limit) return { stop: {} };
-    const notTranscript = whyNotSessionTranscript(agent, path, session);
-    if (notTranscript !== undefined) {
-      await this.refuse(key, "not_a_transcript", notTranscript, size);
+    const { info, why } = whyNotSessionTranscript(agent, this.host, path, session);
+    if (why !== undefined) {
+      await this.refuse(key, "not_a_transcript", why, size);
       return { stop: { failed: true } };
     }
+    // A parent first identified after the capture decision must have its
+    // policy checked on the next pass before sending any of this session.
+    if (info.parent_session_id && !session.parent_session_id) return { stop: {} };
     if (redactToolCalls && !agent.redactToolCalls) {
       const why = `the org redacts tool calls here (capture.redact_tool_calls), and seshi cannot redact ${agent.name}'s: nothing of it is uploaded`;
       await this.refuse(key, "tool_calls_not_redactable", why, size);
@@ -1694,6 +2039,22 @@ export class Uploader {
     // A parent's log that changed since it was read for this session: the next pass reads it
     // again and judges the session by what it says now.
     if (parentLogs.some((log) => !unchangedLog(log))) return { stop: {} };
+    // A new session's whole log goes up in pieces too when its agent's log can be sent in
+    // chunks: the first at offset 0, the rest as chunks of the session it starts, in this same
+    // pass. A session first seen long (a backfill) is then never one upload past the server's
+    // caps ([limits] max_records_bytes, max_records), which would refuse it for good. Not a
+    // session the server holds, a replace or a rebuild: those stay one upload, so the server's
+    // copy is never cut to a first piece. Nor after the server filtered a first piece
+    // (`held_at_size`): the whole log is judged next. Nor once the server turned a first piece
+    // away as not extending its copy (`uncapped`: this machine's state was lost).
+    const capped =
+      !whole ||
+      (agent.chunkable &&
+        session.stored !== true &&
+        !replacing &&
+        rebuild === undefined &&
+        !retry.uncapped &&
+        session.held_at_size === undefined);
     // Only from the file its history was read from, as it was read for this decision: the next
     // pass reads it again first. Another file that took its place since it was found pending:
     // the next pass sends it whole.
@@ -1706,6 +2067,7 @@ export class Uploader {
       scanned,
       session.sent_check,
       session.frozen !== undefined && session.sent_path === path,
+      capped,
     );
     if (!piece || piece === "changed" || piece === "replaced") return { stop: {} };
     // What goes up names only folders the session was judged by. Bytes rewritten in place since
@@ -1719,7 +2081,7 @@ export class Uploader {
     let secret = session.secret;
     if (!secret || !session.sent) {
       secret ??= newSecret();
-      if (!(await this.keepSecretUnlessTurnedOff(key, secret))) return { stop: {} };
+      if (!(await this.keepSecretUnlessTurnedOff(key, secret, found))) return { stop: {} };
     }
     return {
       attempt: {
@@ -1729,6 +2091,7 @@ export class Uploader {
         replacing,
         rebuild,
         piece,
+        firstPiece: whole && capped && piece.end < limit,
         check: agent.chunkable ? piece.check : undefined,
         secret,
         redactToolCalls,
@@ -1770,15 +2133,31 @@ export class Uploader {
           ? { replace: true }
           : {}),
     };
+    // Embedded sessions are recorded before sending, so a retraction finds them though the answer
+    // is lost. If they cannot be listed the upload waits: it could not be retracted whole.
+    let embedded: string[] | undefined;
+    if (agent.embedded) {
+      try {
+        embedded = await agent.embedded(redacted.text, upload.session_id);
+      } catch (err) {
+        throw new Error(`could not list the sessions it embeds: ${message(err)}`);
+      }
+      const ids = embedded;
+      if (ids.length > 0) {
+        await this.save(key, (s) => {
+          s.embedded = [...new Set([...(s.embedded ?? []), ...ids])];
+        });
+      }
+    }
     const result = await (await this.getSink()).ingest(
       upload,
       replacing || rebuild ? { retractSecret: secret } : {},
     );
-    return { result, redacted, keptLength };
+    return { result, redacted, keptLength, ...(embedded?.length ? { embedded } : {}) };
   }
 
   private onAccepted(attempt: Attempt, sent: Sent, path: string, retry: Retry): Handled {
-    const { whole, replacing, rebuild, piece, limit } = attempt;
+    const { whole, replacing, rebuild, piece, limit, firstPiece } = attempt;
     const { result, redacted, keptLength } = sent;
     const stored = result.bytes_total > 0;
     const now = this.now().toISOString();
@@ -1789,7 +2168,18 @@ export class Uploader {
           if (!s.stored_at && s.stored && s.last_status === "stored" && s.uploaded_at) {
             s.stored_at = s.uploaded_at;
           }
+          // A partial chunk or failure still needs the restriction on retry.
+          // Once the selected bytes are accepted, future turns use live rules.
+          if (
+            piece.end >= limit &&
+            attempt.session.upload_folders &&
+            sameUploadScope(s, attempt.session)
+          )
+            clearUploadScope(s);
           s.stored = stored;
+          if (stored && sent.embedded) {
+            s.embedded = [...new Set([...(s.embedded ?? []), ...sent.embedded])];
+          }
           s.last_status = result.status;
           s.uploaded_at = now;
           if (result.status === "stored") s.stored_at = now;
@@ -1813,7 +2203,9 @@ export class Uploader {
           } else {
             s.file_offset = 0;
             s.server_offset = 0;
-            s.held_at_size = limit;
+            // A capped first piece: held at its end, so the next pass sends the whole log for
+            // the filter to judge.
+            s.held_at_size = firstPiece ? piece.end : limit;
             delete s.sent_path;
             delete s.sent_check;
             delete s.shipped;
@@ -1826,7 +2218,7 @@ export class Uploader {
       next:
         !stored || piece.end >= limit
           ? { stop: {} }
-          : { again: { ...retry, replace: false, forceWhole: false } },
+          : { again: { ...retry, replace: false, forceWhole: false, uncapped: false } },
     };
   }
 
@@ -1847,6 +2239,11 @@ export class Uploader {
     }
     if (err instanceof OffsetMismatch && retry.recoveries < 3) {
       return onOffsetMismatch(err.expected, attempt, retry, size);
+    }
+    // A capped first piece the server's copy does not start with: it holds more of the session
+    // (this machine's state was lost), so the whole log goes, for the server to compare.
+    if (err instanceof SessionConflict && attempt.firstPiece) {
+      return { saves: [], next: { again: { ...retry, forceWhole: true, uncapped: true } } };
     }
     if (
       err instanceof SessionConflict &&
@@ -1926,6 +2323,7 @@ export class Uploader {
       if (s.sent) s.generation = (s.generation ?? 0) + 1;
       for (const field of [
         "secret",
+        "embedded",
         "sent",
         "stored",
         "file_offset",
@@ -1954,6 +2352,15 @@ export class Uploader {
     }
     try {
       const sink = await this.getSink();
+      // Embedded sessions first, under the same secret; on a retry those gone answer absent.
+      const embedded = session.embedded ?? [];
+      for (let i = 0; i < embedded.length; i += RETRACT_AT_ONCE) {
+        await Promise.all(
+          embedded
+            .slice(i, i + RETRACT_AT_ONCE)
+            .map((id) => sink.retract(agent.format, id, session.secret as string)),
+        );
+      }
       const outcome = await sink.retract(agent.format, uploadId(session), session.secret);
       if (outcome === "absent" && session.stored) {
         const text = `${uploadId(session)} was stored from here, but the server has no such session for this credential's owner (was it uploaded under another username?); remove it with seshi sessions rm, or ask an admin`;
@@ -1994,6 +2401,8 @@ export class Uploader {
       /** Every upload waits for the server's capture rules: said at once, not after three
        * failures, since nothing goes until it clears. */
       held?: boolean;
+      /** Sessions held with something not yet uploaded (`Decision.held`). */
+      heldSessions?: string[];
     },
   ): Promise<void> {
     const now = this.now().toISOString();
@@ -2016,11 +2425,14 @@ export class Uploader {
       if ((failures >= 3 || outcome.held) && outcome.transientFailure) {
         problems.upload = { message: outcome.transientFailure, at: now };
       } else if (failures === 0) delete problems.upload;
+      const { held: _, ...before } = state.uploader ?? {};
+      const held = outcome.heldSessions ?? [];
       const uploader = {
-        ...state.uploader,
+        ...before,
         queued: summary.queued,
         failures,
         ...(target ? { target } : {}),
+        ...(held.length > 0 ? { held } : {}),
       };
       const same =
         JSON.stringify({ ...uploader, last_run: undefined }) ===

@@ -18,6 +18,7 @@
         "@seshi/formats": "workspace:*",
         "@seshi/instance": "workspace:*",
         "@seshi/integration-claude-code": "workspace:*",
+        "@seshi/integration-devin": "workspace:*",
         "@seshi/integration-opencode": "workspace:*",
         "@seshi/kit": "workspace:*",
         "@seshi/lance": "workspace:*",
@@ -63,7 +64,10 @@
         "@seshi/integration-copilot-cli": "workspace:*",
         "@seshi/integration-cursor": "workspace:*",
         "@seshi/integration-datadog-trajectory": "workspace:*",
+        "@seshi/integration-devin": "workspace:*",
+        "@seshi/integration-droid": "workspace:*",
         "@seshi/integration-gemini-cli": "workspace:*",
+        "@seshi/integration-grok": "workspace:*",
         "@seshi/integration-opencode": "workspace:*",
         "@seshi/integration-pi": "workspace:*",
         "@seshi/kit": "workspace:*",
@@ -133,11 +137,35 @@
         "@seshi/model": "workspace:*",
       },
     },
+    "integrations/devin": {
+      "name": "@seshi/integration-devin",
+      "dependencies": {
+        "@seshi/formats": "workspace:*",
+        "@seshi/kit": "workspace:*",
+        "@seshi/model": "workspace:*",
+      },
+    },
+    "integrations/droid": {
+      "name": "@seshi/integration-droid",
+      "dependencies": {
+        "@seshi/formats": "workspace:*",
+        "@seshi/kit": "workspace:*",
+        "@seshi/model": "workspace:*",
+      },
+    },
     "integrations/gemini-cli": {
       "name": "@seshi/integration-gemini-cli",
       "dependencies": {
         "@seshi/formats": "workspace:*",
         "@seshi/kit": "workspace:*",
+      },
+    },
+    "integrations/grok": {
+      "name": "@seshi/integration-grok",
+      "dependencies": {
+        "@seshi/formats": "workspace:*",
+        "@seshi/kit": "workspace:*",
+        "@seshi/model": "workspace:*",
       },
     },
     "integrations/opencode": {
@@ -152,6 +180,7 @@
       "dependencies": {
         "@seshi/formats": "workspace:*",
         "@seshi/kit": "workspace:*",
+        "@seshi/model": "workspace:*",
       },
     },
     "packages/ts/api": {
@@ -202,7 +231,7 @@
     "packages/ts/formats": {
       "name": "@seshi/formats",
       "dependencies": {
-        "@letta-ai/trajectory": "^0.4.4",
+        "@letta-ai/trajectory": "0.5.0",
         "@seshi/model": "workspace:*",
       },
     },
@@ -230,9 +259,9 @@
     },
     "packages/ts/model": {
       "name": "@seshi/model",
-      "version": "0.58.0",
+      "version": "0.61.0",
       "dependencies": {
-        "@letta-ai/trajectory": "^0.4.4",
+        "@letta-ai/trajectory": "0.5.0",
       },
     },
     "packages/ts/pipeline": {
@@ -399,19 +428,19 @@
 
     "@lancedb/lancedb-darwin-arm64": ["@lancedb/lancedb-darwin-arm64@0.42.1", "", { "os": "darwin", "cpu": "arm64" }, "sha512-kP7g9vMPfGsCmmE5chX+3Q+PVguO+VErUi0tVqVXIprv06AbDmF4S8qvyLXDnOAcT7xLuRzVKnAfO/EuU6N3yg=="],
 
-    "@lancedb/lancedb-linux-arm64-gnu": ["@lancedb/lancedb-linux-arm64-gnu@0.42.1", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-ZVUjHek0BnaY1QuwIzWWD+MPNHdMu9u3au44m8mLp5B/iiV1ZEB/rw4C//Eunp6emrCg2HN0VjehVNcz/Mna4g=="],
+    "@lancedb/lancedb-linux-arm64-gnu": ["@lancedb/lancedb-linux-arm64-gnu@0.42.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-ZVUjHek0BnaY1QuwIzWWD+MPNHdMu9u3au44m8mLp5B/iiV1ZEB/rw4C//Eunp6emrCg2HN0VjehVNcz/Mna4g=="],
 
-    "@lancedb/lancedb-linux-arm64-musl": ["@lancedb/lancedb-linux-arm64-musl@0.42.1", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-rWBNw8sSqXyY78TVfoU7bzVXZWrISLjNsDhsPf/urDnQWZfO6KAjv7TZf2t04v7rnnuOekO8dTr3Q5UFZsVlAw=="],
+    "@lancedb/lancedb-linux-arm64-musl": ["@lancedb/lancedb-linux-arm64-musl@0.42.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-rWBNw8sSqXyY78TVfoU7bzVXZWrISLjNsDhsPf/urDnQWZfO6KAjv7TZf2t04v7rnnuOekO8dTr3Q5UFZsVlAw=="],
 
-    "@lancedb/lancedb-linux-x64-gnu": ["@lancedb/lancedb-linux-x64-gnu@0.42.1", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-sVnv0hLQycNJIVfdqrPT3nDDlR5TJswHzOPrxMTW4NCN6sd4OSLRC7HwM8IE2ZIZF+vG1ath2FewC3L3z44jCw=="],
+    "@lancedb/lancedb-linux-x64-gnu": ["@lancedb/lancedb-linux-x64-gnu@0.42.1", "", { "os": "linux", "cpu": "x64" }, "sha512-sVnv0hLQycNJIVfdqrPT3nDDlR5TJswHzOPrxMTW4NCN6sd4OSLRC7HwM8IE2ZIZF+vG1ath2FewC3L3z44jCw=="],
 
-    "@lancedb/lancedb-linux-x64-musl": ["@lancedb/lancedb-linux-x64-musl@0.42.1", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-VzsxdqabKPG3+nEwUfFlZ/lWTIXS5aHENGFfiwWVn82u72sPDUjepDWaGMnbhc4UCmyhyQWReCWiq4dDaozXlA=="],
+    "@lancedb/lancedb-linux-x64-musl": ["@lancedb/lancedb-linux-x64-musl@0.42.1", "", { "os": "linux", "cpu": "x64" }, "sha512-VzsxdqabKPG3+nEwUfFlZ/lWTIXS5aHENGFfiwWVn82u72sPDUjepDWaGMnbhc4UCmyhyQWReCWiq4dDaozXlA=="],
 
     "@lancedb/lancedb-win32-arm64-msvc": ["@lancedb/lancedb-win32-arm64-msvc@0.42.1", "", { "os": "win32", "cpu": "arm64" }, "sha512-njd4+uy9cnKVV2UHSckX+Dy7MFfBvedouqvNAQxpalnbqWQM3emsnm8n6x6zAZl/CwzQpI8scnF23a9hkbK1pQ=="],
 
     "@lancedb/lancedb-win32-x64-msvc": ["@lancedb/lancedb-win32-x64-msvc@0.42.1", "", { "os": "win32", "cpu": "x64" }, "sha512-ybZGzQdulF/vZ6Vt34f6ovgyLaEZ9wsCSWJRTLGG8ukbgcOg311mGpRjcJ0RK7KEeZ//+93Tr8XZPc7EDCK9Tg=="],
 
-    "@letta-ai/trajectory": ["@letta-ai/trajectory@0.4.4", "", {}, "sha512-vdz4VpbO/wJSl87xazAZRZfR2FvbHOUW+LVN7IWv2W/hyrXS/tw3SwdEc33P7+AqAURF/EVQwpBvk9tNUNneaA=="],
+    "@letta-ai/trajectory": ["@letta-ai/trajectory@0.5.0", "", { "bin": { "trajectory": "dist/cli.js" } }, "sha512-YMIWPJ5bN9XhBK0RtfolOSpLjNyFfb00Xhwq4cCJp37r5FPoVBDDnr7HHLB8GZO1Cko6xI1cpKyRr4BdqjJjSQ=="],
 
     "@modelcontextprotocol/sdk": ["@modelcontextprotocol/sdk@1.32.2", "", { "dependencies": { "@hono/node-server": "^1.19.9 || ^2.0.5", "ajv": "^8.17.1", "ajv-formats": "^3.0.1", "content-type": "^1.0.5", "cors": "^2.8.5", "cross-spawn": "^7.0.5", "eventsource": "^3.0.2", "eventsource-parser": "^3.0.0", "express": "^5.2.1", "express-rate-limit": "^8.2.1", "hono": "^4.11.4", "jose": "^6.1.3", "json-schema-typed": "^8.0.2", "pkce-challenge": "^5.0.0", "raw-body": "^3.0.0", "zod": "^3.25 || ^4.0", "zod-to-json-schema": "^3.25.1" }, "peerDependencies": { "@cfworker/json-schema": "^4.1.1" }, "optionalPeers": ["@cfworker/json-schema"] }, "sha512-SWsVtH/0vULSQStoZ6xxH2K09Li8fXYTMC64ZeogCdpZ3XSi1eCPOByV1OpuJxuI3OcmHhosDWYyii07tpPsLw=="],
 
@@ -525,7 +554,13 @@
 
     "@seshi/integration-datadog-trajectory": ["@seshi/integration-datadog-trajectory@workspace:integrations/datadog-trajectory"],
 
+    "@seshi/integration-devin": ["@seshi/integration-devin@workspace:integrations/devin"],
+
+    "@seshi/integration-droid": ["@seshi/integration-droid@workspace:integrations/droid"],
+
     "@seshi/integration-gemini-cli": ["@seshi/integration-gemini-cli@workspace:integrations/gemini-cli"],
+
+    "@seshi/integration-grok": ["@seshi/integration-grok@workspace:integrations/grok"],
 
     "@seshi/integration-opencode": ["@seshi/integration-opencode@workspace:integrations/opencode"],
 

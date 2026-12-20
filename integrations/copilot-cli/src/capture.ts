@@ -24,10 +24,13 @@ import {
   type InstallPlan,
   type InstallReport,
   type InstallStatus,
+  installedCommandLines,
   installSkill,
   isSeshiHook,
   jsoncConfigText,
   jsonText,
+  legacyHookPrograms,
+  legacyStatusLine,
   onPath,
   plannedJson,
   plannedJsonc,
@@ -188,11 +191,14 @@ export function hookFilePath(host: CaptureHost): string {
   return join(copilotHome(host), "hooks", "seshi.json");
 }
 
-const isOurs = (entry: unknown, own: string) =>
+const isOurs = (entry: unknown, own: readonly string[]) =>
   isObject(entry) && isSeshiHook(entry.bash, AGENT, own);
 
 /** `config`'s hooks less seshi's, by event, leaving out events with none left. */
-function othersHooks(config: Record<string, unknown>, own: string): Record<string, unknown> {
+function othersHooks(
+  config: Record<string, unknown>,
+  own: readonly string[],
+): Record<string, unknown> {
   const hooks = isObject(config.hooks) ? config.hooks : {};
   const others: Record<string, unknown> = {};
   for (const [event, entries] of Object.entries(hooks)) {
@@ -208,7 +214,7 @@ function hookFile(
   context: InstallContext,
 ): Record<string, unknown> {
   const own = commandLine(context.command);
-  const hooks = othersHooks(config, own);
+  const hooks = othersHooks(config, installedCommandLines(context, skillsDir(context)));
   for (const event of COPILOT_CLI_EVENTS) {
     const command = `${own} hook ${AGENT} ${event}`;
     const ours = { type: "command", bash: command, powershell: `& ${command}`, timeoutSec: 30 };
@@ -222,7 +228,7 @@ function hookFile(
 function ourEvents(config: Record<string, unknown>, context: InstallContext): string[] {
   const hooks = config.hooks;
   if (!isObject(hooks)) return [];
-  const own = commandLine(context.command);
+  const own = installedCommandLines(context, skillsDir(context));
   return COPILOT_CLI_EVENTS.filter((event) => {
     const entries = hooks[event];
     return Array.isArray(entries) && entries.some((entry) => isOurs(entry, own));
@@ -255,16 +261,27 @@ function statusLineSettings(context: InstallContext) {
   const path = settingsPath(context);
   const settings = readJsoncConfig(path);
   const target = statusTarget(context);
-  return { path, settings, target, ...attachStatusLine(settings, context.command, target) };
+  return {
+    path,
+    settings,
+    target,
+    ...attachStatusLine(
+      settings,
+      context.command,
+      target,
+      installedCommandLines(context, skillsDir(context)),
+    ),
+  };
 }
 
 /** The changes uninstall makes, worked out without making them. */
 function planUninstall(context: InstallContext): FileChange[] {
   const changes: FileChange[] = [];
+  const former = installedCommandLines(context, skillsDir(context));
   const hooks = hookFilePath(context);
   const config = existsSync(hooks) ? readJsonConfig(hooks) : {};
   if (ourEvents(config, context).length > 0) {
-    const others = othersHooks(config, commandLine(context.command));
+    const others = othersHooks(config, former);
     const extra = Object.keys(config).some((key) => key !== "version" && key !== "hooks");
     // Removed when nothing but seshi's was in it.
     changes.push(
@@ -276,7 +293,7 @@ function planUninstall(context: InstallContext): FileChange[] {
   const path = settingsPath(context);
   if (existsSync(path)) {
     const settings = readJsoncConfig(path);
-    const status = detachStatusLine(settings, statusTarget(context));
+    const status = detachStatusLine(settings, statusTarget(context), context.command, former);
     if (status.touched) changes.push({ path, text: jsoncConfigText(path, settings) });
     changes.push(...status.remove.map((file) => ({ path: file })));
   }
@@ -284,6 +301,20 @@ function planUninstall(context: InstallContext): FileChange[] {
 }
 
 export const copilotCliInstaller: Installer = {
+  legacyPrograms(context) {
+    const table = readJsonConfig(hookFilePath(context)).hooks;
+    return legacyHookPrograms(
+      AGENT,
+      COPILOT_CLI_EVENTS,
+      (event) => {
+        const entries = isObject(table) ? table[event] : undefined;
+        return Array.isArray(entries) ? entries.map((e) => (isObject(e) ? e.bash : undefined)) : [];
+      },
+      legacyStatusLine(readJsoncConfig(settingsPath(context)), statusTarget(context)),
+      installedCommandLines(context, skillsDir(context)),
+    );
+  },
+
   detect: (host) => existsSync(copilotHome(host)) || onPath(host, "copilot"),
 
   async install(context: InstallContext): Promise<InstallReport> {
@@ -353,7 +384,13 @@ export const copilotCliInstaller: Installer = {
           ? [`hooks missing for ${missing.join(", ")}: run seshi capture install ${AGENT}`]
           : []),
         ...(existsSync(settings)
-          ? statusLineNotes(readJsoncConfig(settings), statusTarget(context), AGENT)
+          ? statusLineNotes(
+              readJsoncConfig(settings),
+              statusTarget(context),
+              AGENT,
+              context.command,
+              installedCommandLines(context, skillsDir(context)),
+            )
           : []),
         ...skill.notes,
       ],

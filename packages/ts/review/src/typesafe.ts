@@ -11,14 +11,21 @@
  * (content goes to the configured endpoint only), and error text from the provider is never
  * kept: errors map to codes from their status. */
 
-import { DECISION_MODEL_TAIL, LABEL_DESCRIPTIONS } from "./prompts";
+import {
+  DECISION_LABELS,
+  DECISION_MODEL_TAIL,
+  type DecisionLabel,
+  LABEL_DESCRIPTIONS,
+} from "./prompts";
 import {
   type DecisionAnswer,
   type DecisionProvider,
   type DecisionRequest,
   isTimeout,
+  notOneLabel,
   originOf,
   ProviderError,
+  scoredAnswer,
   statusError,
 } from "./provider";
 
@@ -34,8 +41,6 @@ export interface TypeSafeDecisionOptions {
   longContext: boolean;
   fetch?: typeof fetch;
 }
-
-const LABELS = ["allow", "redact", "drop"] as const;
 
 interface SystemOneResult {
   model?: unknown;
@@ -112,17 +117,9 @@ export class TypeSafeDecision implements DecisionProvider {
       throw new ProviderError("invalid_response", true, "the provider's answer is not JSON");
     }
     const p = body?.answers?.label?.probabilities;
-    if (!p || !LABELS.every((l) => typeof p[l] === "number" && Number.isFinite(p[l]))) {
-      throw new ProviderError(
-        "invalid_answer",
-        true,
-        "the decision model's answer is not one label",
-      );
+    if (!p || !DECISION_LABELS.every((l) => typeof p[l] === "number" && Number.isFinite(p[l]))) {
+      throw notOneLabel();
     }
-    const { redact, drop } = p as Record<(typeof LABELS)[number], number>;
-    return {
-      scores: { flag: Math.min(1, redact + drop), drop },
-      ...(typeof body.model === "string" && body.model !== "" ? { model: body.model } : {}),
-    };
+    return scoredAnswer(p as Record<DecisionLabel, number>, body.model);
   }
 }

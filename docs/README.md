@@ -1,56 +1,72 @@
-# seshi docs
+# Seshi documentation
 
-seshi is one binary: the server, the CLI, and the hooks that capture coding-agent sessions.
-Start with the [README](../README.md) for what it is, the
-[agents it supports](../README.md#supported-agents) and a quick start; these pages go further.
-They are also published, with search and the HTTP API's reference, at
-[dosu-ai.github.io/seshi](https://dosu-ai.github.io/seshi/).
+Seshi is a single binary containing the CLI, agent capture hooks, and HTTP server. It captures coding-agent sessions, redacts secrets, stores canonical traces in your own object storage, and indexes them for full-text search, SQL analytics, and AI agent access via MCP.
 
-## Using it
+For a quick project overview and [supported agents](../README.md#supported-agents), see the [README](../README.md). These docs are published with full-text search and an interactive HTTP API reference at [docs.dosu.dev/seshi](https://docs.dosu.dev/seshi/).
 
-| Page | For |
+## Get started
+
+| Guide | Description |
 |---|---|
-| [agent-setup.md](agent-setup.md) | Instructions a coding agent follows to set seshi up with you, for one laptop or a team (`/seshi:setup` in Claude Code's plugin) |
-| [install.md](install.md) | Installing `seshi`: the install scripts, npm, release archives, checksums, platforms |
-| [fleet.md](fleet.md) | Rolling seshi out to every developer machine with an MDM/UEM (Jamf, Iru, Intune, Workspace ONE): the managed config, sign-in, compliance checks |
-| [capture.md](capture.md) | Capturing sessions from Claude Code, Codex, Grok Build, pi and OpenCode: hooks, the uploader, the status line, turning capture off, retraction |
-| [cli.md](cli.md) | Every command, its flags and exit codes; signing in; serverless mode |
-| [serverless.md](serverless.md) | Running with no server: each laptop writes the shared bucket; setup, permissions, example policies, switching modes |
-| [search.md](search.md) | `seshi search` and `GET /v1/search`: queries, filters, the index |
-| [agents.md](agents.md) | `seshi mcp`: letting coding agents list, search, read and query your team's sessions |
-| [cost.md](cost.md) | What each model call and session cost: where it shows, how a call is priced, updating the prices |
+| [Install Seshi](install.md) | Install via shell script, PowerShell, npm, GitHub releases, or Docker; supported platforms and checksum verification. |
+| [Agent-guided setup](agent-setup.md) | Step-by-step instructions for a coding agent (`/seshi:setup` in Claude Code) to configure Seshi for solo or team use. |
+| [Capture sessions](capture.md) | Capture hooks for Claude Code, Codex, Grok Build, OpenCode, pi, Copilot CLI, Factory Droid, Antigravity, and Devin CLI; status line, opt-out, and retraction. |
+| [Capture in CI](ci.md) | Upload the sessions of agents a CI job runs: a write-only token, Seshi's GitHub Action, steps for other CI systems, and where each agent keeps its sessions. |
+| [CLI reference](cli.md) | Command reference, flags, exit codes, authentication flows, invite links, and local sandbox mode. |
 
-## Running a server
+## Search and AI
 
-| Page | For |
+| Guide | Description |
 |---|---|
-| [architecture.svg](architecture.svg) | One diagram of the whole system: laptop capture, the server, the bucket and its readers |
-| [server.md](server.md) | Running `seshi serve`: roles and background jobs, sources, deploying, who may call it and who sees what, the HTTP API |
-| [config.md](config.md) | Every setting, for the server (`seshi.toml`, `SESHI_*`) and for the CLI |
-| [../deploy/compose/](../deploy/compose/README.md) | The Docker kit: the server's image with Docker Compose, with a volume or a bucket, and HTTPS through Caddy |
-| [redaction.md](redaction.md) | The built-in rules, writing your own rule packs, trying them, applying them to stored sessions |
-| [model-review.md](model-review.md) | The optional model stage that drops or redacts what regular expressions miss |
-| [otlp.md](otlp.md) | OpenTelemetry: Claude Console destinations, Claude Code's own telemetry, and other OTLP/HTTP exporters |
-| [datadog.md](datadog.md) | Polling Datadog LLM Observability for Datadog Trajectory's sessions |
-| [s3-sync.md](s3-sync.md) | Polling a bucket other systems write transcripts to |
-| [cursor-cloud.md](cursor-cloud.md) | Polling Cursor's Cloud Agents API for Cursor Cloud agents' sessions |
-| [claude-compliance.md](claude-compliance.md) | Polling Anthropic's Compliance API for Claude's cloud sessions: project threads, Cowork in the cloud, Claude Tag |
-| [../SECURITY.md](../SECURITY.md) | What seshi protects and what it does not, and how to report a vulnerability |
+| [Search and SQL](search.md) | Full-text search syntax, filters, session listing, read-only SQL views, and SQLite or LanceDB indexing. |
+| [MCP server](agents.md) | Expose `list_sessions`, `search`, `read_session`, and `sql` to coding agents with `seshi mcp`. |
+| [Session costs](cost.md) | Token-based cost estimation across providers, where costs appear, and refreshing the pricing catalog. |
 
-## Building on it
+## Deploy and operate
 
-| Page | For |
+| Guide | Description |
 |---|---|
-| [formats.md](formats.md) | The transcript formats seshi reads, and the trace formats it writes and renders |
-| [client.md](client.md) | `@dosu/seshi-client`, `@dosu/seshi-model`, the Python client (`seshi`), and the contract for other languages |
-| [`spec/openapi.yaml`](../spec/openapi.yaml) | The HTTP API, route by route |
-| [`spec/layout.md`](../spec/layout.md) | The object layout in the bucket: what readers may rely on |
+| [Server](server.md) | Run `seshi serve`, split API and worker roles, configure IdP authentication, manage access control, and deploy to production. |
+| [Serverless mode](serverless.md) | Write directly from developer laptops to a shared bucket without running a server; IAM policies and mode switching. |
+| [Configuration](config.md) | Complete reference for server (`seshi.toml`, `SESHI_*` environment variables, drop-ins, runtime config) and CLI settings. |
+| [Fleet deployment (MDM)](fleet.md) | Roll out Seshi across managed laptops with Jamf Pro, Iru, Microsoft Intune, Workspace ONE, or Linux configuration management. |
 
-## Working on seshi
+## Security and privacy
 
-| Page | For |
+| Guide | Description |
 |---|---|
-| [../CONTRIBUTING.md](../CONTRIBUTING.md) | The repository layout, the checks, the goldens, commits |
-| [seshi/design-decisions.html](seshi/design-decisions.html) | Every agreed decision; the IDs in these pages (B1.5) point into it |
-| [seshi/build/](seshi/build/README.md) | How the decisions were built, branch by branch |
-| [../brand/](../brand/README.md) | The Threadling brand: glyph, lockups, poses, colour tokens |
+| [Redaction](redaction.md) | Built-in secret detection, custom TOML rule packs, sensitive-file withholding, testing, and backfilling stored sessions. |
+| [Model review](model-review.md) | Optional LLM or decision-model stage to catch sensitive prose, PII, and off-policy sessions before storage. |
+
+## Data sources
+
+| Guide | Description |
+|---|---|
+| [OTLP ingest](otlp.md) | Ingest OpenTelemetry traces and logs from Claude Console destinations, Claude Code telemetry, and GenAI exporters. |
+| [Datadog](datadog.md) | Poll Datadog LLM Observability for Datadog Trajectory sessions. |
+| [S3 sync](s3-sync.md) | Poll an external S3, R2, GCS, or Azure bucket for session transcripts written by external harnesses. |
+| [Cursor Cloud](cursor-cloud.md) | Poll Cursor's Cloud Agents API to capture cloud agent runs. |
+| [Devin Cloud](devin-cloud.md) | Poll Devin's ACP endpoint to replay a member's Devin Cloud sessions. |
+| [Claude Compliance API](claude-compliance.md) | Poll Anthropic's Enterprise Compliance API for Claude Projects, Cowork, and Claude Tag sessions. |
+
+## Developers
+
+| Guide | Description |
+|---|---|
+| [Trace formats](formats.md) | Supported input transcript formats, canonical `seshi/trace/1` storage, and on-read rendering (`seshi`, `letta`, `otlp`, `atif`). |
+| [Client libraries](client.md) | TypeScript (`@dosu/seshi-client`, `@dosu/seshi-model`) and Python (`seshi`) SDKs, plus the contract for custom clients. |
+
+## Architecture and repository
+
+| Resource | Description |
+|---|---|
+| [Architecture diagram](architecture.svg) | End-to-end diagram covering laptop capture, the server pipeline, bucket storage, and readers. |
+| [Docker Compose kit](../deploy/compose/README.md) | Production Docker Compose setup with local volumes or object storage and automatic HTTPS via Caddy. |
+| [Docker Sandboxes kit](../deploy/sandbox/README.md) | Capture Claude Code and Codex running in `sbx` sandboxes, with examples and a guided demo. |
+| [OpenAPI specification](../spec/openapi.yaml) | Complete HTTP API schema, route by route. |
+| [Storage layout specification](../spec/layout.md) | Bucket object layout and invariants for direct readers. |
+| [Security policy](../SECURITY.md) | Security model, boundaries, and vulnerability reporting. |
+| [Contributing](../CONTRIBUTING.md) | Repository layout, test suites, golden files, and commit conventions. |
+| [Design decisions](seshi/design-decisions.html) | Architectural decision log referenced by ID (for example, `B1.5`). |
+| [Build log](seshi/build/README.md) | Branch-by-branch implementation notes. |
+| [Brand guidelines](../brand/README.md) | Threadling glyph, lockups, expression poses, and color tokens. |

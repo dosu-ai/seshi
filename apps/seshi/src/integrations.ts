@@ -6,9 +6,12 @@ import { codex } from "@seshi/integration-codex";
 import { copilotCli } from "@seshi/integration-copilot-cli";
 import { cursor } from "@seshi/integration-cursor";
 import { datadogTrajectory } from "@seshi/integration-datadog-trajectory";
+import { devin } from "@seshi/integration-devin";
+import { droid } from "@seshi/integration-droid";
 import { geminiCli } from "@seshi/integration-gemini-cli";
+import { grok } from "@seshi/integration-grok";
 import { opencode } from "@seshi/integration-opencode";
-import { pi } from "@seshi/integration-pi";
+import { omp, pi } from "@seshi/integration-pi";
 import { formatsOf, type Integration, spanMappersOf } from "@seshi/kit";
 
 export const INTEGRATIONS: readonly Integration[] = [
@@ -17,8 +20,12 @@ export const INTEGRATIONS: readonly Integration[] = [
   codex,
   opencode,
   pi,
+  omp,
   copilotCli,
   antigravity,
+  devin,
+  droid,
+  grok,
   geminiCli,
   datadogTrajectory,
   claudePlatform,

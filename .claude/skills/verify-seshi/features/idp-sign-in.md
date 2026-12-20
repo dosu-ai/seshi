@@ -48,6 +48,10 @@ Preconditions:
 - **Who.** Run `$C cli --name whoami -- whoami --json`. `identity.kind` is `person`,
   `identity.owner` is `alice@acme.com` with `owner_basis` `verified`, `identity.scopes` holds
   `sessions:read`, `identity.expires_at` is about an hour out, and `login.mode` is `oidc`.
+- **Storage.** Check `login.stored_in` is `file` and the mode of the run's
+  `home/.config/seshi/credentials.json` is 0600 on Unix. Never print the file or
+  `logins.json`. The harness forces `SESHI_KEYCHAIN=false`, so this checks the file path,
+  not a migration or the unset default.
 - **Upload.** Run `$C agent claude-code idp-1 --turns 4`, then
   `$C cli --name ls -- sessions ls --json`. The daemon reports `uploaded` 1, and `idp-1` is
   listed with `owner` `alice@acme.com`.

@@ -9,6 +9,8 @@
 
 export const SAMPLE_AGENT = "claude-code";
 export const SAMPLE_SESSION_ID = "00000000-5e51-4000-8000-000000000001";
+export const SAMPLE_REPO = "github.com/acme/checkout";
+export const SAMPLE_MODEL = "claude-sonnet-4-6";
 export const SAMPLE_SEARCH_TERM = "pool timeout";
 /** AWS's documented example access key ID — recognized by built-in redaction, safe to print. */
 export const SAMPLE_PLANTED_SECRET = "AKIAIOSFODNN7EXAMPLE";
@@ -44,17 +46,25 @@ export function sampleRawSecrets(): readonly string[] {
   return [s.pgPassword, s.awsKey, s.password, s.bearer, s.githubToken, s.envSecret];
 }
 
-/** Build the deterministic JSONL transcript for the sample session. */
-export function buildSampleTranscript(platform: NodeJS.Platform = process.platform): string {
+export function buildSampleTranscript(
+  platform: NodeJS.Platform = process.platform,
+  now: Date = new Date(),
+): string {
   const cwd = sampleCwd(platform);
   const sep = platform === "win32" ? "\\" : "/";
   const envPath = `${cwd}${sep}.env`;
   const poolPath = `${cwd}${sep}src${sep}db${sep}pool.ts`;
   const s = syntheticSecrets();
 
-  const baseMs = Date.parse("2026-11-30T19:40:00.000Z");
+  const baseMs = now.getTime() - 5 * 60 * 1000;
   let step = 0;
   const stamp = () => new Date(baseMs + 4000 * step++).toISOString();
+  const usage = (input: number, output: number, cacheRead = 0, cacheCreate = 0) => ({
+    input_tokens: input,
+    output_tokens: output,
+    ...(cacheRead > 0 ? { cache_read_input_tokens: cacheRead } : {}),
+    ...(cacheCreate > 0 ? { cache_creation_input_tokens: cacheCreate } : {}),
+  });
 
   const lines: unknown[] = [
     // Turn 0: user reports checkout DB pool timeout with postgres URL credentials, AWS key, password
@@ -81,7 +91,8 @@ export function buildSampleTranscript(platform: NodeJS.Platform = process.platfo
       sessionId: SAMPLE_SESSION_ID,
       message: {
         role: "assistant",
-        model: "claude-sonnet-4-5",
+        model: SAMPLE_MODEL,
+        usage: usage(1420, 210, 0, 3200),
         content: [
           {
             type: "text",
@@ -121,7 +132,8 @@ export function buildSampleTranscript(platform: NodeJS.Platform = process.platfo
       sessionId: SAMPLE_SESSION_ID,
       message: {
         role: "assistant",
-        model: "claude-sonnet-4-5",
+        model: SAMPLE_MODEL,
+        usage: usage(680, 190, 3200, 0),
         content: [
           {
             type: "text",
@@ -156,7 +168,8 @@ export function buildSampleTranscript(platform: NodeJS.Platform = process.platfo
       sessionId: SAMPLE_SESSION_ID,
       message: {
         role: "assistant",
-        model: "claude-sonnet-4-5",
+        model: SAMPLE_MODEL,
+        usage: usage(890, 240, 3880, 0),
         content: [
           {
             type: "text",
@@ -199,7 +212,8 @@ export function buildSampleTranscript(platform: NodeJS.Platform = process.platfo
       sessionId: SAMPLE_SESSION_ID,
       message: {
         role: "assistant",
-        model: "claude-sonnet-4-5",
+        model: SAMPLE_MODEL,
+        usage: usage(540, 180, 4770, 0),
         content: [
           {
             type: "text",
@@ -232,7 +246,8 @@ export function buildSampleTranscript(platform: NodeJS.Platform = process.platfo
       sessionId: SAMPLE_SESSION_ID,
       message: {
         role: "assistant",
-        model: "claude-sonnet-4-5",
+        model: SAMPLE_MODEL,
+        usage: usage(710, 175, 5310, 0),
         content: [
           {
             type: "text",
@@ -278,7 +293,8 @@ export function buildSampleTranscript(platform: NodeJS.Platform = process.platfo
       sessionId: SAMPLE_SESSION_ID,
       message: {
         role: "assistant",
-        model: "claude-sonnet-4-5",
+        model: SAMPLE_MODEL,
+        usage: usage(920, 290, 6020, 0),
         content: [
           {
             type: "text",
@@ -312,7 +328,8 @@ export function buildSampleTranscript(platform: NodeJS.Platform = process.platfo
       sessionId: SAMPLE_SESSION_ID,
       message: {
         role: "assistant",
-        model: "claude-sonnet-4-5",
+        model: SAMPLE_MODEL,
+        usage: usage(640, 215, 6940, 0),
         content: [
           {
             type: "text",
@@ -354,7 +371,8 @@ export function buildSampleTranscript(platform: NodeJS.Platform = process.platfo
       sessionId: SAMPLE_SESSION_ID,
       message: {
         role: "assistant",
-        model: "claude-sonnet-4-5",
+        model: SAMPLE_MODEL,
+        usage: usage(580, 165, 7580, 0),
         content: [
           {
             type: "text",

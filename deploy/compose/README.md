@@ -72,7 +72,7 @@ vol=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}
 test -n "$vol" && docker compose stop seshi &&
   (umask 077 && out="$vol-$(date +%F).tgz" && tmp=$(mktemp "$out.XXXXXX") &&
     if docker run --rm -v "$vol:/data:ro" \
-      debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
+      debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
       tar -C /data -czf - . > "$tmp"; then mv "$tmp" "$out"; else rm -f "$tmp"; false; fi) ||
   echo "backup failed" >&2
 docker compose start seshi
@@ -87,7 +87,7 @@ docker compose create
 vol=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' \
   "$(docker compose ps -aq seshi)")
 docker run --rm -i -v "$vol:/data" \
-  debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
+  debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
   tar -C /data -xzpf - < "$vol-YYYY-MM-DD.tgz"
 docker compose up -d --wait
 ```
@@ -97,6 +97,10 @@ docker compose up -d --wait
 (Google Cloud Storage) in `.env`, with the region, account id, or account name and the
 credentials beside it (or the cloud's standard environment variables or workload identity;
 [docs/config.md](../../docs/config.md#store) lists each). `.env.example` shows the lines.
+On an EC2 instance with an IAM instance profile, omit `SESHI_STORE__CREDENTIALS__*`,
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, set `SESHI_STORE__REGION`,
+and set the instance's IMDSv2 hop limit (`HttpPutResponseHopLimit`) to `2` or higher so the
+container can reach `169.254.169.254`.
 With the default SQLite search backend, the `/data` volume only holds the search index, which
 the server rebuilds from the bucket if it is lost.
 

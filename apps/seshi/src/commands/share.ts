@@ -8,7 +8,7 @@ import { EXIT } from "../cli/exit";
 import { failWith, Refused } from "../cli/failures";
 import { emit, helpOrUsageError, takeJson } from "../cli/output";
 import { printable, styleFor } from "../cli/style";
-import { parseCaptureArgs, resolveSession } from "./capture";
+import { parseCaptureArgs, resolveSession, tracedSessions } from "./capture";
 import { pathsOf } from "./capture-host";
 import type { CommandContext } from "./index";
 import { changeVisibility, sessionRef, whoReads } from "./sessions";
@@ -143,6 +143,7 @@ async function targetOf(ctx: CommandContext, args: Args): Promise<Target | strin
     ctx.env,
     process.cwd(),
     new Date(),
+    tracedSessions(ctx),
   );
   if (typeof which === "string") return which;
   const entry = state.sessions[sessionKey(which.agent, which.id)];
@@ -216,7 +217,7 @@ export async function run(ctx: CommandContext, verb: "share" | "unshare"): Promi
   try {
     const target = await targetOf(ctx, parsed);
     if (typeof target === "string") return helpOrUsageError(ctx, json, target, usage(verb));
-    const account = openAccount(ctx);
+    const account = await openAccount(ctx);
     const style = await styleFor(ctx, { json, theme: account.cli.theme });
     backend = await openBackend(ctx, account, {
       ...(parsed.server ? { server: parsed.server } : {}),

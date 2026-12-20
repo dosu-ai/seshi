@@ -1,19 +1,23 @@
+import { NORMALIZER_VERSION } from "@letta-ai/trajectory";
 import type {
   Chunk,
   FormatAdapter,
   FormatSplit,
   LlmCall,
   NormalizedRecord,
+  NormalizeHints,
   Normalizer,
+  PullRequestLink,
 } from "@seshi/model";
-import { VERSION } from "@seshi/model";
+import { pullRequestsInRecords, VERSION } from "@seshi/model";
 import { asTranscript } from "./calls";
 import { detectFormat } from "./detect";
-import { TRAJECTORY_VERSION } from "./letta";
 
+/** What wrote a trace: this release and the `@letta-ai/trajectory` release installed. Not what
+ * makes a session stale, which is each format's own version (`TRAJECTORY_VERSION`). */
 export const NORMALIZER = {
   name: "@dosu/seshi",
-  version: `${VERSION}+trajectory.${TRAJECTORY_VERSION}`,
+  version: `${VERSION}+trajectory.${NORMALIZER_VERSION}`,
 } as const;
 
 const FIRST_VERSION = "1";
@@ -32,7 +36,12 @@ export function compareNormalizerVersions(a: string, b: string): number {
 const EMPTY_CONVERSATION_CODES = new Set(["missing_user_records", "missing_assistant_records"]);
 
 export type NormalizeOutcome =
-  | { records: NormalizedRecord[]; llm_calls?: LlmCall[]; empty?: false }
+  | {
+      records: NormalizedRecord[];
+      llm_calls?: LlmCall[];
+      pull_requests?: PullRequestLink[];
+      empty?: false;
+    }
   | { records: []; empty: true };
 
 export class NormalizeError extends Error {
@@ -48,6 +57,7 @@ export interface NormalizeInput {
   source: string;
   transcript: string;
   chunk?: Chunk;
+  hints?: NormalizeHints;
 }
 
 export interface NormalizeOptions {
@@ -100,6 +110,11 @@ export class FormatRegistry {
     return this.adapters.get(source)?.chunkable !== false;
   }
 
+  /** The session `transcript`, a log in `source`, says started it. */
+  parentOf(source: string, transcript: string): string | undefined {
+    return this.adapters.get(source)?.parent?.(transcript);
+  }
+
   detect(sample: string): string | null {
     return detectFormat([...this.adapters.values()], sample);
   }
@@ -120,15 +135,26 @@ export class FormatRegistry {
   }
 
   normalize(input: NormalizeInput, options: NormalizeOptions = {}): NormalizeOutcome {
-    const { source, transcript, chunk } = input;
+    const { source, transcript, chunk, hints } = input;
     if (transcript.trim() === "") return { records: [], empty: true };
     try {
       const adapter = this.adapters.get(source);
       if (!adapter) throw new NormalizeError("unsupported_source", `no format named '${source}'`);
-      const { records: raw, llm_calls } = asTranscript(adapter.normalize(transcript, chunk));
+      const {
+        records: raw,
+        llm_calls,
+        pull_requests: recorded,
+      } = asTranscript(adapter.normalize(transcript, chunk, hints));
+      // The URLs tool results print, read before any redaction (a repository whose tool calls
+      // are redacted still records them); what a trace keeps is filtered after.
+      const pull_requests = [...(recorded ?? []), ...pullRequestsInRecords(raw)];
       const records = options.postprocess ? options.postprocess(raw) : raw;
       if (chunk && records.length === 0) return { records: [], empty: true };
-      return llm_calls && llm_calls.length > 0 ? { records, llm_calls } : { records };
+      return {
+        records,
+        ...(llm_calls && llm_calls.length > 0 ? { llm_calls } : {}),
+        ...(pull_requests.length > 0 ? { pull_requests } : {}),
+      };
     } catch (err) {
       const code = (err as { code?: unknown } | null)?.code;
       if (typeof code === "string" && EMPTY_CONVERSATION_CODES.has(code)) {

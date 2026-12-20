@@ -6,12 +6,14 @@ import { claudeCodeCalls } from "./claude-calls";
 import { markClaudeInputs, markedAsObservations } from "./claude-inputs";
 import { compactionSummaries } from "./compaction";
 import { claudeCodeAttributes } from "./otel";
+import { claudeCodePullRequests } from "./pr-links";
 import { claudeCodeToolSizes } from "./tool-sizes";
 
 export { CLAUDE_CODE_CAPTURE } from "./capture";
 export { claudeCodeCalls } from "./claude-calls";
 export { markClaudeInputs, markedAsObservations } from "./claude-inputs";
 export { compactionSummaries } from "./compaction";
+export { claudeCodePullRequests } from "./pr-links";
 export { claudeCodeToolSizes } from "./tool-sizes";
 
 const isObject = (value: unknown): value is JsonObject =>
@@ -34,6 +36,8 @@ export const CLAUDE_CODE_FORMAT: FormatAdapter = lettaAdapter({
   finish: (records) => markedAsObservations(records),
   calls: (transcript) => claudeCodeCalls(transcript),
   toolSizes: (transcript) => claudeCodeToolSizes(transcript),
+  // The `pr-link` rows Claude Code writes when the session opens a PR.
+  pullRequests: (transcript) => claudeCodePullRequests(transcript),
   // Each line Claude Code writes carries the version that wrote it (`"version": "2.1.326"`).
   agentVersion: (transcript) => firstJsonlField(transcript, (row) => row.version),
 });

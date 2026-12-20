@@ -25,10 +25,41 @@ const ROOT = resolve(import.meta.dirname, "../..");
 const s3 = {
   endpoint: process.env.SESHI_TEST_S3_ENDPOINT,
   bucket: process.env.SESHI_TEST_S3_BUCKET,
+  region: process.env.SESHI_TEST_S3_REGION ?? "us-east-1",
   key: process.env.SESHI_TEST_S3_ACCESS_KEY,
   secret: process.env.SESHI_TEST_S3_SECRET_KEY,
+  sessionToken: process.env.SESHI_TEST_S3_SESSION_TOKEN,
+  useRole: process.env.SESHI_TEST_S3_USE_ROLE === "1",
 };
-const s3Configured = Boolean(s3.endpoint && s3.bucket && s3.key && s3.secret);
+if (s3.useRole && (s3.key || s3.secret)) {
+  throw new Error(
+    "SESHI_TEST_S3_USE_ROLE=1 cannot be combined with SESHI_TEST_S3_ACCESS_KEY / SESHI_TEST_S3_SECRET_KEY",
+  );
+}
+const s3StaticConfigured = Boolean(!s3.useRole && s3.bucket && s3.key && s3.secret);
+const s3RoleConfigured = Boolean(s3.bucket && s3.useRole);
+const s3Configured = s3StaticConfigured || s3RoleConfigured;
+
+const AWS_ROLE_ENV_KEYS = [
+  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+  "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+  "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+  "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+  "AWS_EC2_METADATA_SERVICE_ENDPOINT",
+  "AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE",
+  "AWS_EC2_METADATA_DISABLED",
+  "AWS_REGION",
+  "AWS_DEFAULT_REGION",
+] as const;
+
+function awsRoleEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of AWS_ROLE_ENV_KEYS) {
+    const v = process.env[k];
+    if (v) out[k] = v;
+  }
+  return out;
+}
 
 const azure = {
   endpoint: process.env.SESHI_TEST_AZURE_ENDPOINT,
@@ -66,9 +97,13 @@ const VARIANTS: Variant[] = [
       [
         "[store]",
         `url = "s3://${s3.bucket}/${unique()}"`,
-        `endpoint = "${s3.endpoint}"`,
-        'region = "us-east-1"',
-        `credentials = { access_key_id = "${s3.key}", secret_access_key = "${s3.secret}" }`,
+        ...(s3.endpoint ? [`endpoint = "${s3.endpoint}"`] : []),
+        `region = "${s3.region}"`,
+        ...(s3StaticConfigured
+          ? [
+              `credentials = { access_key_id = "${s3.key}", secret_access_key = "${s3.secret}"${s3.sessionToken ? `, session_token = "${s3.sessionToken}"` : ""} }`,
+            ]
+          : []),
         "",
       ].join("\n"),
   },
@@ -177,6 +212,9 @@ describe.each(VARIANTS)("LanceDB search served from $name", (variant) => {
       ...(process.env.GOOGLE_APPLICATION_CREDENTIALS
         ? { GOOGLE_APPLICATION_CREDENTIALS: process.env.GOOGLE_APPLICATION_CREDENTIALS }
         : {}),
+      // Ambient AWS role env vars (ECS task role, EKS Pod Identity, custom IMDS endpoint) when
+      // running the S3 variant in role mode; static AWS_* / S3_* keys are intentionally excluded.
+      ...(variant.name === "S3" && s3RoleConfigured ? awsRoleEnv() : {}),
     };
     if (variant.name === "Azure Blob Storage") {
       await new FetchAzureBlobClient({
@@ -344,6 +382,7 @@ describe.each(VARIANTS)("LanceDB search served from $name", (variant) => {
       expect(doctor.code, doctor.out + doctor.err).toBe(0);
       const checks = JSON.parse(doctor.out).server as { id: string; status: string }[];
       expect(checks.map((c) => [c.id, c.status])).toEqual([
+        ...(variant.name === "S3" ? [["store-credentials", "ok"]] : []),
         ["search", "ok"],
         ["search-write", "ok"],
         ["search-fresh", "ok"],

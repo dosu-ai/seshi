@@ -98,7 +98,7 @@
         "id": { "$ref": "#/$defs/RecordId" },
         "llm_call": { "$ref": "#/$defs/LlmCallRef" },
         "synthetic": {
-          "description": "User records only: the agent or a plugin added this text to the user's turn, not the member (an OpenCode part marked `synthetic`, a pi extension's custom message). The model saw it.",
+          "description": "Text added by the harness or a plugin, including notices and injected user context.",
           "const": true
         },
         "omitted": {
@@ -120,6 +120,7 @@
       "properties": {
         "role": { "const": "assistant" },
         "content": { "type": ["string", "null"] },
+        "synthetic": { "description": "The harness added this notice to an assistant turn.", "const": true },
         "tool_calls": { "type": "array", "items": { "$ref": "#/$defs/TraceToolCall" } },
         "timestamp": { "type": "string" },
         "id": { "$ref": "#/$defs/RecordId" },
@@ -163,7 +164,7 @@
       "additionalProperties": false
     },
     "ToolResultSize": {
-      "description": "How big the tool's result was before normalization cut it to fit (`content` keeps about 2,500 characters, its start and end): what the agent's context took in. Absent on traces normalized before seshi recorded it, and on a withheld result. Where redaction replaced text in the result, the size counts the replacement, not what it replaced.",
+      "description": "How big the tool's result was before normalization cut it to fit (`content` keeps it whole up to the server's `limits.max_tool_chars`, 1 MiB of characters by default, past which its start and end; 2,500 characters on traces normalized before seshi kept tool output whole): what the agent's context took in. Absent on traces normalized before seshi recorded it, and on a withheld result. Where redaction replaced text in the result, the size counts the replacement, not what it replaced.",
       "type": "object",
       "properties": {
         "chars": {
@@ -306,9 +307,42 @@
         "labels": {
           "description": "The labels the write that stored this trace carried.",
           "$ref": "common.schema.json#/$defs/Labels"
+        },
+        "pull_requests": {
+          "description": "The pull requests (merge requests) the upload that wrote this trace showed, found before redaction: what the agent recorded itself, and the URLs its tool results print. One entry per repository and number.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/PullRequestLink" }
         }
       },
       "additionalProperties": true
+    },
+    "PullRequestLink": {
+      "description": "A pull request (merge request) a session showed.",
+      "type": "object",
+      "properties": {
+        "repo": {
+          "description": "The repository, normalized as a session's `repo` is (`github.com/acme/app`).",
+          "type": "string",
+          "minLength": 1
+        },
+        "number": { "type": "integer", "minimum": 1 },
+        "url": { "type": "string", "minLength": 1 },
+        "relation": {
+          "description": "`created`: the session opened it (the agent says so, or a create command or tool printed it). `referenced`: it appeared in a tool result.",
+          "enum": ["created", "referenced"]
+        },
+        "source": {
+          "description": "How it was found: `agent`, a record the agent wrote about it (Claude Code's `pr-link`); `tool_output`, a tool call and its result.",
+          "enum": ["agent", "tool_output"]
+        },
+        "tool_call_id": {
+          "description": "The tool call whose result showed it, when one did: joins the `events` view's `tool_call_id`.",
+          "type": "string"
+        },
+        "at": { "description": "When the session showed it, when known (RFC 3339).", "type": "string" }
+      },
+      "required": ["repo", "number", "url", "relation", "source"],
+      "additionalProperties": false
     }
   }
 }

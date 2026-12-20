@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import type { Fetch } from "@seshi/model";
 import {
   type AwsCredentialSource,
+  envAwsCredentials,
   roleCredentials,
   type SigningCredentials,
   sha256Hex,
@@ -154,13 +155,15 @@ function awsSecretsManager(url: string, env: Env, fetchImpl: Fetch): SecretsTarg
   );
   let role: AwsCredentialSource | undefined;
   const credentials = async (): Promise<SigningCredentials> => {
-    if (env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) {
-      return {
-        accessKeyId: env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-        ...(env.AWS_SESSION_TOKEN ? { sessionToken: env.AWS_SESSION_TOKEN } : {}),
-      };
-    }
+    // Only AWS_* keys apply to Secrets Manager (not S3_*); check pairing strictly so a
+    // half-set AWS_ACCESS_KEY_ID does not silently fall back to an instance role.
+    const awsEnv = {
+      AWS_ACCESS_KEY_ID: env.AWS_ACCESS_KEY_ID,
+      AWS_SECRET_ACCESS_KEY: env.AWS_SECRET_ACCESS_KEY,
+      AWS_SESSION_TOKEN: env.AWS_SESSION_TOKEN,
+    };
+    const fromEnv = envAwsCredentials(awsEnv);
+    if (fromEnv) return fromEnv;
     role ??= roleCredentials(env, { fetch: fetchImpl });
     if (!role) {
       throw new SecretsTargetError(

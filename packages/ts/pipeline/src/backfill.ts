@@ -2,8 +2,10 @@ import {
   canonicalJson,
   isStub,
   type LlmCall,
+  mergePullRequests,
   type NormalizedRecord,
   parseTrace,
+  pullRequestsInRecords,
   type RedactionSummary,
   type SessionMetadata,
   type SessionTraceRef,
@@ -33,6 +35,7 @@ import {
   withInput,
 } from "@seshi/store";
 import { getTrace, keyPastSpansOf, listSessions, type WithheldCallIds } from "./ingest";
+import { storedLinks } from "./pull-requests";
 import { redactSpanPart } from "./spans";
 
 export type BackfillOutcome =
@@ -272,9 +275,14 @@ async function backfillSession(
   const llm_calls = calls.calls ?? [];
   const counts = { ...redacted.summary.counts };
   addCounts(counts, calls.counts);
+  // The links stored on the traces, as the new rules leave the records that show them: one the
+  // rules now drop rewrites the session as a changed record would.
+  const stored = traces.flatMap((t) => (t.metadata as TraceMetadata).pull_requests ?? []);
   const changed =
     canonicalJson(redacted.records) !== canonicalJson(records) ||
-    canonicalJson(llm_calls) !== canonicalJson(joinedTraces.llm_calls);
+    canonicalJson(llm_calls) !== canonicalJson(joinedTraces.llm_calls) ||
+    canonicalJson(storedLinks(stored, redacted.records, redactor)) !==
+      canonicalJson(mergePullRequests(stored));
 
   const step = (next: (existing: SessionMetadata) => SessionMetadata) => {
     return (existing: SessionMetadata | null) => {
@@ -320,6 +328,16 @@ async function backfillSession(
   }
 
   const metadata = withoutMetaRecordFields(head.metadata as TraceMetadata);
+  // The one trace holds every trace's records, so it records every trace's links, and those the
+  // rewritten records still show (another result printing a PR whose first one is now withheld),
+  // told apart as the records were before the new rules took anything out of them.
+  const pull_requests = storedLinks(
+    [...stored, ...pullRequestsInRecords(records)],
+    redacted.records,
+    redactor,
+  );
+  if (pull_requests.length > 0) metadata.pull_requests = pull_requests;
+  else delete metadata.pull_requests;
   const continuation = metadata.continuation;
   let trace: Trace;
   try {

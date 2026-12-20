@@ -1,3 +1,67 @@
+# [0.61.0](https://github.com/dosu-ai/seshi/compare/v0.60.0...v0.61.0) (2026-12-16)
+
+
+### Bug Fixes
+
+* **capture:** send a long session's first upload in pieces too ([#246](https://github.com/dosu-ai/seshi/issues/246)) ([61de9b4](https://github.com/dosu-ai/seshi/commit/61de9b40d30ca734f6ed3e74c11feacdf0760505))
+* **cursor:** date Cursor sessions from their timestamp tags, not 2026-01-01 ([53c02c2](https://github.com/dosu-ai/seshi/commit/53c02c2ba24734b86812bae8201c16fedbe8c958))
+* **cursor:** never re-date records a session has stored ([0e651f1](https://github.com/dosu-ai/seshi/commit/0e651f132e137d44836ae9c4d6d3ff7061ac806e))
+* **pipeline:** store an upload past the record caps as several traces ([#247](https://github.com/dosu-ai/seshi/issues/247)) ([6408fa8](https://github.com/dosu-ai/seshi/commit/6408fa8dd86677659987ed95e4ce9afbda0a9bca))
+* **pipeline:** write a long whole log of a new session in pieces ([#248](https://github.com/dosu-ai/seshi/issues/248)) ([4f2c169](https://github.com/dosu-ai/seshi/commit/4f2c169fa0eeeb7c6361bdcd88304c795510f9e8))
+
+
+### Features
+
+* **api:** take a session upload as NDJSON, and send long logs that way ([#249](https://github.com/dosu-ai/seshi/issues/249)) ([cb76422](https://github.com/dosu-ai/seshi/commit/cb76422f8d9a435da54c4a8d7299ea3358076758))
+* **devin:** capture Devin CLI sessions ([#218](https://github.com/dosu-ai/seshi/issues/218)) ([5791bd0](https://github.com/dosu-ai/seshi/commit/5791bd0382bb36fa25732b632803bbf5ede26a30))
+* **droid:** capture Factory Droid sessions ([#207](https://github.com/dosu-ai/seshi/issues/207)) ([36641f6](https://github.com/dosu-ai/seshi/commit/36641f6e1433299c40a784c0ed90d4d3c933e065)), closes [#210](https://github.com/dosu-ai/seshi/issues/210)
+* **local:** end setup with one clear What's next step ([#234](https://github.com/dosu-ai/seshi/issues/234)) ([9e30ba2](https://github.com/dosu-ai/seshi/commit/9e30ba253c92ca7d6aea811c5f482391013b2929))
+* **local:** overhaul local sandbox with Docker-style CLI, HTTP/OTLP server, bulk seeding, and sessions browser ([#230](https://github.com/dosu-ai/seshi/issues/230)) ([bfccd12](https://github.com/dosu-ai/seshi/commit/bfccd128c7870a938d792bb4e7d3ff5a5904d070))
+* **pi:** keep each pi response's model and token usage ([#242](https://github.com/dosu-ai/seshi/issues/242)) ([53a7d3c](https://github.com/dosu-ai/seshi/commit/53a7d3c9f119f95ffce6115f462635db88e0a012))
+* **review:** make Gemini Decision 2 the default gemini-decisions model ([#258](https://github.com/dosu-ai/seshi/issues/258)) ([a01c44f](https://github.com/dosu-ai/seshi/commit/a01c44ff2988f24eae64c443b14f9f466bd23ce5))
+
+
+### Performance Improvements
+
+* **pipeline:** collect garbage between the pieces of a long upload ([#251](https://github.com/dosu-ai/seshi/issues/251)) ([71fb308](https://github.com/dosu-ai/seshi/commit/71fb308f51b17f68e619f7754f910e634137e875))
+
+# [0.60.0](https://github.com/dosu-ai/seshi/compare/v0.59.1...v0.60.0) (2026-12-10)
+
+
+### Bug Fixes
+
+* **capture:** apply a checkout's folder rules to its worktrees outside it ([#186](https://github.com/dosu-ai/seshi/issues/186)) ([ee3be7b](https://github.com/dosu-ai/seshi/commit/ee3be7ba79eedf3e7ab78b428b891625b8cef82d))
+* **capture:** know a --command install by the command it ran seshi with ([#210](https://github.com/dosu-ai/seshi/issues/210)) ([d517c81](https://github.com/dosu-ai/seshi/commit/d517c81126e9ee69096a43c067027b95458991f7))
+* **capture:** read git config values the way git does ([#227](https://github.com/dosu-ai/seshi/issues/227)) ([669e237](https://github.com/dosu-ai/seshi/commit/669e237c0132e42f4eaec55de0674a1ddf0ba65d))
+* **claude-code:** time each call from its transcript lines ([#228](https://github.com/dosu-ai/seshi/issues/228)) ([6ccebc6](https://github.com/dosu-ai/seshi/commit/6ccebc6c75ccd0c6d5185e59f1bf1171c1c5cc5d))
+
+
+### Features
+
+* **explore:** add an Insights tab with spend, tokens, sessions and repositories ([#226](https://github.com/dosu-ai/seshi/issues/226)) ([99e2e7e](https://github.com/dosu-ai/seshi/commit/99e2e7e05a98f286d2264060c796ef66ad934654)), closes [#228](https://github.com/dosu-ai/seshi/issues/228)
+* **pipeline:** record the pull requests each upload shows on its trace ([#219](https://github.com/dosu-ai/seshi/issues/219)) ([3b66198](https://github.com/dosu-ai/seshi/commit/3b661982ac5815b94078bca377d30cc6b92ba87b))
+* **redact:** catch vendor_<random> keys from providers no rule names ([#224](https://github.com/dosu-ai/seshi/issues/224)) ([61381d7](https://github.com/dosu-ai/seshi/commit/61381d7fdbc5c108de36a6b84095f08051cbe04a))
+* **review:** add Gemini Decision 1 as a decision model ([#232](https://github.com/dosu-ai/seshi/issues/232)) ([7c322f7](https://github.com/dosu-ai/seshi/commit/7c322f7f829e82d316c00b4d8e51cd36c41b2d43))
+
+## [0.59.1](https://github.com/dosu-ai/seshi/compare/v0.59.0...v0.59.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **pipeline:** coalesce StoreHealthCounters writes to stay within object-store rate limits ([#221](https://github.com/dosu-ai/seshi/issues/221)) ([6c95910](https://github.com/dosu-ai/seshi/commit/6c95910b7595bc941d2b7a089e5ff47d1cd4d8a3))
+
+# [0.59.0](https://github.com/dosu-ai/seshi/compare/v0.58.0...v0.59.0) (2026-12-08)
+
+
+### Bug Fixes
+
+* **explore:** draw the dropdown caret and lay the session list out at any width ([#209](https://github.com/dosu-ai/seshi/issues/209)) ([ba19e4e](https://github.com/dosu-ai/seshi/commit/ba19e4e62bc8a974ddd2febeb0742ab8668c9e51))
+
+
+### Features
+
+* **docs:** publish the docs as a Starlight site on GitHub Pages ([#212](https://github.com/dosu-ai/seshi/issues/212)) ([a3abbd6](https://github.com/dosu-ai/seshi/commit/a3abbd6cf89edd2bdb99f2c737f44cbcc26856c2))
+
 # [0.58.0](https://github.com/dosu-ai/seshi/compare/v0.57.0...v0.58.0) (2026-12-08)
 
 

@@ -104,7 +104,7 @@ CHANGE = {
 RULES = {
     "schema": "seshi/redaction-rules/1",
     "rule_set": SHA,
-    "builtin": "seshi/rules/3",
+    "builtin": "seshi/rules/4",
     "packs": [],
 }
 RELOAD = {
@@ -813,7 +813,7 @@ class TestTokensAndAdmin:
 
         fake = Fake({"GET /v1/redaction/rules": rules})
         db = fake.client()
-        assert db.redaction_rules().builtin == "seshi/rules/3"
+        assert db.redaction_rules().builtin == "seshi/rules/4"
         first = db.redaction_rules_since()
         assert first is not None and first.etag == '"v1"'
         assert db.redaction_rules_since(first.etag) is None

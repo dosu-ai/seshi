@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { appendFileSync, rmSync, utimesSync } from "node:fs";
+import { appendFileSync, closeSync, openSync, readSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import {
   type CaptureAgent,
@@ -10,17 +10,18 @@ import {
   hookHandler,
   keptSessionDir,
 } from "@seshi/kit";
-import { writeRecent } from "./current";
+import { writeRecent, writeTraced } from "./current";
 import { writePrivateFile } from "./files";
+import { heldOr, judgedBy } from "./history";
 import { resolveLabels } from "./labels";
 import type { CapturePaths } from "./paths";
-import { headCommitAt, placeOf } from "./place";
-import { type Decision, decide, type Place, turnedOff } from "./rules";
+import { headCommitAt, placeKeys, sessionPlaces } from "./place";
+import { type Decision, decide, folderRule, type Place, turnedOff } from "./rules";
 import { captureRules } from "./rules-cache";
 import { appendSpool } from "./spool";
 import {
+  denialOf,
   labelsOpen,
-  otherFolders,
   readState,
   type SessionState,
   sessionKey,
@@ -34,6 +35,9 @@ export interface HookRun {
   host: CaptureHost;
   paths: CapturePaths;
   now?: Date;
+  /** Another copy of seshi's hooks just made the same call, and captured and answered it: do
+   * neither again (a handler that `blocks` still stops the message). */
+  copy?: boolean;
 }
 
 export interface HookOutcome {
@@ -54,6 +58,10 @@ export interface HookOutcome {
   kept?: string;
 }
 
+/** What a copy of a blocking hook says for a `/session-capture off|on|share|unshare` the other
+ * copy carries out (and answers): it stops the message without doing it twice. */
+export const COPY_CARRIED_OUT = "Session Capture · done once, by another copy of seshi's hooks";
+
 /** A value as one shell word: single-quoted, with any single quote in it closed and escaped. */
 export function shellWord(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -66,8 +74,9 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
   if (!handler) {
     return { spooled: [], skipped: [], ignored: `${run.agent.name} has no '${run.event}' hook` };
   }
-  const result = handler.parse(run.payload, run.host);
-  if (result.ignored) return { spooled: [], skipped: [], ignored: result.ignored };
+  const parsed = handler.parse(run.payload, run.host);
+  if (parsed.ignored) return { spooled: [], skipped: [], ignored: parsed.ignored };
+  const result = run.copy ? { ...parsed, captures: [], toolResult: undefined } : parsed;
   const outcome: HookOutcome = { spooled: [], skipped: [] };
   if (result.exportEnv) {
     const lines = Object.entries(result.exportEnv.vars)
@@ -84,6 +93,22 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
       at: (run.now ?? new Date()).toISOString(),
     });
   }
+  if (result.traced) {
+    writeTraced(run.paths, {
+      agent: run.agent.name,
+      ...result.traced,
+      at: (run.now ?? new Date()).toISOString(),
+    });
+  }
+  // Another copy of seshi's hooks captured and answered this call: only the local notes above,
+  // unless the answer also stops the person's message, which every copy must then give.
+  if (run.copy) {
+    if (!handler.blocks) return outcome;
+    if (result.request) {
+      outcome.said = COPY_CARRIED_OUT;
+      return outcome;
+    }
+  }
   if (result.request) outcome.requested = result.request;
   if (result.say) outcome.said = result.say;
   if (result.captures.length === 0 && !result.announce && !result.toolResult) return outcome;
@@ -96,21 +121,42 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
   const judge = (capture: HookCapture) => {
     const known = state.sessions[sessionKey(run.agent.name, capture.session_id)];
     const cwd = capture.cwd ?? known?.cwd;
-    const place = placeOf(cwd);
+    const entry = known ?? {
+      agent: run.agent.name,
+      session_id: capture.session_id,
+      first_seen: now.toISOString(),
+    };
+    const parent = entry.parent_session_id ?? capture.parent_session_id;
+    // pi's and Oh My Pi's by their logs too, as the status line and uploads judge them. Without
+    // looking for logs that moved (`locate` reads every folder of the agent's sessions): Oh My Pi
+    // gives a hook at shutdown little time, and the uploader looks for them before it sends.
+    const {
+      state: view,
+      session: subject,
+      held,
+    } = judgedBy(
+      run.agent,
+      run.host,
+      state,
+      known,
+      parent === undefined ? entry : { ...entry, parent_session_id: parent },
+      { path: capture.transcript_path, locate: false },
+    );
+    // What was recorded of its folders too, for when one is gone.
+    const { read, ...where } = sessionPlaces(view, run.agent.name, subject, cwd, {
+      parentId: capture.parent_session_id,
+      folders: capture.folders,
+    });
     const decision = decide(
       {
         rules,
         ...(error !== undefined ? { rulesError: error } : {}),
-        place,
-        ...stateFacts(state, run.agent.name, known, now, capture.parent_session_id),
-        seen: [
-          ...otherFolders(state, run.agent.name, known, cwd, capture.parent_session_id),
-          ...(capture.folders ?? []).filter((f) => f !== cwd),
-        ].map(placeOf),
+        ...where,
+        ...stateFacts(view, run.agent.name, subject, now, capture.parent_session_id),
       },
       run.host.platform,
     );
-    return { known, decision, place };
+    return { known, decision, place: where.place, places: placeKeys(read), held };
   };
   // Labels are resolved here, in the agent's environment (the uploader runs in its own), when
   // the session is first seen, and kept in its state: every later upload sends the same ones.
@@ -126,19 +172,27 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
     return resolved.labels;
   };
   if (result.announce) {
+    // Only said: a Stop still spools it, and the uploader holds it.
+    const { decision, held } = judge(result.announce);
     outcome.announced = {
       session_id: result.announce.session_id,
-      decision: judge(result.announce).decision,
+      decision: heldOr(decision, held),
     };
   }
   for (const capture of result.captures) {
-    const { known, decision, place } = judge(capture);
+    const { known, decision, place, places } = judge(capture);
     if (!decision.capture) {
       if (capture.transcript !== undefined || capture.read)
         forgetHandedTranscript(run.host, run.agent, capture.session_id);
       outcome.skipped.push({ session_id: capture.session_id, decision });
-      if (respoolPausedSession(run, capture, known, decision, now)) continue;
-      if ((decision.level === "org" || decision.level === "repo") && capture.cwd) {
+      if (respoolPausedSession(run, capture, known, decision, now, places)) continue;
+      // Recorded while in a repo, so it's held once the repo goes, unless capture is off for this
+      // user here, whatever rule decided: nothing drains those until it's back on. And wherever
+      // an org or repo rule kept it out.
+      const on = rules.enabled || folderRule(rules, place, run.host.platform)?.capture === true;
+      const inRepo = places !== undefined && on;
+      const denial = denialOf(decision, places);
+      if (inRepo || (capture.cwd && (decision.level === "org" || decision.level === "repo"))) {
         appendSpool(
           run.paths,
           {
@@ -147,7 +201,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
             at: now.toISOString(),
             agent: run.agent.name,
             session_id: capture.session_id,
-            cwd: capture.cwd,
+            ...(capture.cwd ? { cwd: capture.cwd } : {}),
             ...(capture.folders?.length ? { folders: capture.folders } : {}),
             ...(capture.transcript_path ? { transcript_path: capture.transcript_path } : {}),
             ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
@@ -161,6 +215,8 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
                   },
                 }
               : {}),
+            ...(denial ? { denied: denial } : {}),
+            ...(places ? { places } : {}),
           },
           now,
         );
@@ -192,6 +248,7 @@ export async function runHook(run: HookRun): Promise<HookOutcome> {
         ...(capture.harness_version ? { harness_version: capture.harness_version } : {}),
         ...(capture.model ? { model: capture.model } : {}),
         ...(sessionLabels ? { labels: sessionLabels } : {}),
+        ...(places ? { places } : {}),
       },
       now,
     );
@@ -249,7 +306,7 @@ async function keep(
   }
   let read: Awaited<ReturnType<NonNullable<HookCapture["read"]>>>;
   try {
-    read = await (capture.read as NonNullable<HookCapture["read"]>)();
+    read = await (capture.read as NonNullable<HookCapture["read"]>)(() => keptHead(path));
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     outcome.problems = [
@@ -258,12 +315,27 @@ async function keep(
     ];
     return undefined;
   }
+  if (read === undefined) return path;
   writePrivateFile(path, read.transcript);
   if (read.changedMs !== undefined) {
     const changed = new Date(read.changedMs);
     utimesSync(path, changed, changed);
   }
   return path;
+}
+
+/** The start of seshi's copy, which tells what it was built from; undefined without one. */
+function keptHead(path: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(64 * 1024);
+    return buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 /** Remove seshi's copy of a session it was handed whole, and whatever its hooks kept beside it
@@ -285,6 +357,7 @@ function respoolPausedSession(
   known: SessionState | undefined,
   decision: Decision,
   now: Date,
+  places: Record<string, string> | undefined,
 ): boolean {
   if (decision.frozen === undefined) return false;
   const pausedTranscriptMoved =
@@ -306,6 +379,7 @@ function respoolPausedSession(
       ...(capture.transcript_path ? { transcript_path: capture.transcript_path } : {}),
       ...(capture.parent_session_id ? { parent_session_id: capture.parent_session_id } : {}),
       ...(capture.parent_stand_in ? { parent_stand_in: true as const } : {}),
+      ...(places ? { places } : {}),
     },
     now,
   );

@@ -30,10 +30,15 @@ interface Labelled {
 
 const DIGEST = "Team knowledge: KEY comes from the vault";
 
-function stored(source: "opencode" | "pi", file: string): Labelled[] {
-  const outcome = normalizeTranscript({ source, transcript: transcript(file) });
+/** A log's stored trace, with the model calls its records name. */
+function traceOf(source: "opencode" | "pi", log: string) {
+  const outcome = normalizeTranscript({ source, transcript: log });
   expect(outcome.empty).toBeFalsy();
-  return parseTrace(outcome.records).records as unknown as Labelled[];
+  return parseTrace(outcome.records, { llm_calls: outcome.empty ? undefined : outcome.llm_calls });
+}
+
+function stored(source: "opencode" | "pi", file: string): Labelled[] {
+  return traceOf(source, transcript(file)).records as unknown as Labelled[];
 }
 
 describe("the omit flag", () => {
@@ -110,7 +115,7 @@ describe.each([
   });
 
   it("drops the labels from a Letta render, which hashes the same", () => {
-    const trace = parseTrace(normalizeTranscript({ source, transcript: transcript(file) }).records);
+    const trace = traceOf(source, transcript(file));
     const letta = renderTrace(trace, "letta");
     const text = JSON.stringify(letta.records);
     expect(text).not.toContain('"synthetic"');
@@ -119,7 +124,7 @@ describe.each([
   });
 
   it("keeps the labels through an OTLP render and back", () => {
-    const trace = parseTrace(normalizeTranscript({ source, transcript: transcript(file) }).records);
+    const trace = traceOf(source, transcript(file));
     expect(fromOtlp(JSON.parse(JSON.stringify(toOtlp(trace))))).toEqual(trace);
   });
 });
@@ -133,8 +138,7 @@ describe("a flagged item without an id", () => {
       /"id": "prt_ses_0ff3fixture00002_4",\n\s*/,
     );
     expect(log).not.toContain("prt_ses_0ff3fixture00002_4");
-    const records = parseTrace(normalizeTranscript({ source: "opencode", transcript: log }).records)
-      .records as unknown as Labelled[];
+    const records = traceOf("opencode", log).records as unknown as Labelled[];
     const text = JSON.stringify(records);
     expect(text).not.toContain(DIGEST);
     expect(text).not.toContain(OMITTED_TEXT);
@@ -145,8 +149,7 @@ describe("a flagged item without an id", () => {
   it("in pi is left as the library reads it, which stores nothing of it", () => {
     const log = withoutIds(transcript("pi-injected.pi.jsonl"), /"id":"c1000004",/);
     expect(log).not.toContain('"id":"c1000004"');
-    const records = parseTrace(normalizeTranscript({ source: "pi", transcript: log }).records)
-      .records as unknown as Labelled[];
+    const records = traceOf("pi", log).records as unknown as Labelled[];
     const text = JSON.stringify(records);
     expect(text).not.toContain(DIGEST);
     expect(text).not.toContain(OMITTED_TEXT);
@@ -178,7 +181,7 @@ describe("a stored record's labels", () => {
     expect(trace.records[1]).toMatchObject({ synthetic: true, omitted: 2 });
   });
 
-  it("are dropped from any other record", () => {
+  it("preserves only the synthetic marker on assistant and reasoning notices", () => {
     const trace = parseTrace([
       base[0],
       base[1],
@@ -186,7 +189,7 @@ describe("a stored record's labels", () => {
       { role: "reasoning", content: "hm", timestamp: "2026-01-01T00:00:02.000Z", synthetic: true },
     ]);
     for (const record of trace.records.slice(2)) {
-      expect(record).not.toHaveProperty("synthetic");
+      expect(record).toHaveProperty("synthetic", true);
       expect(record).not.toHaveProperty("omitted");
     }
   });

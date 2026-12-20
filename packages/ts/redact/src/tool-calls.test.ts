@@ -20,6 +20,54 @@ const records = [
 ] as unknown as NormalizedRecord[];
 
 describe("the tool-call pass over records (redact_tool_calls)", () => {
+  it("withholds embedded Grok notes even without event ids on each chunk", () => {
+    const raw = "Look.\n<system-reminder>\nsecret\n</system-reminder>\nmore";
+    const user = { role: "user", content: raw } as NormalizedRecord;
+    const chunk = redactToolCallRecords([user], { grok: true });
+    expect(chunk.records[0]).toEqual({
+      role: "user",
+      content: `Look.\n<system-reminder>${TOOL_CALL_MARKER}`,
+    });
+    expect(redactToolCallRecords(chunk.records, { grok: true }).count).toBe(0);
+    expect(redactToolCallRecords([user]).records).toEqual([user]);
+  });
+
+  it("leaves Grok notes a laptop blanked, in a prompt's first block or later ones", () => {
+    // The laptop's blocks `Look.` and `<system-reminder>\n[marker]`, joined.
+    const blank = `<system-reminder>\n${TOOL_CALL_MARKER}`;
+    const sent = { role: "user", content: `Look.\n${blank}` };
+    const twice = { ...sent, content: `Look.\n${blank}\n${blank}` };
+    for (const record of [sent, twice]) {
+      expect(redactToolCallRecords([record as NormalizedRecord], { grok: true })).toEqual({
+        records: [record],
+        count: 0,
+      });
+    }
+    const quoted = { role: "user", content: `${sent.content}\nSECRET` } as NormalizedRecord;
+    expect(redactToolCallRecords([quoted], { grok: true }).records[0]).toEqual({
+      role: "user",
+      content: `Look.\n<system-reminder>${TOOL_CALL_MARKER}`,
+    });
+    // A prompt grok opened with a note is labelled its own.
+    const note = (content: string) =>
+      ({ role: "user", content, synthetic: true }) as unknown as NormalizedRecord;
+    for (const blanked of [note(blank), note(`${blank}\n${blank}`)]) {
+      expect(redactToolCallRecords([blanked], { grok: true })).toEqual({
+        records: [blanked],
+        count: 0,
+      });
+    }
+    for (const content of [
+      "<system-reminder>\nSECRET",
+      `SECRET\n${blank}`,
+      `${blank}\n${blank}\nSECRET`,
+    ]) {
+      expect(redactToolCallRecords([note(content)], { grok: true }).records).toEqual([
+        note(TOOL_CALL_MARKER),
+      ]);
+    }
+  });
+
   it("replaces calls' arguments and results, keeping ids, names, numbers and failure", () => {
     const { records: out, count } = redactToolCallRecords(records);
     expect(out[2]).toMatchObject({
@@ -83,6 +131,29 @@ describe("the tool-call pass over records (redact_tool_calls)", () => {
       "a reply quoting KEY=3",
     ]);
     expect(count).toBe(3);
+  });
+
+  it("blanks the text an agent put in a user turn itself, keeping the person's", () => {
+    const turns = [
+      {
+        role: "user",
+        content: "<system-reminder>% git status\n## main</system-reminder>",
+        synthetic: true,
+      },
+      { role: "user", content: "Background task completed.\noutput: KEY=4", synthetic: true },
+      { role: "user", content: "a plain prompt" },
+      { role: "user", content: "", synthetic: true, omitted: 1 },
+    ] as unknown as NormalizedRecord[];
+    const { records: out, count } = redactToolCallRecords(turns);
+    expect(out.map((r) => (r as { content: string }).content)).toEqual([
+      TOOL_CALL_MARKER,
+      TOOL_CALL_MARKER,
+      "a plain prompt",
+      "",
+    ]);
+    expect(out[0]).toMatchObject({ synthetic: true });
+    expect(count).toBe(2);
+    expect(redactToolCallRecords(out).count).toBe(0);
   });
 
   it("blanks everything a subagent's session said", () => {

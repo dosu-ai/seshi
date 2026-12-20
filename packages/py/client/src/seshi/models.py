@@ -35,8 +35,12 @@ Format = Literal[
     "codex",
     "copilot-cli",
     "cursor",
+    "devin",
+    "droid",
+    "grok",
     "opencode",
     "pi",
+    "omp",
     "gemini-cli",
     "atif",
     "datadog-trajectory",
@@ -61,7 +65,16 @@ Scope = Literal[
 TokenKind = Literal["org", "admin", "device", "service", "invite"]
 OwnerBasis = Literal["verified", "claimed", "service"]
 CallerKind = Literal["person", "device", "service", "admin", "static", "local"]
-SourceKind = Literal["upload", "hook", "otlp", "datadog", "s3", "cursor-cloud", "claude-compliance"]
+SourceKind = Literal[
+    "upload",
+    "hook",
+    "otlp",
+    "datadog",
+    "s3",
+    "cursor-cloud",
+    "devin-cloud",
+    "claude-compliance",
+]
 RenderFormat = Literal["seshi", "letta", "otlp", "atif"]
 """How a trace is returned: `seshi` (`Trace`), `letta` (`LettaTrace`), `otlp` (`OtlpTrace`) or
 `atif` (`AtifDocument`)."""
@@ -142,6 +155,9 @@ class AuthConfig(Response):
     session_token_seconds: int
     delete_fresh_seconds: int
     """How recent a session token must be to delete (X5.3)."""
+    uploads: list[str] | None = None
+    """The bodies `POST /v1/sessions` takes: `json`, and `ndjson` on servers since it; None
+    from servers before."""
 
 
 class Machine(Request):
@@ -574,6 +590,7 @@ class TextRecord(Response):
 
 
 class AssistantRecord(Response):
+    synthetic: bool | None = None
     role: Literal["assistant"]
     content: str | None
     tool_calls: list[ToolCall] | None = None
@@ -583,8 +600,9 @@ class AssistantRecord(Response):
 
 
 class ToolResultSize(Response):
-    """How big a tool's result was before normalization cut it to fit (`content` keeps about
-    2,500 characters, its start and end): what the agent's context took in."""
+    """How big a tool's result was before normalization cut it to fit (`content` keeps it whole
+    up to the server's `limits.max_tool_chars`, past which its start and end; about 2,500
+    characters on older traces): what the agent's context took in."""
 
     chars: int
     """Its length in Unicode code points before normalization's cut and a capture hook's (Cursor
@@ -657,6 +675,21 @@ class LlmCall(Response):
     session's whole list of records (the meta record is 0), in the order it was sent them."""
 
 
+class PullRequestLink(Response):
+    """A pull request (merge request) a trace's upload showed."""
+
+    repo: str
+    """The repository, normalized as a session's ``repo`` is (``github.com/acme/app``)."""
+    number: int
+    url: str
+    relation: Literal["created", "referenced"]
+    """``created``: the session opened it. ``referenced``: it appeared in a tool result."""
+    source: Literal["agent", "tool_output"]
+    """``agent``: a record the agent wrote about it. ``tool_output``: a tool result printed it."""
+    tool_call_id: str | None = None
+    at: str | None = None
+
+
 class TraceMetadata(Response):
     cwd: str | None = None
     git_branch: str | None = None
@@ -670,6 +703,8 @@ class TraceMetadata(Response):
     normalizer: Normalizer | None = None
     labels: dict[str, str] | None = None
     """The labels the write that stored this trace carried."""
+    pull_requests: list[PullRequestLink] | None = None
+    """The pull requests the upload that wrote this trace showed, read before redaction."""
 
 
 class Trace(Response):

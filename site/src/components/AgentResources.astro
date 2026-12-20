@@ -1,0 +1,115 @@
+---
+/** Resources for coding agents and LLM consumers. */
+import { withBase } from "./links.ts";
+---
+
+<section aria-labelledby="agents-heading" class="seshi-agents not-content">
+  <h2 id="agents-heading">Built for coding agents</h2>
+  <div class="seshi-agents-grid">
+    <div class="seshi-agent-card">
+      <h3>Agent-guided setup</h3>
+      <p>
+        In Claude Code, run <code>/plugin install seshi --marketplace dosu-ai/seshi</code> followed
+        by <code>/seshi:setup</code>. Other agents can follow the setup runbook directly.
+      </p>
+      <a href={withBase("/agent-setup/")}>Read setup runbook &rarr;</a>
+    </div>
+    <div class="seshi-agent-card">
+      <h3>MCP session tools</h3>
+      <p>
+        Run <code>seshi mcp</code> to expose four read-only tools: <code>list_sessions</code>,
+        <code>search</code>, <code>read_session</code>, and <code>sql</code>.
+      </p>
+      <a href={withBase("/agents/")}>Set up seshi mcp &rarr;</a>
+    </div>
+    <div class="seshi-agent-card">
+      <h3>LLM-ready Markdown</h3>
+      <p>
+        Every guide listed in <a href={withBase("/index.md")}>index.md</a> is served as plain Markdown at its path plus <code>.md</code>
+        (for example, <a href={withBase("/install.md")}>/seshi/install.md</a>).
+      </p>
+      <div class="seshi-llms-links">
+        <a href={withBase("/llms.txt")}>llms.txt</a>
+        <a href={withBase("/llms-small.txt")}>llms-small.txt</a>
+        <a href={withBase("/llms-full.txt")}>llms-full.txt</a>
+        <a href={withBase("/index.md")}>index.md</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .seshi-agents {
+    margin-top: clamp(2.5rem, 5vw, 3.75rem);
+  }
+  .seshi-agents h2 {
+    margin: 0 0 1.25rem;
+    font-size: var(--sl-text-h2);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--sl-color-white);
+  }
+  .seshi-agents-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.5rem var(--seshi-column-gap);
+  }
+  @media (max-width: 56rem) {
+    .seshi-agents-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .seshi-agent-card {
+    display: flex;
+    flex-direction: column;
+    padding-top: 1rem;
+    border-top: 1px solid var(--sl-color-hairline);
+  }
+  .seshi-agent-card h3 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--sl-color-white);
+  }
+  .seshi-agent-card p {
+    flex: 1;
+    margin: 0.45rem 0 0.9rem;
+    font-size: 0.875rem;
+    line-height: 1.6;
+    color: var(--sl-color-gray-2);
+  }
+  .seshi-agent-card code {
+    padding: 0.1em 0.32em;
+    font-family: var(--sl-font-mono);
+    font-size: 0.84em;
+    color: var(--sl-color-gray-1);
+    background: var(--sl-color-bg-inline-code);
+    border-radius: 0.25rem;
+  }
+  .seshi-agent-card > a,
+  .seshi-agent-card p a {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--sl-color-text-accent);
+    text-decoration: none;
+  }
+  .seshi-agent-card > a:hover,
+  .seshi-agent-card p a:hover {
+    text-decoration: underline;
+  }
+  .seshi-llms-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.9rem;
+  }
+  .seshi-llms-links a {
+    font-family: var(--sl-font-mono);
+    font-size: 0.8rem;
+    font-weight: 550;
+    color: var(--sl-color-text-accent);
+    text-decoration: none;
+  }
+  .seshi-llms-links a:hover {
+    text-decoration: underline;
+  }
+</style>

@@ -64,6 +64,8 @@ describe("folders", () => {
     expect(within("/a/b/c", "/a/b/", "linux")).toBe(true);
     expect(within("/a/bc", "/a/b", "linux")).toBe(false);
     expect(within("/A/b", "/a/b", "linux")).toBe(false);
+    // A rule's folder written with a trailing backslash, on any platform.
+    expect(within("/a/b/c", "/a/b\\", "linux")).toBe(true);
   });
 
   it("is case-insensitive on Windows, either slash", () => {
@@ -118,6 +120,42 @@ describe("the decision (F9.5)", () => {
     const place = { cwd: "/work/app", repo: repo({ config: { capture: false } }) };
     const rules = { ...DEFAULT_RULES, paths: [{ path: "/work", capture: true }] };
     expect(judge({ rules, place, toggle: "on" })).toMatchObject({ capture: false, level: "repo" });
+  });
+
+  it("marks a denial only where a repo's or folder's own capture = false decides", () => {
+    const off = repo({ config: { capture: false } });
+    const offFolder = { ...DEFAULT_RULES, paths: [{ path: "/work", capture: false }] };
+    expect(judge({ place: { cwd: "/work/app", repo: off } }).denied).toEqual({
+      folder: "/work/app",
+    });
+    expect(
+      judge({ place: { cwd: "/elsewhere" }, seen: [{ cwd: "/work/app/src", repo: off }] }).denied,
+    ).toEqual({ folder: "/work/app/src" });
+    // A worktree its checkout's rule keeps out: the rule goes with the worktree, so it is named.
+    const worktree: Place = {
+      cwd: "/wt/app",
+      checkoutFolders: [{ checkout: "/work/app", worktree: "/wt/app", cwd: "/work/app" }],
+    };
+    expect(judge({ rules: offFolder, place: worktree }).denied).toEqual({
+      folder: "/wt/app",
+      path: "/work",
+    });
+    const redacting = { ...DEFAULT_RULES, redactToolCalls: [{ entry: "/work", path: "/work" }] };
+    for (const input of [
+      { place: { cwd: "/work/app", repo: repo({ config: { invalid: "bad toml" } }) } },
+      { rules: { ...DEFAULT_RULES, exclude: [{ entry: "/work", path: "/work" }] } },
+      { rules: { ...DEFAULT_RULES, remotes: ["github.com/other"] } },
+      { rules: redacting, subagent: true },
+      { rules: { ...DEFAULT_RULES, enabled: false } },
+      { rules: offFolder, toggle: "on" as const },
+      { toggle: "off" as const },
+      { paused: true },
+      { rules: offFolder, moved: "/work/app" },
+      // Its path alone still shows the rule.
+      { rules: offFolder },
+    ]) {
+      expect(judge(input), JSON.stringify(input)).not.toHaveProperty("denied");
+    }
   });
 
   it("a repo config it cannot read turns capture off there", () => {
@@ -335,6 +373,222 @@ describe("the org's exclude list (capture.exclude)", () => {
     expect(at({ cwd: "/private/tmp/a/secret/src" })).toBe("/tmp/*/secret");
   });
 
+  it("finds a worktree outside its checkout by the folder of the checkout it mirrors", () => {
+    const rules: CaptureRules = {
+      ...DEFAULT_RULES,
+      exclude: [folder("/home/me/payroll", "/home/me/payroll"), folder("/home/me/web/secret")],
+      redactToolCalls: [folder("/home/me/labs")],
+    };
+    // The GitHub Copilot app's own worktrees of a checkout.
+    const wt = (checkout: string, path?: string): Place => {
+      const root = `/home/me/.copilot/repos/copilot-worktrees/${checkout.split("/").pop()}/b1`;
+      return {
+        cwd: path ? `${root}/${path}` : root,
+        checkoutFolders: [
+          { checkout, worktree: root, cwd: path ? `${checkout}/${path}` : checkout },
+        ],
+        repo: repo({ root, ...(path ? { path } : {}) }),
+      };
+    };
+    expect(excludedBy(rules, wt("/home/me/payroll"), "linux")?.entry).toBe("/home/me/payroll");
+    expect(excludedBy(rules, wt("/home/me/payroll", "api/src"), "linux")?.entry).toBe(
+      "/home/me/payroll",
+    );
+    expect(excludedBy(rules, wt("/home/me/web", "secret/x"), "linux")?.entry).toBe(
+      "/home/me/web/secret",
+    );
+    expect(excludedBy(rules, wt("/home/me/web", "public"), "linux")).toBeUndefined();
+    // Windows: the checkout's folder and the worktree's subfolder use different separators.
+    const win: Place = {
+      cwd: "C:\\Users\\me\\.copilot\\repos\\copilot-worktrees\\payroll\\b1\\api",
+      checkoutFolders: [
+        {
+          checkout: "C:\\Users\\me\\payroll",
+          worktree: "C:\\Users\\me\\.copilot\\repos\\copilot-worktrees\\payroll\\b1",
+          cwd: "C:\\Users\\me\\payroll\\api",
+        },
+      ],
+      repo: repo({ path: "api" }),
+    };
+    const winRules: CaptureRules = {
+      ...DEFAULT_RULES,
+      exclude: [folder("C:\\Users\\me\\payroll")],
+    };
+    expect(excludedBy(winRules, win, "win32")?.entry).toBe("C:\\Users\\me\\payroll");
+    expect(toolCallsRedactedBy(rules, wt("/home/me/labs"), "linux")?.entry).toBe("/home/me/labs");
+    // A folder rule that turns capture off follows it; one that turns capture on doesn't, and
+    // a nested opt-in of the checkout stands.
+    const optout: CaptureRules = {
+      ...DEFAULT_RULES,
+      paths: [{ path: "/home/me/payroll", capture: false }],
+    };
+    expect(folderRule(optout, wt("/home/me/payroll", "api"), "linux")?.path).toBe(
+      "/home/me/payroll",
+    );
+    expect(decide({ rules: optout, place: wt("/home/me/payroll") }, "linux")).toMatchObject({
+      capture: false,
+      level: "folder",
+    });
+    const optin: CaptureRules = {
+      ...DEFAULT_RULES,
+      enabled: false,
+      paths: [{ path: "/home/me/payroll", capture: true }],
+    };
+    expect(folderRule(optin, wt("/home/me/payroll"), "linux")).toBeUndefined();
+    const nested: CaptureRules = {
+      ...DEFAULT_RULES,
+      paths: [
+        { path: "/home/me/work", capture: false },
+        { path: "/home/me/work/app", capture: true },
+      ],
+    };
+    expect(folderRule(nested, wt("/home/me/work/app"), "linux")).toBeUndefined();
+    expect(folderRule(nested, wt("/home/me/work/api"), "linux")?.path).toBe("/home/me/work");
+    // The person's own opt-in for the worktree, or a folder in it, stands against the checkout's
+    // opt-out; a wider one doesn't.
+    const b1 = "/home/me/.copilot/repos/copilot-worktrees/payroll/b1";
+    const optedIn = (path: string): CaptureRules => ({
+      ...DEFAULT_RULES,
+      paths: [
+        { path: "/home/me/payroll", capture: false },
+        { path, capture: true },
+      ],
+    });
+    expect(folderRule(optedIn(b1), wt("/home/me/payroll", "api"), "linux")?.path).toBe(b1);
+    expect(folderRule(optedIn(`${b1}/api`), wt("/home/me/payroll", "api"), "linux")?.path).toBe(
+      `${b1}/api`,
+    );
+    expect(folderRule(optedIn("/home/me"), wt("/home/me/payroll", "api"), "linux")?.path).toBe(
+      "/home/me/payroll",
+    );
+    // Depth decides between the worktree's rule and its checkout's: a folder the checkout turns
+    // off below the one the worktree turns on stays off, as it does in the checkout.
+    const deeper: CaptureRules = {
+      ...DEFAULT_RULES,
+      paths: [
+        { path: "/home/me/payroll", capture: true },
+        { path: "/home/me/payroll/secrets", capture: false },
+        { path: b1, capture: true },
+      ],
+    };
+    expect(folderRule(deeper, wt("/home/me/payroll", "secrets/x"), "linux")?.path).toBe(
+      "/home/me/payroll/secrets",
+    );
+    expect(folderRule(deeper, wt("/home/me/payroll", "api"), "linux")?.path).toBe(b1);
+    const sameDepth: CaptureRules = {
+      ...deeper,
+      paths: [...deeper.paths, { path: `${b1}/secrets`, capture: true }],
+    };
+    expect(folderRule(sameDepth, wt("/home/me/payroll", "secrets"), "linux")?.path).toBe(
+      `${b1}/secrets`,
+    );
+    // A checkout rule above the checkout is shallower than any rule in the worktree.
+    const above: CaptureRules = {
+      ...DEFAULT_RULES,
+      paths: [
+        { path: "/home/me", capture: false },
+        { path: b1, capture: true },
+      ],
+    };
+    expect(folderRule(above, wt("/home/me/payroll", "api"), "linux")?.path).toBe(b1);
+    // A folder reached through a link in the worktree: the longest rule by either of its names
+    // in the checkout, as there.
+    const linkedRoot = "/home/me/.copilot/repos/copilot-worktrees/work/b1";
+    const linked: Place = {
+      cwd: `${linkedRoot}/link`,
+      real: `${linkedRoot}/app`,
+      checkoutFolders: [
+        { checkout: "/home/me/work", worktree: linkedRoot, cwd: "/home/me/work/link" },
+        { checkout: "/home/me/work", worktree: linkedRoot, cwd: "/home/me/work/app" },
+      ],
+    };
+    expect(folderRule(nested, linked, "linux")).toBeUndefined();
+    // In a worktree nested in another's: either checkout's rule keeps it out.
+    const outer = "/home/me/.copilot/repos/copilot-worktrees/app/b1";
+    const both: Place = {
+      cwd: `${outer}/libs/lib`,
+      checkoutFolders: [
+        { checkout: "/home/me/lib", worktree: `${outer}/libs/lib`, cwd: "/home/me/lib" },
+        { checkout: "/home/me/payroll", worktree: outer, cwd: "/home/me/payroll/libs/lib" },
+      ],
+    };
+    expect(excludedBy(rules, both, "linux")?.entry).toBe("/home/me/payroll");
+    expect(folderRule(optout, both, "linux")?.path).toBe("/home/me/payroll");
+    // Two worktrees of one checkout, one nested in the other: each is judged on its own, so the
+    // inner one's opt-in there does not cancel the outer one's opt-out.
+    const twice: Place = {
+      cwd: `${outer}/sub/inner/api`,
+      checkoutFolders: [
+        { checkout: "/home/me/work", worktree: `${outer}/sub/inner`, cwd: "/home/me/work/app/api" },
+        { checkout: "/home/me/work", worktree: outer, cwd: "/home/me/work/sub/inner/api" },
+      ],
+    };
+    expect(folderRule(nested, twice, "linux")?.path).toBe("/home/me/work");
+  });
+
+  it("holds a session whose folder no longer reads as the repo seshi first saw it in", () => {
+    // A worktree of ~/payroll, removed since: now a folder in no repo.
+    const wt = "/home/me/.copilot/repos/copilot-worktrees/payroll/b1";
+    const input: DecideInput = {
+      rules: DEFAULT_RULES,
+      place: { cwd: wt },
+      moved: wt,
+      toggle: "on",
+    };
+    const moved = decide(input);
+    expect(moved).toEqual({
+      capture: false,
+      level: "unknown",
+      reason: `${wt} is gone or no longer in the repo seshi first saw it in, so this session's uploads are held: restore that folder to resume them, or seshi capture resend --session <id> --release sends the rest, judged by the rules where it is now`,
+      held: wt,
+    });
+    // Named when known.
+    expect(decide({ ...input, session: { agent: "copilot", session_id: "s1" } }).reason).toContain(
+      "seshi capture resend --session s1 --agent copilot --release sends the rest",
+    );
+    // An exclusion that matches as it is now still decides, for good.
+    const out: CaptureRules = { ...DEFAULT_RULES, exclude: [folder("/home/me/.copilot")] };
+    expect(decide({ rules: out, place: { cwd: wt }, moved: wt }).excluded).toBeDefined();
+    // One excluded earlier names that, and the folder that must come back before a resend can
+    // check it again; not --release, which keeps an exclusion.
+    const earlier = "the org excludes acme/payroll (capture.exclude)";
+    expect(
+      decide({ rules: DEFAULT_RULES, place: { cwd: wt }, moved: wt, priorExclusion: earlier }),
+    ).toEqual({
+      capture: false,
+      level: "session",
+      reason: `excluded earlier: ${earlier}; once ${wt} is back in the repo seshi first saw it in, seshi capture resend --session checks it again`,
+    });
+    expect(
+      decide({ rules: DEFAULT_RULES, place: { cwd: wt }, priorExclusion: earlier }).reason,
+    ).toBe(`excluded earlier: ${earlier}; seshi capture resend --session checks it again`);
+    // One its repo or folder rules kept out there names that, not --release, which keeps it held.
+    const keptOut = [{ folder: wt, key: "as recorded", path: "/home/me" }];
+    const paths = [{ path: "/home/me", capture: false }];
+    expect(
+      decide({ rules: { ...DEFAULT_RULES, paths }, place: { cwd: wt }, moved: wt, keptOut }),
+    ).toEqual({
+      capture: false,
+      level: "unknown",
+      reason: `${wt} is gone or no longer in the repo seshi first saw it in, where a repo or folder rule (capture = false) kept this session out, so it stays held: restore that folder to judge it there again`,
+      held: wt,
+      keptHeld: "denied",
+    });
+    // Kept out above it, it says so.
+    expect(
+      decide({ ...input, keptOut: [{ folder: wt, key: "as recorded", above: true }] }),
+    ).toMatchObject({
+      reason: `${wt} is gone or no longer in the repo seshi first saw it in, and a session above this one stays held there, so this one does too: restore that folder to resume them`,
+      keptHeld: "above",
+    });
+    // That rule lifted, it is held as any other.
+    expect(decide({ rules: DEFAULT_RULES, place: { cwd: wt }, moved: wt, keptOut })).toEqual(moved);
+    // Not held, the rules where it is now decide.
+    expect(decide({ rules: DEFAULT_RULES, place: { cwd: wt }, keptOut })).toMatchObject({
+      capture: true,
+    });
+  });
+
   const exclude: CaptureRules = {
     ...DEFAULT_RULES,
     paths: [{ path: "/work", capture: true }],
@@ -499,6 +753,7 @@ describe("the order of the levels: each beats the one below it", () => {
       capture: false,
       level: "repo",
       reason: "the repo turns capture off (.seshi/config.toml)",
+      denied: { folder: "/work/secret" },
     });
   });
 

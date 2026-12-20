@@ -32,8 +32,11 @@ what the installer writes.
 
 Enabled for an organization in Claude's server-managed settings, with the team's server as
 `CLOUD_SESHI_SERVER` in their `env`, the plugin captures every Claude Code cloud session
-(claude.ai/code, `claude --cloud`, routines), sessions with several repositories included. In a
-cloud session (`CLAUDE_CODE_REMOTE=true`) with that server set, its SessionStart's cloud setup:
+(claude.ai/code, `claude --cloud`, routines), sessions with several repositories included, and
+threads in Claude's projects whose cloud environment is set up for it. Each cloud environment also
+sets the two `CLAUDE_CODE_SYNC_PLUGIN_*` variables in
+[`docs/capture.md`](../../../docs/capture.md#in-each-cloud-environment). In a cloud session
+(`CLAUDE_CODE_REMOTE=true`) with that server set, its SessionStart's cloud setup:
 
 - installs `@dosu/seshi` at the release the plugin came with, or `CLOUD_SESHI_VERSION`
   (`X.Y.Z` only), unless the seshi on the PATH is that release (where npm is blocked, it uses the

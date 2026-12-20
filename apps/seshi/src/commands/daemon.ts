@@ -152,7 +152,7 @@ export function accountFingerprint(files: string[]): string {
           const parsed = JSON.parse(text) as { logins?: Record<string, Record<string, unknown>> };
           const kept: Record<string, unknown> = {};
           for (const [key, login] of Object.entries(parsed.logins ?? {})) {
-            const { session: _session, ...rest } = login;
+            const { session: _session, generation: _generation, ...rest } = login;
             kept[key] = rest;
           }
           return JSON.stringify({ ...parsed, logins: kept });

@@ -49,9 +49,9 @@ function onlyEvents(text: string): boolean {
 /** Copilot CLI's events (and the GitHub Copilot app's, which shares its store). */
 export const COPILOT_CLI_FORMAT: FormatAdapter = {
   ...LETTA,
-  normalize(transcript, chunk) {
+  normalize(transcript, chunk, hints) {
     try {
-      return LETTA.normalize(transcript, chunk);
+      return LETTA.normalize(transcript, chunk, hints);
     } catch (err) {
       // Letta's parser refuses a log of only events it skips (a subagent starting, a change of
       // folder, a blanked prompt hook). As a chunk, that is a chunk with nothing to add.

@@ -591,6 +591,16 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/Upload" }
+          application/x-ndjson:
+            schema:
+              type: string
+              description: |
+                The same upload without escaping its transcript: a first line holding the
+                upload's other fields as a JSON object (`Upload` without `transcript`), then the
+                transcript itself, byte for byte as it is on disk. The server never holds such a
+                body as JSON, so it takes much less memory than the same upload as JSON. The cap
+                is `limits.max_upload_bytes` plus 1 MiB. Servers that take it list `ndjson` in
+                `uploads` (`GET /v1/auth/config`); one before them answers `400 bad_json`.
       responses:
         "201":
           description: A trace was written.
@@ -610,7 +620,8 @@ paths:
         "413":
           description: |
             `too_large`: the request body, decoded, is larger than any upload under
-            `limits.max_upload_bytes` can need (twice that, plus 1 MiB), so it was not read.
+            `limits.max_upload_bytes` can need (twice that, plus 1 MiB, as JSON; that plus 1 MiB
+            as NDJSON), so it was not read.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2759,7 +2770,7 @@ components:
         Agent Trajectory Interchange Format), whichever harness exported it; it is sent whole,
         as `json`, and its trace's `source` is the document's `agent.name`. `trajectory` is
         JSONL of records already in Letta trajectory-v1, checked and redacted, not normalized.
-      enum: [antigravity, claude-code, codex, copilot-cli, cursor, opencode, pi, gemini-cli, atif, datadog-trajectory, trajectory]
+      enum: [antigravity, claude-code, codex, copilot-cli, cursor, devin, droid, grok, opencode, pi, omp, gemini-cli, atif, datadog-trajectory, trajectory]
 
     Labels:
       type: object
@@ -2832,6 +2843,13 @@ components:
                 scopes:
                   type: array
                   items: { type: string }
+        uploads:
+          type: array
+          items: { type: string, enum: [json, ndjson] }
+          description: >-
+            The bodies `POST /v1/sessions` takes: `json`, and `ndjson` (the upload's fields on a
+            first line, then the transcript as it is). Absent from servers before NDJSON uploads,
+            which take only JSON.
         session_token_seconds: { type: integer }
         delete_fresh_seconds:
           type: integer
@@ -3772,6 +3790,21 @@ components:
             parent_session_id: { type: string }
             continuation: { $ref: "#/components/schemas/Continuation" }
             labels: { $ref: "#/components/schemas/Labels" }
+            pull_requests:
+              type: array
+              description: The pull requests (merge requests) the upload that wrote this trace showed, read before redaction (spec/layout.md).
+              items:
+                type: object
+                required: [repo, number, url, relation, source]
+                properties:
+                  repo: { type: string, description: "The repository, normalized as a session's `repo` is." }
+                  number: { type: integer, minimum: 1 }
+                  url: { type: string }
+                  relation: { type: string, enum: [created, referenced] }
+                  source: { type: string, enum: [agent, tool_output] }
+                  tool_call_id: { type: string, description: The tool call whose result showed it. }
+                  at: { type: string, description: When the session showed it (RFC 3339). }
+                additionalProperties: false
             normalizer:
               type: object
               required: [name, version]
@@ -3974,7 +4007,7 @@ components:
           description: The server's rule-set hash, as `metadata.redaction.rule_set` records it.
         builtin:
           type: string
-          description: The server's built-in pack version (`seshi/rules/3`).
+          description: The server's built-in pack version (`seshi/rules/5`).
         packs:
           type: array
           items: { $ref: "#/components/schemas/RulePack" }

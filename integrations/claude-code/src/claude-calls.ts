@@ -7,10 +7,13 @@
  * call is keyed by `requestId` (else the message id, else the line's uuid), and the last line's
  * usage and stop reason, the most complete, win. A speed other than the standard one that the
  * API served the call at (`usage.speed`: `fast` for fast mode) is kept as `parameters.speed`.
+ * The transcript records no request times, only when each line was written: a call's `ended_at` is
+ * its last line's time (an ISO time with its zone, as Claude Code writes it). Its start is left
+ * unsaid, since no line records when the request went out.
  * Lines Claude Code makes up itself (model `<synthetic>`, such as an API error shown as a
  * reply) are no call. */
 
-import type { CallSite, SourceCalls } from "@seshi/formats";
+import { type CallSite, isoTimestamp, type SourceCalls } from "@seshi/formats";
 import type { JsonObject, LlmCall, TokenUsage } from "@seshi/model";
 
 const isObject = (value: unknown): value is JsonObject =>
@@ -18,6 +21,13 @@ const isObject = (value: unknown): value is JsonObject =>
 
 const text = (value: unknown): string | undefined =>
   typeof value === "string" && value !== "" ? value : undefined;
+
+/** An ISO time that names its zone → its UTC form. Numbers and zoneless times are refused, since
+ * they say nothing sure about the instant. */
+function zonedTime(value: unknown): string | undefined {
+  if (typeof value !== "string" || !/(?:Z|[+-]\d\d:?\d\d)$/i.test(value)) return undefined;
+  return isoTimestamp(value) ?? undefined;
+}
 
 const USAGE_KEYS = [
   "input_tokens",
@@ -61,6 +71,8 @@ export function claudeCodeCalls(transcript: string): SourceCalls {
     const id = requestId ?? text(message.id) ?? text(row.uuid);
     if (id === undefined) continue;
     const call: LlmCall = calls.get(id) ?? { id };
+    const at = zonedTime(row.timestamp);
+    if (at) call.ended_at = at;
     if (model) call.model = model;
     if (requestId) call.request_id = requestId;
     const stop = text(message.stop_reason);

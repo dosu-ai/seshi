@@ -13,6 +13,7 @@ import {
   type Normalizer,
   type OwnerBasis,
   type Provenance,
+  type PullRequestLink,
   parseTrace,
   type RedactionSummary,
   type SessionMetadata,
@@ -166,6 +167,8 @@ export interface IngestMetadata {
   /** What normalized these records; recorded on the trace, and on the session unless
    * `session_normalizer` says otherwise. */
   normalizer?: Normalizer;
+  /** The pull requests the upload showed: recorded on the trace. */
+  pull_requests?: PullRequestLink[];
 }
 
 export interface IngestInput extends WriteContext {
@@ -183,7 +186,13 @@ export interface IngestInput extends WriteContext {
   withheld_calls?: WithheldCallIds;
   /** The envelope this write applies (X4.7): remembered with what it answered, so a resend
    * gets the same answer. Needs `normalized`. */
-  applied?: { idempotency_key: string; at?: string };
+  applied?: {
+    idempotency_key: string;
+    at?: string;
+    /** What the envelope's earlier traces wrote, when it was written as several (the
+     * pipeline's write past `[limits]`): its answer counts them all, and so must a resend's. */
+    earlier?: { records: number; events: number };
+  };
   /** The trace replaces the session's traces instead of extending them (X4.6): the pointer
    * lists only it, the earlier objects are removed, the session's applied envelopes and
    * redaction counts start over from this write, and the change entry says `replace`. The
@@ -276,6 +285,9 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
   if (metadata.client) traceMetadata.client = metadata.client;
   if (metadata.labels && Object.keys(metadata.labels).length > 0) {
     traceMetadata.labels = metadata.labels;
+  }
+  if (metadata.pull_requests && metadata.pull_requests.length > 0) {
+    traceMetadata.pull_requests = metadata.pull_requests;
   }
 
   const writer = input.writer ?? localWriter(owner);
@@ -388,8 +400,8 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
         at: input.applied.at ?? at,
         status: already && outcome === "exists" ? "duplicate" : "stored",
         content_hash: trace.content_hash,
-        records: trace.records.length,
-        events: trace.events.length,
+        records: (input.applied.earlier?.records ?? 0) + trace.records.length,
+        events: (input.applied.earlier?.events ?? 0) + trace.events.length,
         records_total: normalized.records,
         prefix_sha256: normalized.prefix_sha256,
         bytes_total: normalized.bytes,
@@ -493,6 +505,7 @@ export async function recordProgress(input: {
   guard?: (existing: SessionMetadata | null) => void;
   now?: () => Date;
   createStubIfMissing?: StubInput;
+  scope?: Pick<SessionMetadata, "repo" | "parent_session_id">;
 }): Promise<void> {
   const { store, owner, normalized, createStubIfMissing } = input;
   const at = (input.now ?? (() => new Date()))().toISOString();
@@ -506,6 +519,9 @@ export async function recordProgress(input: {
       (createStubIfMissing ? newStub(owner, input.archive_id, createStubIfMissing, at) : null);
     if (!base) return null;
     const next: SessionMetadata = { ...base, normalized, updated_at: at };
+    if (!next.repo && input.scope?.repo) next.repo = input.scope.repo;
+    if (!next.parent_session_id && input.scope?.parent_session_id)
+      next.parent_session_id = input.scope.parent_session_id;
     if (base.head === undefined) next.dropped_prefix = droppedPrefixOf(normalized);
     if (input.withheld_calls !== undefined) {
       if (Object.keys(input.withheld_calls).length > 0) next.withheld_calls = input.withheld_calls;

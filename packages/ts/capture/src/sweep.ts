@@ -4,14 +4,19 @@ import {
   type CaptureAgent,
   type CaptureHost,
   expandTilde,
+  FIRST_LINE_BYTES,
+  HEAD_BYTES,
   handedTranscriptPath,
+  readHead,
   type StoredSession,
   type SweepPath,
   type TranscriptInfo,
 } from "@seshi/kit";
 import { readText, writePrivateFile } from "./files";
+import { within } from "./rules";
 
-export const HEAD_BYTES = 64 * 1024;
+// Moved to `@seshi/kit` for integrations; still exported here for seshi's own callers.
+export { FIRST_LINE_BYTES, HEAD_BYTES, readHead };
 
 export interface FoundTranscript {
   agent: CaptureAgent;
@@ -37,44 +42,60 @@ export interface SweepOptions {
   known?(sessionId: string): boolean;
 }
 
-/** The most `readHead` reads to finish a file's first line. */
-export const FIRST_LINE_BYTES = 1024 * 1024;
-
-/** The first `bytes` of a file as text, or more, up to `FIRST_LINE_BYTES`, to finish its first
- * line: a log's opening record (a Codex `session_meta`, a Copilot `session.start`) can be longer
- * than `bytes`, and cut short it does not parse. Empty when it cannot be read. */
-export function readHead(path: string, bytes = HEAD_BYTES): string {
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, "r");
-    let buffer = Buffer.alloc(bytes);
-    let n = readSync(fd, buffer, 0, bytes, 0);
-    while (n === buffer.length && buffer.length < FIRST_LINE_BYTES && !buffer.includes(0x0a)) {
-      const longer = Buffer.alloc(Math.min(buffer.length * 2, FIRST_LINE_BYTES));
-      buffer.copy(longer);
-      buffer = longer;
-      n += readSync(fd, buffer, n, buffer.length - n, n);
-    }
-    return buffer.subarray(0, n).toString("utf8");
-  } catch {
-    return "";
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
-
 /** What `agent` says a transcript is; null for one it cannot read (an agent's `identify` that
  * throws on a file it does not expect is treated as "not mine"). */
 export function identifySafely(
   agent: CaptureAgent,
   path: string,
   head: string,
+  host?: CaptureHost,
 ): TranscriptInfo | null {
   try {
-    return agent.identify(path, head);
+    return agent.identify(path, head, host);
   } catch {
     return null;
   }
+}
+
+/** Which session a file filed as `agent`'s is (`CaptureAgent.identifyFiled`); null for one it
+ * cannot read. */
+export function identifyFiled(
+  agent: CaptureAgent,
+  path: string,
+  head: string,
+  host?: CaptureHost,
+): TranscriptInfo | null {
+  if (!agent.identifyFiled) return identifySafely(agent, path, head, host);
+  try {
+    return agent.identifyFiled(path, head);
+  } catch {
+    return null;
+  }
+}
+
+/** What a file is, of `agents`, as their sweeps would file it: when more than one identifies it
+ * (pi's and Oh My Pi's share a format), the one whose sweep folder holds it and does not leave it
+ * to another there; else the first. */
+export function identifyFile(
+  agents: readonly CaptureAgent[],
+  path: string,
+  head: string,
+  host: CaptureHost,
+): { agent: CaptureAgent; info: TranscriptInfo } | undefined {
+  const holds = (agent: CaptureAgent) =>
+    agent.sweep.some(
+      (at) => within(path, sweepRoot(at, host), host.platform) && !at.leaves?.(path, head, host),
+    );
+  let first: { agent: CaptureAgent; info: TranscriptInfo } | undefined;
+  for (const agent of agents) {
+    // Past the first that identifies it, only one whose sweep folder holds it changes the answer.
+    if (first && !holds(agent)) continue;
+    const info = identifySafely(agent, path, head, host);
+    if (!info) continue;
+    if (first || holds(agent)) return { agent, info };
+    first = { agent, info };
+  }
+  return first;
 }
 
 export function sweepRoot(path: SweepPath, host: CaptureHost): string {
@@ -96,11 +117,12 @@ export function transcriptFiles(
     } catch {
       return;
     }
+    const beside = path.enters ? new Set(entries.map((e) => e.name)) : undefined;
     for (const entry of entries) {
       const rel = relative === "" ? entry.name : `${relative}/${entry.name}`;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (depth < deepest) walk(full, rel, depth + 1);
+        if (depth < deepest && (!beside || path.enters?.(rel, beside))) walk(full, rel, depth + 1);
       } else if (entry.isFile() && path.depths.includes(depth) && path.match(rel)) {
         out.push({ file: full, relative: rel });
       }
@@ -139,8 +161,12 @@ export async function sweepAgent(
     const path = handedTranscriptPath(host, agent, session.info.session_id);
     if (!path) continue;
     // seshi's copy is as new as the store: the files above found it, or left it out for its age.
+    // Dated the same, the store may say it changed since within the second.
     const copied = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
-    if (copied !== undefined && copied >= session.updatedMs) continue;
+    if (copied !== undefined && copied > session.updatedMs) continue;
+    if (copied === session.updatedMs && (session.current?.(startOf(path)) ?? true)) {
+      continue;
+    }
     const started = startedMs(session.info, 0, session.updatedMs);
     if (started < sinceMs && !options.known?.(session.info.session_id)) continue;
     const entry: FoundTranscript = {
@@ -157,6 +183,20 @@ export async function sweepAgent(
     else found[i] = entry;
   }
   return found;
+}
+
+/** The first `HEAD_BYTES` of a file, however long its first line: a one-line document's head. */
+function startOf(path: string): string {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(HEAD_BYTES);
+    return buffer.subarray(0, readSync(fd, buffer, 0, HEAD_BYTES, 0)).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 /** Write a stored session's transcript to seshi's copy, dated when the session last changed: a
@@ -180,8 +220,9 @@ function sweepFiles(agent: CaptureAgent, host: CaptureHost, sinceMs: number): Fo
         continue;
       }
       if (stat.mtimeMs < sinceMs || stat.size === 0) continue;
-      const info = identifySafely(agent, file, readHead(file));
-      if (!info) continue;
+      const head = readHead(file);
+      const info = identifySafely(agent, file, head, host);
+      if (!info || path.leaves?.(file, head, host)) continue;
       const started = startedMs(info, stat.birthtimeMs, stat.mtimeMs);
       if (started < sinceMs) continue;
       found.push({
