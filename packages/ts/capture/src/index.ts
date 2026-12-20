@@ -78,6 +78,7 @@ export {
 } from "./spool";
 export {
   type CaptureState,
+  clearUploadScope,
   emptyState,
   endPause,
   freeze,
@@ -122,12 +123,12 @@ export {
   transcriptFiles,
 } from "./sweep";
 export {
-  admitsHistory,
   ambiguousRoot,
   climbsAfterName,
   foldersOf,
   historyGap,
   isIn,
+  recordedOutside,
 } from "./upload-scope";
 export {
   type GitIdentity,

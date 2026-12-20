@@ -7,6 +7,7 @@ import {
   appendLog,
   appendSpool,
   captureRules,
+  clearUploadScope,
   climbsAfterName,
   decide,
   foldersOf,
@@ -20,6 +21,7 @@ import {
   readHead,
   readSpool,
   readState,
+  recordedOutside,
   resolveLabels,
   type ScanCache,
   type SessionState,
@@ -326,8 +328,6 @@ export async function collect(
   }
 }
 
-export { foldersOf, isIn } from "@seshi/capture";
-
 /** Lines for a dry run: what a real run would send. */
 export function previewLines(
   preview: UploadPreview,
@@ -523,6 +523,11 @@ async function upload(
     if (seen.has(key)) continue;
     seen.add(key);
     const known = state.sessions[key];
+    // Under `--in`, a folder the state already records outside it settles one found (not named)
+    // before any log is read: reading them only adds folders.
+    if (inFolders && !named && known && recordedOutside(state, known, inFolders, host.platform)) {
+      continue;
+    }
     // Judged by its whole history, as the uploader judges it: the folder its transcript says it
     // is in now, every one it was in, and its parents', read from their logs if need be.
     const history = sessionHistory(
@@ -688,13 +693,10 @@ async function upload(
       // Existing live capture stays independent. A later manual upload can
       // explicitly select a new scope or lift the original restriction.
       if (!st.sessions[key] || session.upload_folders !== undefined) {
-        delete session.upload_blocked;
+        clearUploadScope(session);
         if (inFolders) {
           session.upload_folders = inFolders;
           session.upload_scoped_at = now.toISOString();
-        } else {
-          delete session.upload_folders;
-          delete session.upload_scoped_at;
         }
       }
       session.path = addition.path;

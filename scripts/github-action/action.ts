@@ -4,7 +4,7 @@
  * is (node24 strips the types), so it uses Node's own modules only. Nothing here fails the job: a
  * problem is a warning. */
 
-import { spawnSync } from "node:child_process";
+import { type StdioOptions, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   copyFileSync,
@@ -58,12 +58,6 @@ export function releaseVersion(version: string, actionRef: string | undefined): 
     return bare;
   }
   return /^v(\d+\.\d+\.\d+)$/.exec(actionRef ?? "")?.[1];
-}
-
-/** `--since` as the action's own start: a session from before it (a previous job's, on a runner
- * that keeps its home) isn't this job's. */
-export function sinceFor(startedMs: number): string {
-  return new Date(startedMs).toISOString();
 }
 
 /** Whether seshi already captures on the runner's account (its state is there): its uploader can
@@ -123,8 +117,7 @@ export function checkedMirror(text: string): string {
       `base-url takes an https or file URL (http only to this machine), not '${text}'`,
     );
   }
-  // install.sh tells https by its scheme, in lower case.
-  return text.replace(/^[a-z][a-z0-9+.-]*:/i, (scheme) => scheme.toLowerCase());
+  return text;
 }
 
 /** How long seshi's commands may take before the action stops them and goes on: a stalled
@@ -145,10 +138,6 @@ export function escapeMessage(text: string): string {
 
 function warn(text: string): void {
   console.log(`::warning title=seshi::${escapeMessage(text)}`);
-}
-
-function setIn(file: string | undefined, name: string, value: string): void {
-  setAllIn(file, { [name]: value });
 }
 
 /** Lines for GITHUB_ENV or GITHUB_STATE in one write: the end step gets all of them or none. */
@@ -244,18 +233,12 @@ export const UPLOAD_IN_USAGE = "[--in <folder>]";
 /** Why this seshi can't run the end step's upload, if it can't: `seshi upload --help` failed, or
  * its upload takes no `--in` (nor a time for `--since`, which came with it). */
 function uploadProblem(seshi: string, env: Env): string | undefined {
-  const result = spawnSync(seshi, ["upload", "--help"], {
-    env: env as NodeJS.ProcessEnv,
-    encoding: "utf8",
+  const { result, timedOut } = spawnLimited(seshi, ["upload", "--help"], env, {
+    timeoutMs: TIME_LIMITS_MS.check,
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: TIME_LIMITS_MS.check,
-    killSignal: "SIGKILL",
   });
-  const error = result.error as NodeJS.ErrnoException | undefined;
-  if (error?.code === "ETIMEDOUT") {
-    return `seshi upload --help was stopped after ${TIME_LIMITS_MS.check / 1000} s`;
-  }
-  if (error) return `seshi upload --help did not run: ${error.message}`;
+  if (timedOut) return `seshi upload --help was stopped after ${TIME_LIMITS_MS.check / 1000} s`;
+  if (result.error) return `seshi upload --help did not run: ${result.error.message}`;
   if (result.status !== 0) {
     const said = firstLine(result.stderr ?? "") || firstLine(result.stdout ?? "");
     const how =
@@ -266,6 +249,25 @@ function uploadProblem(seshi: string, env: Env): string | undefined {
     return "the seshi installed is too old for this action (its upload takes no --in): set the action's version input to a newer release";
   }
   return undefined;
+}
+
+/** Runs a command, killed once it has run for `timeoutMs`: `timedOut` says it was. */
+function spawnLimited(
+  command: string,
+  args: string[],
+  env: Env,
+  options: { timeoutMs: number; stdin?: string | undefined; stdio: StdioOptions },
+) {
+  const result = spawnSync(command, args, {
+    env: env as NodeJS.ProcessEnv,
+    encoding: "utf8",
+    input: options.stdin,
+    stdio: options.stdio,
+    timeout: options.timeoutMs,
+    killSignal: "SIGKILL",
+  });
+  const timedOut = (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+  return { result, timedOut };
 }
 
 /** The first line of `text` with anything in it, cut short. */
@@ -287,14 +289,12 @@ export function run(
   options: { timeoutMs: number; stdin?: string },
 ): number {
   const { stdin, timeoutMs } = options;
-  const result = spawnSync(command, args, {
-    env: env as NodeJS.ProcessEnv,
-    input: stdin,
+  const { result, timedOut } = spawnLimited(command, args, env, {
+    timeoutMs,
+    stdin,
     stdio: [stdin === undefined ? "ignore" : "pipe", "inherit", "inherit"],
-    timeout: timeoutMs,
-    killSignal: "SIGKILL",
   });
-  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+  if (timedOut) {
     warn(`${command} ${args[0] ?? ""} was stopped after ${Math.round(timeoutMs / 1000)} s`);
     return 1;
   }
@@ -307,12 +307,12 @@ export function run(
 
 export function main(env: Env = process.env, now: number = Date.now()): void {
   try {
-    setIn(env.GITHUB_STATE, "started", String(now));
+    setAllIn(env.GITHUB_STATE, { started: String(now) });
     // Whatever happens below, hooks in later steps start no uploader (it would send under the
     // runner's sign-in) and queue into this use's own state folder, which no other uploader reads.
-    setIn(env.GITHUB_ENV, "SESHI_NO_UPLOADER", "1");
+    setAllIn(env.GITHUB_ENV, { SESHI_NO_UPLOADER: "1" });
     const state = ownFolder(env, "seshi-state");
-    setIn(env.GITHUB_ENV, "XDG_STATE_HOME", state);
+    setAllIn(env.GITHUB_ENV, { XDG_STATE_HOME: state });
     const server = input(env, "server");
     const token = input(env, "token");
     if (token) console.log(`::add-mask::${escapeMessage(token)}`);
@@ -368,7 +368,7 @@ export function main(env: Env = process.env, now: number = Date.now()): void {
     }
     if (env.GITHUB_PATH) appendFileSync(env.GITHUB_PATH, `${bin}\n`);
     // Hooks in later steps label what they capture too.
-    if (link) setIn(env.GITHUB_ENV, "SESHI_LABELS__RUN", link);
+    if (link) setAllIn(env.GITHUB_ENV, { SESHI_LABELS__RUN: link });
     // The folder first and the server last: a write cut short leaves the end step no server to
     // reach, rather than a folder cut to its parent.
     setAllIn(env.GITHUB_STATE, {
@@ -426,7 +426,9 @@ export function post(env: Env = process.env, clock: () => number = Date.now): vo
       return;
     }
     console.log(`::add-mask::${escapeMessage(token)}`);
-    const since = sinceFor(Number(env.STATE_started) || clock());
+    // The action's own start: a session from before it (a previous job's, on a runner that keeps
+    // its home) isn't this job's.
+    const since = new Date(Number(env.STATE_started) || clock()).toISOString();
     const agents = agentNames(env.STATE_agents ?? "");
     const config = ownFolder(env, "seshi-config");
     const child = seshiEnv(env, { config, state }, server, runLink(env));

@@ -29,7 +29,6 @@ import {
   releaseVersion,
   run,
   runLink,
-  sinceFor,
   systemFirst,
   UPLOAD_IN_USAGE,
   uploadArgs,
@@ -61,10 +60,6 @@ describe("the action's helpers", () => {
     expect(releaseVersion("", "main")).toBeUndefined();
     expect(releaseVersion("", "0123456789abcdef0123456789abcdef01234567")).toBeUndefined();
     expect(() => releaseVersion("latest", undefined)).toThrow(/X\.Y\.Z/);
-  });
-
-  it("reaches back to the action's own start, and no earlier", () => {
-    expect(sinceFor(Date.parse("2026-12-16T21:00:00.358Z"))).toBe("2026-12-16T21:00:00.358Z");
   });
 
   it("uploads one agent, or every agent, from a folder", () => {
@@ -106,8 +101,8 @@ describe("the action's helpers", () => {
       expect(checkedMirror(ok)).toBe(ok);
     }
     expect(() => checkedMirror("http://mirror.acme.com/seshi")).toThrow(/base-url takes/);
-    // install.sh tells https by its scheme in lower case.
-    expect(checkedMirror("HTTPS://mirror.acme.com/Seshi")).toBe("https://mirror.acme.com/Seshi");
+    // install.sh tells https by its scheme in any case.
+    expect(checkedMirror("HTTPS://mirror.acme.com/Seshi")).toBe("HTTPS://mirror.acme.com/Seshi");
   });
 
   it("puts the system's own folders ahead of the job's PATH", () => {
@@ -203,17 +198,24 @@ esac
 `;
 
 /** A release under `<root>/releases`, as its tag's (`download/v<version>`) or as the latest. */
+/** Every platform's archive of the stand-in, and their checksums: built once, written per test. */
+let release: Map<string, Uint8Array> | undefined;
+function releaseFiles(): Map<string, Uint8Array> {
+  if (!release) {
+    const archives = new Map<string, Uint8Array>();
+    for (const target of TARGETS) {
+      const entries = [{ name: target.binary, data: enc(STAND_IN), mode: 0o755 }];
+      archives.set(target.asset, target.os === "windows" ? zip(entries) : tarGz(entries));
+    }
+    release = new Map([...archives, [CHECKSUMS, enc(checksumFile(archives))]]);
+  }
+  return release;
+}
+
 function writeRelease(root: string, version: string, latest = false): void {
   const folder = join(root, latest ? "releases/latest/download" : `releases/download/v${version}`);
   mkdirSync(folder, { recursive: true });
-  const files = new Map<string, Uint8Array>();
-  for (const target of TARGETS) {
-    const entries = [{ name: target.binary, data: enc(STAND_IN), mode: 0o755 }];
-    const archive = target.os === "windows" ? zip(entries) : tarGz(entries);
-    writeFileSync(join(folder, target.asset), archive);
-    files.set(target.asset, archive);
-  }
-  writeFileSync(join(folder, CHECKSUMS), checksumFile(files));
+  for (const [name, data] of releaseFiles()) writeFileSync(join(folder, name), data);
 }
 
 describe.skipIf(node === undefined || process.platform === "win32")(

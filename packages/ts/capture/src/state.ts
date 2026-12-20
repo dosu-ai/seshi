@@ -190,6 +190,21 @@ export function sessionKey(agent: string, sessionId: string): string {
   return `${agent}:${sessionId}`;
 }
 
+/** Lifts `upload --in`'s scope from `session`: live rules decide it again. */
+export function clearUploadScope(session: SessionState): void {
+  delete session.upload_folders;
+  delete session.upload_scoped_at;
+  delete session.upload_blocked;
+}
+
+/** Whether `a` and `b` hold the same `upload --in` selection (or both none). */
+export function sameUploadScope(a: SessionState, b: SessionState): boolean {
+  return (
+    a.upload_scoped_at === b.upload_scoped_at &&
+    JSON.stringify(a.upload_folders) === JSON.stringify(b.upload_folders)
+  );
+}
+
 /** The session id an upload uses: the agent's own, or `<id>~<n>` after `n` retractions. */
 export function uploadId(session: Pick<SessionState, "session_id" | "generation">): string {
   return session.generation ? `${session.session_id}~${session.generation}` : session.session_id;

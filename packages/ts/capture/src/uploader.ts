@@ -53,6 +53,7 @@ import { type HoldWord, RetractRefused, type SessionSink, SignInNeeded } from ".
 import { readSpool, removeSpool, type SpoolEntry } from "./spool";
 import {
   type CaptureState,
+  clearUploadScope,
   freeze,
   isPaused,
   labelsOpen,
@@ -63,6 +64,7 @@ import {
   readState,
   type SentCheck,
   type SessionState,
+  sameUploadScope,
   seenIn,
   sendLimit,
   sessionKey,
@@ -331,9 +333,7 @@ export function takeHookEntries(
         session.upload_folders &&
         Date.parse(entry.at) > Date.parse(session.upload_scoped_at ?? session.first_seen)
       ) {
-        delete session.upload_folders;
-        delete session.upload_scoped_at;
-        delete session.upload_blocked;
+        clearUploadScope(session);
       }
       if (entry.final) session.final = true;
     }
@@ -845,7 +845,7 @@ export class Uploader {
         !isPaused(state, this.now()) &&
         recordedOutside(state, session, recorded, this.host.platform)
       ) {
-        await this.holdScoped(key, session, recorded, true);
+        await this.holdScoped(key, session, true);
         continue;
       }
       // The server's capture rules, fetched (when due) before the first upload of the pass: a
@@ -895,7 +895,7 @@ export class Uploader {
         const blocked = !admitsHistory(history.state, history.session, (s) =>
           isIn(s, scope, this.host.platform),
         );
-        await this.holdScoped(key, session, scope, blocked);
+        await this.holdScoped(key, session, blocked);
         if (blocked) continue;
       }
       if (admits && !admitsHistory(history.state, history.session, admits)) continue;
@@ -1285,19 +1285,10 @@ export class Uploader {
 
   /** Marks `session` held by its `upload --in` folders, or no longer held, unless they changed
    * meanwhile. */
-  private async holdScoped(
-    key: string,
-    session: SessionState,
-    scope: readonly string[],
-    blocked: boolean,
-  ): Promise<void> {
+  private async holdScoped(key: string, session: SessionState, blocked: boolean): Promise<void> {
     if (blocked !== !!session.upload_blocked) {
       await this.save(key, (s) => {
-        if (
-          s.upload_scoped_at !== session.upload_scoped_at ||
-          JSON.stringify(s.upload_folders) !== JSON.stringify(scope)
-        )
-          return;
+        if (!sameUploadScope(s, session)) return;
         if (blocked) s.upload_blocked = true;
         else delete s.upload_blocked;
       });
@@ -1941,13 +1932,9 @@ export class Uploader {
           if (
             piece.end >= limit &&
             attempt.session.upload_folders &&
-            s.upload_scoped_at === attempt.session.upload_scoped_at &&
-            JSON.stringify(s.upload_folders) === JSON.stringify(attempt.session.upload_folders)
-          ) {
-            delete s.upload_folders;
-            delete s.upload_scoped_at;
-            delete s.upload_blocked;
-          }
+            sameUploadScope(s, attempt.session)
+          )
+            clearUploadScope(s);
           s.stored = stored;
           if (stored && sent.embedded) {
             s.embedded = [...new Set([...(s.embedded ?? []), ...sent.embedded])];

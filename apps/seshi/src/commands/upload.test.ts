@@ -1,8 +1,8 @@
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { foldersOf, isIn } from "@seshi/capture";
 import { describe, expect, it } from "vitest";
-import { foldersOf, isIn } from "./upload";
 
 /** Folders as recorded, none resolved: the path rules alone, the same on any machine. */
 const asRecorded = (folder: string) => folder;
