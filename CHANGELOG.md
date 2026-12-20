@@ -1,3 +1,50 @@
+# [0.62.0](https://github.com/dosu-ai/seshi/compare/v0.61.0...v0.62.0) (2026-12-20)
+
+
+### Bug Fixes
+
+* **amp:** clear the sync checkpoint when seshi local resets ([5c553a0](https://github.com/dosu-ai/seshi/commit/5c553a00e9f0b74d0cb4c6cae4dd8096414be89d))
+* **amp:** keep syncing past interrupted turns, count mismatches and stale claims ([0d02fe5](https://github.com/dosu-ai/seshi/commit/0d02fe59bcfb56a16e3742482fd9acb37776b4a1))
+* **amp:** stop retrying unconvertible threads and accept null optional fields ([b6bc22f](https://github.com/dosu-ai/seshi/commit/b6bc22f8e2ef4c2ef11bd472a559ef34db85626d))
+* **capture:** carry the variables pi, Devin and OpenCode find sessions by into the service ([#256](https://github.com/dosu-ai/seshi/issues/256)) ([1e12c54](https://github.com/dosu-ai/seshi/commit/1e12c5440b402393eb492428b0d49b37bb50fb2a))
+* **capture:** date a queued upload from when it was spooled, and show an older backlog ([#281](https://github.com/dosu-ai/seshi/issues/281)) ([8324b4a](https://github.com/dosu-ai/seshi/commit/8324b4a8f41668433b953ddece2b6720cf6f246b))
+* **capture:** handle hooks a plugin sets up: count them in status and capture once ([#240](https://github.com/dosu-ai/seshi/issues/240)) ([2a2eeca](https://github.com/dosu-ai/seshi/commit/2a2eecae1e5187ca96ecd163abc70bb4e69ab706))
+* **capture:** hold a session once its folder is no longer in the repo seshi saw it in ([#189](https://github.com/dosu-ai/seshi/issues/189)) ([558e66b](https://github.com/dosu-ai/seshi/commit/558e66b0b72a515b6e75b727388cac2e6b3349a1)), closes [#240](https://github.com/dosu-ai/seshi/issues/240)
+* **capture:** show queued uploads only once they have waited ([#257](https://github.com/dosu-ai/seshi/issues/257)) ([071aee4](https://github.com/dosu-ai/seshi/commit/071aee48cf2fefb126b0b6b68fa20c34d6319611))
+* **cli:** keep credentials in a 0600 file by default instead of the keychain ([#259](https://github.com/dosu-ai/seshi/issues/259)) ([4bc4b56](https://github.com/dosu-ai/seshi/commit/4bc4b56f61b03777516113571ad453e176eabe1b))
+* **cli:** keep the exit code and the queued output when a flush goes wrong ([8177040](https://github.com/dosu-ai/seshi/commit/8177040612b264a17a8b9e4637590753beb7f367))
+* **cli:** write all of a large output to a pipe before exiting ([4ccc1c4](https://github.com/dosu-ai/seshi/commit/4ccc1c4c48428cfad2d8e43b06aa052e8363b0cb))
+* **formats:** keep a logged prompt that repeats the last one's words ([#244](https://github.com/dosu-ai/seshi/issues/244)) ([8be1039](https://github.com/dosu-ai/seshi/commit/8be1039dee3713a2b3bca41f1af4532b47cb7caf))
+* **pi:** take a chunk without messages as no records, and name Oh My Pi's version ([#278](https://github.com/dosu-ai/seshi/issues/278)) ([e606738](https://github.com/dosu-ai/seshi/commit/e606738696daa8140930c2501e470212505b0242)), closes [#196](https://github.com/dosu-ai/seshi/issues/196)
+* **pi:** upload Oh My Pi's session files, which start with a title line ([#254](https://github.com/dosu-ai/seshi/issues/254)) ([a692535](https://github.com/dosu-ai/seshi/commit/a692535e022781bb74693be45e6b844acae6e050))
+* **prices:** refresh model prices from Tokedex 116773e ([#275](https://github.com/dosu-ai/seshi/issues/275)) ([4d77a14](https://github.com/dosu-ai/seshi/commit/4d77a14d4e794745f2728c65c31691f91605f349))
+* **prices:** refresh model prices from Tokedex 7fdcf42 ([#220](https://github.com/dosu-ai/seshi/issues/220)) ([88fe89f](https://github.com/dosu-ai/seshi/commit/88fe89f4f5a6285001d6bb208a0d80b13c97351c))
+* **review:** name layoffs and terminations in the default HR drop case ([#270](https://github.com/dosu-ai/seshi/issues/270)) ([6b9d7ba](https://github.com/dosu-ai/seshi/commit/6b9d7ba4e7e57c87a2b6adc025c249b65ed71ff8))
+* **store:** keep trace objects a publish will name, and index changes that land late ([#277](https://github.com/dosu-ai/seshi/issues/277)) ([c627473](https://github.com/dosu-ai/seshi/commit/c627473a9fdb0b6600af552419a9500dc477b1bb)), closes [#187](https://github.com/dosu-ai/seshi/issues/187) [#185](https://github.com/dosu-ai/seshi/issues/185) [#185](https://github.com/dosu-ai/seshi/issues/185)
+
+
+### Features
+
+* add a GitHub Action that uploads the sessions of agents a CI job runs ([#260](https://github.com/dosu-ai/seshi/issues/260)) ([397038d](https://github.com/dosu-ai/seshi/commit/397038ddce299e98c50e98bebb36a8f37533170c))
+* **amp:** import Amp threads into seshi local ([#280](https://github.com/dosu-ai/seshi/issues/280)) ([43c30ee](https://github.com/dosu-ai/seshi/commit/43c30eef5b694140df5ebca1138fa231d27da95b))
+* **amp:** import selected creator exports into seshi local ([a0cd1cc](https://github.com/dosu-ai/seshi/commit/a0cd1cca13b441a8eba921bd47f821df4b250448))
+* **amp:** sync new and growing threads by default ([8a470eb](https://github.com/dosu-ai/seshi/commit/8a470eb6bebc83e65f55b7b8456bdac8df16d090))
+* **codex:** ship capture as a Codex plugin ([#241](https://github.com/dosu-ai/seshi/issues/241)) ([501302f](https://github.com/dosu-ai/seshi/commit/501302fbc48630c5a4db1bb7c8ee4c3c42cd14a0))
+* **config:** warn when a review step sends its key over plain http ([#269](https://github.com/dosu-ai/seshi/issues/269)) ([f1b44ca](https://github.com/dosu-ai/seshi/commit/f1b44cab16c710cce98b4220a6347f9c19743b83))
+* **copilot-cli:** ship capture as a Copilot plugin ([#239](https://github.com/dosu-ai/seshi/issues/239)) ([3f9a9ce](https://github.com/dosu-ai/seshi/commit/3f9a9cee3b1f4bedaca52f1145b8ff50e6a01e99))
+* **devin:** capture Devin Cloud sessions through a server source ([#235](https://github.com/dosu-ai/seshi/issues/235)) ([839d86a](https://github.com/dosu-ai/seshi/commit/839d86aadc4df52e407991a72796a48fca4cc11b))
+* **devin:** read Devin CLI's OpenTelemetry events ([#243](https://github.com/dosu-ai/seshi/issues/243)) ([522681e](https://github.com/dosu-ai/seshi/commit/522681e8b55dbc72e7402d25dd8707bbd8a082a3)), closes [#244](https://github.com/dosu-ai/seshi/issues/244)
+* **devin:** ship capture as a Devin plugin ([#238](https://github.com/dosu-ai/seshi/issues/238)) ([be86722](https://github.com/dosu-ai/seshi/commit/be867227712023a6e0fd7f43e6b3f29ae9d46e37))
+* **droid:** ship capture as a Droid plugin ([#237](https://github.com/dosu-ai/seshi/issues/237)) ([ed639d7](https://github.com/dosu-ai/seshi/commit/ed639d7d04f3773f8fd8459dafd78bdec291b17d))
+* **formats:** keep tool output whole, up to a configurable 1 MiB cap ([#264](https://github.com/dosu-ai/seshi/issues/264)) ([bc57523](https://github.com/dosu-ai/seshi/commit/bc575233f7fb160a5051877555e732646205da95))
+* **grok:** capture xAI's grok CLI ([#252](https://github.com/dosu-ai/seshi/issues/252)) ([b112e98](https://github.com/dosu-ai/seshi/commit/b112e98a4ea677aaf7708230a38c25c4176c2b26))
+* **pi:** capture Oh My Pi sessions live, as agent omp ([#255](https://github.com/dosu-ai/seshi/issues/255)) ([4ddb3a3](https://github.com/dosu-ai/seshi/commit/4ddb3a365016046ed807ff4128360076bd25e743)), closes [#196](https://github.com/dosu-ai/seshi/issues/196) [#241](https://github.com/dosu-ai/seshi/issues/241)
+* refuse a time without its offset, or with text after it ([#267](https://github.com/dosu-ai/seshi/issues/267)) ([86377ad](https://github.com/dosu-ai/seshi/commit/86377ad5e4e094c6d7624c4497601d7563228b50)), closes [#260](https://github.com/dosu-ai/seshi/issues/260)
+* **review:** add openrouter-decisions provider (raven-1) ([#268](https://github.com/dosu-ai/seshi/issues/268)) ([9014828](https://github.com/dosu-ai/seshi/commit/901482855935664feb8ae804a45db6f166420d36))
+* **sandbox:** a Docker Sandboxes kit that captures agent sessions ([#60](https://github.com/dosu-ai/seshi/issues/60)) ([9daef1f](https://github.com/dosu-ai/seshi/commit/9daef1f9abd0a972ec0b22fc6b936cbeed1c2a6b)), closes [#59](https://github.com/dosu-ai/seshi/issues/59) [#158](https://github.com/dosu-ai/seshi/issues/158)
+* **site:** serve the docs at docs.dosu.dev/seshi from Vercel ([#262](https://github.com/dosu-ai/seshi/issues/262)) ([6073fd6](https://github.com/dosu-ai/seshi/commit/6073fd6a5a1ecb939359529f1273159ec6034e54))
+* **store:** harden AWS IAM role support, SQL worker ambient creds, doctor diagnostics, and docs ([#271](https://github.com/dosu-ai/seshi/issues/271)) ([1f22f70](https://github.com/dosu-ai/seshi/commit/1f22f7055bcf9eba78bf0d0627585a3dc5775733))
+
 # [0.61.0](https://github.com/dosu-ai/seshi/compare/v0.60.0...v0.61.0) (2026-12-16)
 
 
