@@ -149,8 +149,9 @@ describe("inputHoldsCache", () => {
 
   it("goes by the format: Claude Code's and pi's usage is Anthropic's, the others count cache in input", () => {
     expect(inputHoldsCache(usage, "claude-code")).toBe(false);
-    // pi takes cached tokens out of every provider's input, OpenAI's included.
+    // pi and its fork Oh My Pi take cached tokens out of every provider's input, OpenAI's included.
     expect(inputHoldsCache(usage, "pi", "gpt-5.5")).toBe(false);
+    expect(inputHoldsCache(usage, "omp", "gpt-5.5")).toBe(false);
     for (const format of ["codex", "datadog-trajectory", "claude-platform", "otlp"]) {
       expect(inputHoldsCache(usage, format)).toBe(true);
     }

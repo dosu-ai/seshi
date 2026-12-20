@@ -191,7 +191,7 @@ export async function gatherEvidence(
     const labelProblems = deps.labelProblems?.(entry) ?? [];
     if (labelProblems.length > 0) evidence.machine.label_problems = labelProblems;
     try {
-      evidence.decision = deps.judge(state, target.agent, entry);
+      evidence.decision = deps.judge(state, target.agent, target.session_id, entry);
     } catch (err) {
       const { exit: _exit, ...error } = failureOf(err);
       evidence.machine.state_error ??= error;

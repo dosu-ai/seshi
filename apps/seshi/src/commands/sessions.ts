@@ -777,7 +777,7 @@ export async function run(ctx: CommandContext): Promise<number> {
       confirmed = await confirmDelete(ctx, ref as NonNullable<typeof ref>, values);
       if (confirmed === null) return fail(ctx, json, EXIT.failure, "cancelled", "nothing deleted");
     }
-    account = openAccount(ctx);
+    account = await openAccount(ctx);
     const style = await styleFor(ctx, { json, theme: account.cli.theme });
     const server = {
       indexedQuery: sub === "recent",

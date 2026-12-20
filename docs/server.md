@@ -77,7 +77,7 @@ The table below lists the settings most deployments require. See [config.md](con
 | `auth.github.*` | `SESHI_AUTH__GITHUB__CLIENT_ID`, `…__CLIENT_SECRET`, `…__ORGS` | GitHub OAuth sign-in for teams without an OIDC IdP ([Sign-in without Okta or Entra: Google or GitHub](#sign-in-without-okta-or-entra-google-or-github)). |
 | `auth.org_key.enabled` | `SESHI_AUTH__ORG_KEY__ENABLED` | Defaults to `true`. Allows members with the org key to upload as the username provided in `X-Seshi-User`. |
 | `store.url` | `SESHI_STORE__URL` | Required. Bucket location: `s3://bucket/prefix`, `r2://bucket/prefix`, `az://container/prefix`, `gs://bucket/prefix`, or `file:///path`. |
-| `store.credentials.*`, `store.region`, `store.endpoint`, `store.account_id`, `store.account_name` | `SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID`, `SESHI_STORE__ACCOUNT_NAME`, … | Bucket credentials and connection details. When omitted, falls back to standard provider mechanisms: `AWS_*`/`S3_*` (`R2_*` for `r2://`) and ECS/EC2 roles for `s3://`; `AZURE_STORAGE_*` and workload identity for `az://` ([config.md](config.md#azure-blob-storage-az)); Application Default Credentials for `gs://` ([config.md](config.md#google-cloud-storage-gs)). |
+| `store.credentials.*`, `store.region`, `store.endpoint`, `store.account_id`, `store.account_name` | `SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID`, `SESHI_STORE__ACCOUNT_NAME`, … | Bucket credentials and connection details. When omitted, falls back to standard provider mechanisms: `AWS_*`/`S3_*` (`R2_*` for `r2://`) and ECS task roles, EKS Pod Identity, or EC2 instance profiles for `s3://`; `AZURE_STORAGE_*` and workload identity for `az://` ([config.md](config.md#azure-blob-storage-az)); Application Default Credentials for `gs://` ([config.md](config.md#google-cloud-storage-gs)). |
 | `redaction.packs` | `SESHI_REDACTION__PACKS` | Custom redaction rule packs (TOML packs or JSON rule files) layered on top of the built-in pack ([redaction.md](redaction.md)). Startup fails if a pack is invalid or fails its self-tests. |
 | `store.deployment_id`, `store.org` | `SESHI_STORE__DEPLOYMENT_ID`, `SESHI_STORE__ORG` | Recorded in `seshi.json` at the bucket root. The server refuses to start against a bucket marked for a different deployment or organization ([layout.md](../spec/layout.md)). |
 | `server.listen` | `SESHI_SERVER__LISTEN` | Listen address. Defaults to `:7200` (CLI flag: `--listen`). |
@@ -100,7 +100,7 @@ By default, both roles run in the same process, which suits single-container dep
 |---|---|---|
 | `heartbeat` | `worker.heartbeat_interval` (`1m`) | Writes `worker/heartbeat.json` with the active worker identity, start time, and each job's last run and error. |
 | `retention` | `6h` | Prunes drop records, failure records, and source health daily counters older than `[records]` retention settings. |
-| `source:<id>` | Source's `interval` | Polls an external source from its checkpoint: Datadog LLM Observability (`type = "datadog"`, [datadog.md](datadog.md)), an object-storage bucket (`type = "s3"`, [s3-sync.md](s3-sync.md)), or Cursor Cloud Agents (`type = "cursor-cloud"`, [cursor-cloud.md](cursor-cloud.md)). |
+| `source:<id>` | Source's `interval` | Polls an external source from its checkpoint: Datadog LLM Observability (`type = "datadog"`, [datadog.md](datadog.md)), an object-storage bucket (`type = "s3"`, [s3-sync.md](s3-sync.md)), Cursor Cloud Agents (`type = "cursor-cloud"`, [cursor-cloud.md](cursor-cloud.md)), or Devin's ACP endpoint (`type = "devin-cloud"`, [devin-cloud.md](devin-cloud.md)). |
 | `assembler` | `worker.assembly_interval` (`30s`) | Publishes OTLP and Datadog sessions whose spans have been quiet for the source's `quiet_period` (based on pending markers). Backlog equals the count of waiting sessions. |
 | `sweep` | `1d` and worker startup | Deletes trace objects older than 1 hour that no session metadata references (leftovers from interrupted redaction backfills, replacements, or publishes; [redaction.md](redaction.md#trying-and-applying-rules)). |
 
@@ -162,10 +162,11 @@ A **source** is any ingestion path other than `POST /v1/sessions` (which uses th
 
 | `type` | Ingestion method | Guide |
 |---|---|---|
-| `otlp` | **Push:** OpenTelemetry GenAI spans via `POST /otlp/v1/traces` and Claude Code events via `POST /otlp/v1/logs` (Claude Console destination, Claude Code, or any OTLP/HTTP exporter), assembled into sessions. | [otlp.md](otlp.md) |
+| `otlp` | **Push:** OpenTelemetry GenAI spans via `POST /otlp/v1/traces` and Claude Code and Devin CLI events via `POST /otlp/v1/logs` (Claude Console destination, Claude Code, or any OTLP/HTTP exporter), assembled into sessions. | [otlp.md](otlp.md) |
 | `datadog` | **Poll:** Datadog LLM Observability Export API for turns published by Datadog Trajectory. | [datadog.md](datadog.md) |
 | `s3` | **Poll:** Transcripts written to a bucket by external systems (evaluation harnesses, ATIF exports, sandboxes). | [s3-sync.md](s3-sync.md) |
 | `cursor-cloud` | **Poll:** Cursor Cloud Agents API for each Cursor Cloud agent run. | [cursor-cloud.md](cursor-cloud.md) |
+| `devin-cloud` | **Poll:** Devin's ACP endpoint for each Devin Cloud session a member started. | [devin-cloud.md](devin-cloud.md) |
 
 You can add, modify, or remove sources without restarting `seshi serve`. Edit the configuration file or a drop-in under `seshi.d/` and trigger a reload with `SIGHUP` or `POST /v1/admin/reload` ([config.md](config.md#reloading)). Unchanged sources continue running and retain their checkpoints.
 
@@ -227,9 +228,20 @@ Seshi supports each major cloud provider's native object-storage API directly wi
 
 | Cloud | `store.url` | Credential options |
 |---|---|---|
-| AWS | `s3://bucket/prefix` (with `store.region`) | ECS task role (Fargate or EC2), EKS Pod Identity, or EC2 instance profile. Seshi requests and renews temporary role credentials automatically ([config.md](config.md#amazon-s3-s3)). Also supports `store.credentials` or `AWS_*` variables. |
+| AWS | `s3://bucket/prefix` (with `store.region`) | ECS task role (Fargate or EC2), EKS Pod Identity, or EC2 instance profile (IMDSv2). Seshi requests and renews temporary role credentials automatically ([config.md](config.md#amazon-s3-s3)). Also supports `store.credentials` or `AWS_*` variables. |
 | Google Cloud | `gs://bucket/prefix` | GKE Workload Identity (Kubernetes service account bound to a Google service account with **Storage Object User** on the bucket), `store.credentials.service_account_key`, or `GOOGLE_APPLICATION_CREDENTIALS` ([config.md](config.md#google-cloud-storage-gs)). |
 | Azure | `az://container/prefix` (with `store.account_name`) | AKS Workload Identity (`AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` bound to a managed identity with **Storage Blob Data Contributor** on the container), or `store.credentials.account_key` / `sas_token` ([config.md](config.md#azure-blob-storage-az)). |
+
+**Using an EC2 instance profile (Docker or self-managed Kubernetes on EC2):**
+
+1. Attach an IAM instance profile with the IAM identity policy in [config.md](config.md#amazon-s3-s3) (no static keys needed).
+2. Set `HttpPutResponseHopLimit = 2` (or higher) on the EC2 instance metadata options so containers or pods can reach IMDSv2 (`169.254.169.254`):
+   ```sh
+   aws ec2 modify-instance-metadata-options --instance-id i-... --http-put-response-hop-limit 2
+   ```
+   For Auto Scaling groups or Kubernetes node groups, set `MetadataOptions.HttpPutResponseHopLimit = 2` in the EC2 launch template so new nodes keep the setting.
+3. Configure `store.url` and `store.region` without `[store.credentials]` or `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (and allow egress to `169.254.169.254/32` TCP `80` if your cluster restricts egress with `NetworkPolicy`).
+4. Run `seshi doctor --config seshi.toml` to verify bucket access and confirm `Store credentials` reports `EC2 instance role (IMDSv2)` and your region.
 
 > [!IMPORTANT]
 > Do not use Google Cloud Storage's S3-compatible XML API (`s3://` with `storage.googleapis.com`). GCS's XML API supports `If-Match` and `If-None-Match` only on reads, so it cannot enforce Seshi's conditional write invariants. Always use `gs://`.
@@ -406,7 +418,7 @@ The formal API contract is defined in [`spec/openapi.yaml`](../spec/openapi.yaml
 | `GET /v1/capture/rules` | Returns the org's exclude and tool-call redaction lists (`{schema: "seshi/capture-rules/1", exclude: [...], redact_tool_calls: [...]}`) with blank lines and `#` comments stripped ([config.md](config.md#the-orgs-exclude-list-capture-exclude), [capture.md](capture.md#the-orgs-exclude-list-on-a-laptop)). Any signed-in caller. Supports `ETag` / `If-None-Match` (`304`); updates immediately on reload. Older servers return `404`, which laptops treat as empty lists. |
 | `GET /v1/sessions/:format/:session_id/reviews?owner` | Returns model review outcomes per stored write (other owners require `sessions:read`): full audit records for admins, or `{n, at, content_hash, decision}` for non-admin readers. |
 | `POST /otlp/v1/traces` | OTLP/HTTP trace ingestion (`ExportTraceServiceRequest`, protobuf or JSON) authenticated with a source's service token. Uses `google.rpc.Status` errors ([otlp.md](otlp.md)). |
-| `POST /otlp/v1/logs` | OTLP/HTTP log ingestion for Claude Code events (`ExportLogsServiceRequest`), using the same auth and error format as `/otlp/v1/traces` ([otlp.md](otlp.md#set-up-claude-code)). |
+| `POST /otlp/v1/logs` | OTLP/HTTP log ingestion for Claude Code and Devin CLI events (`ExportLogsServiceRequest`), using the same auth and error format as `/otlp/v1/traces` ([otlp.md](otlp.md#set-up-claude-code)). |
 | `POST /otlp/v1/metrics` | Accepts and drops metrics so exporters pointing all signals at one endpoint do not fail. |
 | `GET /v1/search?q&owner&agent&repo&branch&source&since&until&sort&limit&matches&cursor` | Full-text search across readable sessions ([search.md](search.md)). Without the `search` scope, restricted to caller's own sessions (`403` for other `owner=` values). Returns `{query, total, results: [{owner, format, session_id, …, score, hits, matches: [{content_hash, event_index, role, snippet, highlights}]}], cursor?, index}`. Returns `400 bad_query`, `404 search_disabled`, or `503 index_building`. |
 | `POST /v1/sql` | Executes one read-only `SELECT` (`{sql, since?, until?, max_rows?, as?, own_only?}`) over `sessions`, `events`, and `llm_calls` in the index engine's dialect ([search.md](search.md#sql)). Requires `sql` scope. Service tokens may pass `as` and `own_only` ([search.md](search.md#a-service-asking-as-a-member-as)); others receive `403`. Returns `400` (`sql_refused` with `at`, `sql_error`, `sql_timeout`, `sql_memory`, `sql_runtime`), `404 search_disabled`, `429 sql_busy`, `501 sql_unavailable`, or `503 index_unavailable`. |
@@ -445,7 +457,7 @@ Submits a transcript (or chunk) for ingestion under source ID `upload`.
 ```jsonc
 {
   "format": "claude-code",          // Transcript format: antigravity, claude-code, codex, copilot-cli, cursor, devin,
-                                    // droid, opencode, pi, gemini-cli, datadog-trajectory, atif, or trajectory (trajectory-v1)
+                                    // droid, grok, opencode, pi, gemini-cli, datadog-trajectory, atif, or trajectory (trajectory-v1)
   "session_id": "…",
   "transcript": "…",                // Raw native log contents
   "encoding": "jsonl",              // "jsonl" or "json" (OpenCode exports, ATIF)

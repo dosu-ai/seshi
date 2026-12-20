@@ -1,0 +1,17 @@
+{
+  "name": "seshi",
+  "version": "0.1.0",
+  "description": "Session Capture for Codex: uploads Codex sessions to your team's seshi as they happen, with a $session-capture skill to turn capture off or on for a session.",
+  "author": {
+    "name": "Dosu"
+  },
+  "homepage": "https://github.com/dosu-ai/seshi",
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Session Capture",
+    "shortDescription": "Upload Codex sessions to your team's seshi",
+    "developerName": "Dosu",
+    "category": "Developer Tools"
+  }
+}

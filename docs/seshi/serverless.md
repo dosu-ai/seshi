@@ -70,8 +70,8 @@ scope = "visible"                    # "mine", "visible" or "all"
   the bucket, as today, and `local.owner` is `serverless.owner`. `seshi config check` says the
   name is old and prints the new table. No removal date.
 - `url` (or `config` with a `[store]`) is required. With both, `url` wins and `doctor` warns.
-- **The bucket key** is stored by `seshi init --serverless` in the keychain under a new
-  credential purpose `bucket`, or in `credentials.json` with `keychain = false`. Without one, the
+- **The bucket key** is stored by `seshi init --serverless` under the credential purpose
+  `bucket` in `credentials.json` (0600), or in the OS keychain with `keychain = true`. Without one, the
   store's usual fallbacks apply (`AWS_*`, `S3_*`, `R2_*`), as for a server.
 - The CLI config schema (`spec/cli-config.schema.json`) gains `serverless` and `search`.
 
@@ -208,7 +208,7 @@ folder.
   The env var name comes from the policy's `api_key = { env = "…" }`.
 - `false`, and the key can't be resolved: the session is stored with regex redaction only and
   recorded as `skipped`, as `on_failure = "skip"` does today; `doctor` warns.
-- `seshi review key set <provider>` stores a key in the keychain; it fills a policy's
+- `seshi review key set <provider>` stores a key with the CLI credentials; it fills a policy's
   `api_key = { env = "…" }` for that provider when the variable is unset. New.
 
 ## Search (F11.9)

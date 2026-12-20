@@ -6,19 +6,30 @@ import {
   type CaptureState,
   captureRules,
   decide,
+  deniedWhere,
   endPause,
   forgetHandedTranscript,
   freeze,
+  goneFromRepo,
+  heldOr,
+  identifyFiled,
   installedCommand,
   isPaused,
-  otherFolders,
-  placeOf,
+  keptPlaces,
+  PEER,
+  piAlias,
+  type Released,
+  readHead,
   readSpool,
   readState,
   rebuildKey,
+  releaseHolds,
+  repoOfKey,
   type SessionState,
   StateUnreadable,
+  sessionHistory,
   sessionKey,
+  sessionPlaces,
   sessionToggle,
   sessionWord,
   spoolCount,
@@ -41,7 +52,7 @@ import {
   normalCommandLine,
   traceparentId,
 } from "@seshi/kit";
-import { type Account, openAccount } from "../account/account";
+import { type Account, inspectAccount } from "../account/account";
 import { allCaptureAgents, CAPTURE_AGENTS, captureAgent } from "../capture-agents";
 import {
   readCliText,
@@ -76,7 +87,7 @@ const USAGE = [
   "       seshi capture resume",
   "       seshi capture off|on [--session [<id>]] [--agent <agent>]",
   "       seshi capture off|on --path <folder>",
-  "       seshi capture resend --all | --session [<id>] [--agent <agent>]",
+  "       seshi capture resend --all | --session [<id>] [--agent <agent>] [--release]",
 ].join("\n");
 
 interface Args {
@@ -88,6 +99,8 @@ interface Args {
   command?: string;
   keepCommands?: string[];
   all?: boolean;
+  /** `resend --session --release`: accept where a held session's folders are now. */
+  release?: boolean;
   "dry-run"?: boolean;
   /** Install in a repository, for its Claude Code cloud sessions (`capture-cloud.ts`). */
   cloud?: boolean;
@@ -156,6 +169,9 @@ export function parseCaptureArgs(argv: readonly string[]): Args | string {
       case "--all":
         args.all = true;
         break;
+      case "--release":
+        args.release = true;
+        break;
       case "--dry-run":
         args["dry-run"] = true;
         break;
@@ -169,7 +185,7 @@ export function parseCaptureArgs(argv: readonly string[]): Args | string {
 
 function accountOrNone(ctx: CommandContext): Account | undefined {
   try {
-    return openAccount(ctx);
+    return inspectAccount(ctx);
   } catch {
     return undefined;
   }
@@ -224,6 +240,7 @@ export function resolveSession(
       ...(env.SESHI_SESSION_ID && env.SESHI_AGENT ? [env.SESHI_AGENT] : []),
       ...(env.CODEX_THREAD_ID ? ["codex"] : []),
       ...(env.COPILOT_AGENT_SESSION_ID ? ["copilot-cli"] : []),
+      ...(env.GROK_SESSION_ID ? ["grok"] : []),
       ...(devin ? ["devin"] : []),
     ];
     const agents = [...new Set(seen)];
@@ -242,6 +259,12 @@ export function resolveSession(
   if (args.session === true && !id && copilot && (!agent || agent === "copilot-cli")) {
     id = copilot;
     agent = "copilot-cli";
+  }
+  // grok gives the commands it runs its session's id.
+  const grok = env.GROK_SESSION_ID;
+  if (args.session === true && !id && grok && (!agent || agent === "grok")) {
+    id = grok;
+    agent = "grok";
   }
   if (args.session === true && !id && devin && (!agent || agent === "devin")) {
     id = devin;
@@ -301,11 +324,14 @@ export function resolveSession(
   return { agent, id };
 }
 
-export async function run(ctx: CommandContext): Promise<number> {
+export async function run(ctx: CommandContext, hookPath?: string): Promise<number> {
   const { json, rest } = takeJson(ctx.argv);
   const [sub, ...argv] = rest;
   const parsed = parseCaptureArgs(argv);
   if (typeof parsed === "string") return helpOrUsageError(ctx, json, parsed, USAGE);
+  if (parsed.release && (sub !== "resend" || parsed.session === undefined)) {
+    return helpOrUsageError(ctx, json, "--release goes only with resend --session", USAGE);
+  }
   if (parsed["dry-run"] && sub !== "install") {
     return helpOrUsageError(ctx, json, "--dry-run goes only with install", USAGE);
   }
@@ -349,7 +375,7 @@ export async function run(ctx: CommandContext): Promise<number> {
         return await resume(ctx, json, parsed);
       case "off":
       case "on":
-        return await toggle(ctx, json, parsed, sub);
+        return await toggle(ctx, json, parsed, sub, hookPath);
       case "resend":
         return await resend(ctx, json, parsed);
       default:
@@ -1019,13 +1045,6 @@ function stateWord(state: SessionState, decision: { capture: boolean; frozen?: n
     : word;
 }
 
-/** What to say about a session kept off for good that no rule keeps off any more. */
-function excludedHint(state: SessionState | undefined, decision: { capture: boolean }): string {
-  return state?.excluded !== undefined && decision.capture
-    ? " (no entry names it now; seshi capture resend --session <id> sends it)"
-    : "";
-}
-
 async function status(ctx: CommandContext, json: boolean, args: Args): Promise<number> {
   const { host, paths } = pathsOf(ctx);
   const now = new Date();
@@ -1033,22 +1052,20 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const snapshot = await captureRules(host, paths);
   const cwd = process.cwd();
   const paused = isPaused(state, now);
-  const judge = (
-    folder: string | undefined,
-    facts: ReturnType<typeof stateFacts>,
-    seen?: string[],
-  ) =>
-    decide(
+  const judge = (agent: string, known: SessionState | undefined, view: CaptureState = state) => {
+    const { read: _, ...where } = sessionPlaces(view, agent, known, known?.cwd ?? cwd);
+    return decide(
       {
         rules: snapshot.rules,
         ...(snapshot.error ? { rulesError: snapshot.error } : {}),
-        place: placeOf(folder),
-        ...facts,
-        ...(seen ? { seen: seen.map(placeOf) } : {}),
+        ...where,
+        ...stateFacts(view, agent, known, now),
       },
       host.platform,
     );
-  const here = judge(cwd, stateFacts(state, "", undefined, now));
+  };
+  const judgeKnown = (known: SessionState) => judge(known.agent, known);
+  const here = judge("", undefined);
   let session:
     | { agent: string; id: string; state?: SessionState; decision: ReturnType<typeof judge> }
     | undefined;
@@ -1056,14 +1073,17 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
     const which = resolveSession(args, state, ctx.env, cwd, now, tracedSessions(ctx));
     if (typeof which === "string") return helpOrUsageError(ctx, json, which, USAGE);
     const known = state.sessions[sessionKey(which.agent, which.id)];
+    const {
+      state: view,
+      session: subject,
+      held,
+    } = PEER.has(which.agent)
+      ? await (await import("./pi-status")).piStatus(state, host, which.agent, which.id)
+      : { state, session: known, held: false };
     session = {
       ...which,
       ...(known ? { state: known } : {}),
-      decision: judge(
-        known?.cwd ?? cwd,
-        stateFacts(state, which.agent, known, now),
-        otherFolders(state, which.agent, known, known?.cwd ?? cwd),
-      ),
+      decision: heldOr(judge(which.agent, subject, view), held),
     };
   }
   const agents = await allCaptureAgents();
@@ -1112,6 +1132,23 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
   const queued = (state.uploader?.queued ?? 0) + spoolCount(paths);
   const running = uploaderRunning(paths, now);
   const stopped = stoppedCount(state);
+  // Held sessions by what a release would do: send the rest, or leave them held (`keptHeld`).
+  const held = (state.uploader?.held ?? []).map((key) => {
+    const s = state.sessions[key];
+    return { key, kind: (s && judgeKnown(s).keptHeld) ?? "releasable" };
+  });
+  const heldLine = (kind: "releasable" | "denied" | "above") => {
+    const keys = held.filter((h) => h.kind === kind).map((h) => h.key);
+    if (keys.length === 0 || session) return [];
+    const one = keys.length === 1 ? state.sessions[keys[0] as string] : undefined;
+    const [it, which] = one ? ["it", `${one.session_id} --agent ${one.agent}`] : ["each", "<id>"];
+    const why = {
+      releasable: `${goneFromRepo(`a folder of ${it}`)}; seshi capture resend --session ${printable(which)} --release sends the rest`,
+      denied: `${goneFromRepo(`a folder of ${it}`)}, where a repo or folder rule (capture = false) kept ${it} out; restoring that folder judges ${it} there again`,
+      above: `a session above ${it} stays held, and so ${one ? "does it" : "do they"}; restoring that session's folder resumes ${one ? "it" : "them"}`,
+    }[kind];
+    return [`  ${style.warn("held")}: ${keys.map(printable).join(", ")}: ${why}`];
+  };
   const recent = Object.entries(state.sessions)
     .sort(([, a], [, b]) => (b.last_seen ?? "").localeCompare(a.last_seen ?? ""))
     .slice(0, 5);
@@ -1146,7 +1183,13 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
       stopped,
       agents: installs,
       target: target ?? null,
-      uploader: { running, queued, service, last_run: state.uploader?.last_run ?? null },
+      uploader: {
+        running,
+        queued,
+        held: state.uploader?.held ?? [],
+        service,
+        last_run: state.uploader?.last_run ?? null,
+      },
       problems,
       sessions: recent.map(([key, s]) => ({
         key,
@@ -1158,7 +1201,7 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
       `Session Capture: ${word(session ? session.decision.capture : here.capture)}`,
       ...(session
         ? [
-            `  session ${printable(session.agent)} ${printable(session.id)}: ${session.decision.reason} (${session.decision.level})${session.state ? `; ${stateWord(session.state, session.decision)}${excludedHint(session.state, session.decision)}` : ""}`,
+            `  session ${printable(session.agent)} ${printable(session.id)}: ${session.decision.reason} (${session.decision.level})${session.state ? `; ${stateWord(session.state, session.decision)}` : ""}`,
           ]
         : []),
       ...(session ? [] : [`  here (${printable(cwd)}): ${here.reason} (${here.level})`]),
@@ -1177,6 +1220,9 @@ async function status(ctx: CommandContext, json: boolean, args: Args): Promise<n
             `  ${style.warn("stopped")}: ${stopped} session${stopped === 1 ? "" : "s"} stopped by a pause send nothing more; seshi capture on --session <id> uploads one in full`,
           ]
         : []),
+      ...heldLine("releasable"),
+      ...heldLine("denied"),
+      ...heldLine("above"),
       `  uploads go to: ${target ? printable(target) : "nowhere yet (seshi login --server <url>, or seshi init --serverless)"}`,
       `  uploader: ${running ? "running" : "not running"}${service ? " (service)" : ""} · ${queued} queued${state.uploader?.last_run ? ` · last ran ${state.uploader.last_run}` : ""}`,
       ...(problems.sign_in
@@ -1314,6 +1360,7 @@ async function toggle(
   json: boolean,
   args: Args,
   which: "on" | "off",
+  hookPath?: string,
 ): Promise<number> {
   const on = which === "on";
   const style = await styleFor(ctx, { json });
@@ -1324,9 +1371,9 @@ async function toggle(
     return helpOrUsageError(ctx, json, "--session and --path cannot go together", USAGE);
   }
   if (args.session !== undefined || args.agent !== undefined) {
-    return toggleSession(ctx, json, args, which, style);
+    return toggleSession(ctx, json, args, which, style, hookPath);
   }
-  const account = openAccount(ctx);
+  const account = inspectAccount(ctx);
   const text = readCliText(account.cliFile);
   if (args.path !== undefined) {
     const folder = resolve(expandTilde(args.path, account.home));
@@ -1362,6 +1409,7 @@ async function toggleSession(
   args: Args,
   which: "on" | "off",
   style: Style,
+  hookPath?: string,
 ): Promise<number> {
   const { paths } = pathsOf(ctx);
   const now = new Date();
@@ -1379,8 +1427,19 @@ async function toggleSession(
   let retracting = false;
   let fresh = false;
   let unfrozen = false;
-  const located = await locateUnnamedTranscript(ctx, paths, agent, id);
-  const turnedOff: string[] = [];
+  let located: string | undefined;
+  if (hookPath && PEER.has(agent)) {
+    const loaded = await captureAgent(agent);
+    if (
+      loaded &&
+      identifyFiled(loaded, hookPath, readHead(hookPath), hostOf(ctx))?.session_id === id
+    )
+      located = hookPath;
+  }
+  located ??= await locateUnnamedTranscript(ctx, paths, agent, id);
+  const peerName = PEER.get(agent);
+  const peer = peerName === undefined ? undefined : await captureAgent(peerName);
+  const turnedOff: SessionState[] = [];
   await updateState(paths, (state) => {
     const session: SessionState = state.sessions[key] ?? {
       agent,
@@ -1388,13 +1447,40 @@ async function toggleSession(
       first_seen: now.toISOString(),
       ...(process.cwd() ? { cwd: process.cwd() } : {}),
     };
-    if (located && !session.path) session.path = located;
-    session.toggle = which;
-    session.toggled_at = now.toISOString();
+    // A verified hook can name the log's new location before the next Stop.
+    if (located && (!session.path || located === hookPath)) session.path = located;
     state.sessions[key] = session;
-    for (const s of cascadeToSubagents(state, session, agent, id)) {
+    const affected = new Set<SessionState>();
+    let alias = piAlias(state, agent, session);
+    // An already sent child may be the only transcript filed under the
+    // other name. Verify missing ancestry by the same logs used on upload.
+    if (peer && session.path) {
+      const peerKey = sessionKey(peer.name, id);
+      const recorded = state.sessions[peerKey];
+      for (const [childKey, child] of Object.entries(state.sessions)) {
+        if (child.agent !== peer.name || !child.parent_session_id || child.toggle) continue;
+        if (state.sessions[sessionKey(peer.name, child.parent_session_id)]?.path) continue;
+        const view = sessionHistory(peer, hostOf(ctx), state, child, child.path).state;
+        const parent = view.sessions[peerKey];
+        if (!parent?.path || piAlias(state, peer.name, parent) !== session) continue;
+        if (recorded && !recorded.path) recorded.path = parent.path;
+        // The original session owns the toggle. A reconstructed parent
+        // exists only in this view and must never be queued as a new log.
+        alias = recorded;
+        if (subsessionKeys(view, peer.name, id).includes(childKey)) {
+          for (const related of cascadeToSubagents(state, child, peer.name, child.session_id))
+            affected.add(related);
+        }
+      }
+    }
+    for (const root of alias ? [session, alias] : [session]) {
+      root.toggle = which;
+      root.toggled_at = now.toISOString();
+      for (const child of cascadeToSubagents(state, root, root.agent, id)) affected.add(child);
+    }
+    for (const s of affected) {
       if (which === "off") {
-        turnedOff.push(s.session_id);
+        turnedOff.push(s);
         if (s.sent) {
           s.retract = "pending";
           retracting = true;
@@ -1406,9 +1492,9 @@ async function toggleSession(
     }
   });
   // A session turned off keeps no copy here of what an agent handed seshi whole.
-  const loaded = turnedOff.length > 0 ? await captureAgent(agent) : undefined;
-  if (loaded) {
-    for (const off of turnedOff) forgetHandedTranscript(hostOf(ctx), loaded, off);
+  for (const off of turnedOff) {
+    const loaded = await captureAgent(off.agent);
+    if (loaded) forgetHandedTranscript(hostOf(ctx), loaded, off.session_id);
   }
   appendSpool(
     paths,
@@ -1474,10 +1560,30 @@ function unfreeze(s: SessionState): boolean {
   return true;
 }
 
-function notResendable(state: CaptureState, s: SessionState): string | undefined {
+/** The first of `session`'s folders that no longer reads as the repo recorded for it. */
+function movedFolder(state: CaptureState, session: SessionState): string | undefined {
+  return sessionPlaces(state, session.agent, session, session.cwd).moved;
+}
+
+/** Why a session held in `folder` where its rule kept it out (`deniedWhere`) stays held. */
+function heldByRuleIn(folder: string): string {
+  return `${goneFromRepo(folder)}, where a repo or folder rule (capture = false) kept it out`;
+}
+
+function exclusion(excluded: NonNullable<SessionState["excluded"]>): string {
+  return excluded.entry !== undefined ? `excluded (${excluded.entry})` : "excluded by the server";
+}
+
+function notResendable(
+  state: CaptureState,
+  s: SessionState,
+  copyNeeded = true,
+): string | undefined {
   if (s.retract === "pending" || sessionToggle(state, s.agent, s) === "off") return "turned off";
-  if (!s.sent) return "never uploaded from here";
-  if (!s.path || !existsSync(s.path)) return "its transcript is gone";
+  if (s.upload_folders)
+    return "pending upload --in, check the session and its parents and run seshi upload again";
+  if (!s.sent && !s.excluded) return "never uploaded from here";
+  if (copyNeeded && (!s.path || !existsSync(s.path))) return "its transcript is gone";
   return undefined;
 }
 
@@ -1494,10 +1600,14 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
   if (!args.all && args.session === undefined) {
     return helpOrUsageError(ctx, json, "resend needs --all or --session [<id>]", USAGE);
   }
-  const { paths } = pathsOf(ctx);
+  const { host, paths } = pathsOf(ctx);
   const now = new Date();
   const state = readState(paths);
+  // A [[capture.paths]] rule's denial holds while the rule is there; all do if it can't be read.
+  const snapshot = await captureRules(host, paths);
+  const rules = snapshot.error === undefined ? snapshot.rules.paths : undefined;
   let keys: string[];
+  let inStore: string | undefined;
   if (args.all) {
     keys = Object.keys(state.sessions)
       .filter((k) => !args.agent || state.sessions[k]?.agent === args.agent)
@@ -1506,7 +1616,8 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
     const which = resolveSession(args, state, ctx.env, process.cwd(), now, tracedSessions(ctx));
     if (typeof which === "string") return helpOrUsageError(ctx, json, which, USAGE);
     const key = sessionKey(which.agent, which.id);
-    if (!state.sessions[key]) {
+    const session = state.sessions[key];
+    if (!session) {
       return fail(
         ctx,
         json,
@@ -1516,61 +1627,172 @@ async function resend(ctx: CommandContext, json: boolean, args: Args): Promise<n
       );
     }
     keys = [key];
+    if (session.excluded && (!session.path || !existsSync(session.path))) {
+      const agent = await captureAgent(which.agent);
+      const stored = await agent?.stored?.(hostOf(ctx), 0);
+      if (stored?.some((s) => s.info.session_id === which.id)) inStore = key;
+    }
   }
   const marked: string[] = [];
+  const fromStore: SessionState[] = [];
   const skipped: { key: string; reason: string }[] = [];
+  let released: Released[] = [];
+  /** The rest of the conversation `--release` released, by key. */
+  let alsoReleased: string[] = [];
+  /** A released session `seshi upload` skipped and never sent: only a later upload sends it. */
+  let toUpload: string | undefined;
+  /** A released session that can't be resent anyway. */
+  let releasedButSkipped = false;
+  /** The named session stays held: excluded, or held through an excluded session. */
+  let stillHeld = false;
   await updateState(paths, (st) => {
     for (const key of keys) {
       const session = st.sessions[key];
       if (!session) continue;
+      // Held, an excluded session can't be checked against the list again, so neither --release
+      // nor a resend takes its exclusion back.
+      if (session.excluded !== undefined && !args.all) {
+        const moved = movedFolder(st, session);
+        if (moved !== undefined) {
+          skipped.push({
+            key,
+            reason: `stays ${exclusion(session.excluded)}: ${goneFromRepo(moved)}`,
+          });
+          stillHeld = true;
+          continue;
+        }
+      }
+      // Nor is one its repo or folder rules kept out: they can't be checked where it ran.
+      const denied = args.release ? deniedWhere(session, rules) : undefined;
+      if (denied !== undefined) {
+        skipped.push({ key, reason: `stays held: ${heldByRuleIn(denied)}` });
+        stillHeld = true;
+        continue;
+      }
+      // Accept where its folders are now: the current rules judge it there.
+      if (args.release) {
+        const goesBy = keptPlaces(st, session.agent, session);
+        const release = releaseHolds(st, session, rules);
+        released = release.released;
+        alsoReleased = release.others.map((other) => sessionKey(other.agent, other.session_id));
+        for (const other of release.kept) {
+          const reason = other.excluded
+            ? `stays held, ${exclusion(other.excluded)}`
+            : `stays held: ${heldByRuleIn(deniedWhere(other, rules) ?? "")}`;
+          skipped.push({ key: sessionKey(other.agent, other.session_id), reason });
+        }
+        if (release.kept.length > 0 && movedFolder(st, session) !== undefined) {
+          skipped.push({
+            key,
+            reason: release.kept.some((other) => other.excluded)
+              ? "still held through an excluded session of its conversation"
+              : "still held through a session of its conversation that a repo or folder rule kept out",
+          });
+          releasedButSkipped = true;
+          stillHeld = true;
+          continue;
+        }
+        // Not held, or held only through another session of its conversation: not resent.
+        if (!released.some((r) => r.was.some((k) => goesBy[r.folder]?.includes(k)))) continue;
+      }
       // Excluded for good: sent again only when asked for by name (the org's list may have
       // changed since); judged again then, and kept again if an entry still names it.
       if (session.excluded !== undefined && args.all) {
-        skipped.push({
-          key,
-          reason:
-            session.excluded.entry !== undefined
-              ? `excluded (${session.excluded.entry})`
-              : "excluded by the server",
-        });
+        skipped.push({ key, reason: exclusion(session.excluded) });
         continue;
       }
-      // Kept off before anything of it was sent: released by name, its first upload goes as any
-      // other's (judged again, and kept off again if an entry still names it).
-      if (session.excluded !== undefined && !session.sent) {
-        const reason = notResendable(st, { ...session, sent: true });
-        if (reason) {
-          skipped.push({ key, reason });
-          continue;
-        }
-        delete session.excluded;
-        marked.push(key);
-        continue;
-      }
-      const reason = notResendable(st, session);
+      const storeOnly = key === inStore && (!session.path || !existsSync(session.path));
+      const reason = notResendable(st, session, !storeOnly);
       if (reason) {
-        skipped.push({ key, reason });
+        // Released and never sent: judged as any other session, a backfill's skip by the next
+        // `seshi upload`.
+        if (released.length > 0 && reason === "never uploaded from here") {
+          if (session.backfill_skipped !== undefined) toUpload = session.agent;
+        } else {
+          skipped.push({ key, reason });
+          if (released.length > 0) releasedButSkipped = true;
+        }
         continue;
       }
-      session.rebuild = { at: now.toISOString(), key: rebuildKey() };
+      // Released: the rest goes from where it stopped. A whole resend would build the turns
+      // already sent again under the rules where it is now, without its old repo's redactions.
+      if (args.release && !storeOnly && session.excluded === undefined) {
+        if (session.error?.permanent) delete session.error;
+        continue;
+      }
+      if (storeOnly) {
+        // Keep its settings until a backfill reads the chat or confirms it is gone.
+        delete session.path;
+        session.backfill_skipped ??= now.toISOString();
+        fromStore.push(session);
+      } else if (session.excluded) {
+        delete session.backfill_skipped;
+      }
+      if (session.sent) session.rebuild = { at: now.toISOString(), key: rebuildKey() };
       if (session.error?.permanent) delete session.error;
       delete session.excluded;
       marked.push(key);
     }
-    return marked.length > 0;
+    return marked.length > 0 || released.length > 0;
   });
-  if (marked.length > 0) {
+  if (marked.length > 0 || released.length > 0) {
     appendSpool(paths, { v: 1, kind: "wake", at: now.toISOString() });
     await startUploader(ctx, paths);
   }
   const style = await styleFor(ctx, { json });
-  emit(ctx, json, { resending: marked, skipped }, () => [
-    marked.length > 0
-      ? `${style.status("resending", "success")} ${marked.length} session(s) whole, to be built and reviewed again; seshi capture status shows them until they are sent.`
-      : "Nothing to resend.",
-    ...skipped.map((s) => `  ${printable(s.key)}: not resent, ${s.reason}`),
-  ]);
-  if (!args.all && marked.length === 0) return EXIT.conflict;
+  const releases = released.map(({ folder, was, now }) => ({
+    folder,
+    was: was.map(repoOfKey),
+    now: repoOfKey(now),
+  }));
+  emit(
+    ctx,
+    json,
+    {
+      resending: marked,
+      skipped,
+      ...(args.release ? { released: releases, also_released: alsoReleased } : {}),
+    },
+    () => [
+      ...releases.map(
+        (r) =>
+          `${style.status("released", "success")} ${printable(r.folder)}: ${
+            r.was.every((w) => w === r.now)
+              ? "another repo at the same path now"
+              : `was in ${r.was.map((w) => (w ? printable(w) : "no repo")).join(", ")}, now ${r.now ? `in ${printable(r.now)}` : "in no repo"}`
+          }`,
+      ),
+      ...(alsoReleased.length > 0
+        ? [
+            `${style.status("released", "success")} too, of its conversation: ${alsoReleased.map(printable).join(", ")}`,
+          ]
+        : []),
+      ...(args.release && releases.length === 0 && !stillHeld
+        ? ["Not held: nothing to release."]
+        : []),
+      ...(marked.length > 0
+        ? [
+            `${style.status("resending", "success")} ${marked.length} session(s) whole, to be built and reviewed again; seshi capture status shows them until they are sent.`,
+          ]
+        : toUpload !== undefined
+          ? [
+              `seshi upload --all --agent ${toUpload} sends it, judged by the rules where it is now.`,
+            ]
+          : releases.length > 0 && !releasedButSkipped
+            ? ["Its uploads resume, judged by the rules where it is now."]
+            : args.release
+              ? []
+              : ["Nothing to resend."]),
+      ...fromStore.map(
+        (s) =>
+          `  ${printable(sessionKey(s.agent, s.session_id))}: in ${s.agent}'s store only; seshi upload --all --agent ${s.agent} sends it`,
+      ),
+      ...skipped.map((s) => `  ${printable(s.key)}: not resent, ${printable(s.reason)}`),
+    ],
+  );
+  if (!args.all && marked.length === 0 && (released.length === 0 || stillHeld)) {
+    return EXIT.conflict;
+  }
   return EXIT.ok;
 }
 

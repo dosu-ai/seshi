@@ -56,6 +56,7 @@ export function sessionWord(s: SessionState): string {
   if (s.toggle === "off") return s.retract === "done" ? "off (retracted)" : "off";
   if (s.frozen) return "stopped by a pause";
   if (s.excluded) return s.excluded.entry !== undefined ? "excluded" : "excluded by the server";
+  if (s.upload_blocked) return "held by upload --in";
   if (s.error?.permanent) return `refused (${s.error.code})`;
   if (s.error) return "retrying";
   if (s.rebuild) return "resending";

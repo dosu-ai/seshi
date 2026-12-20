@@ -162,6 +162,7 @@ export const ANTIGRAVITY_HOOKS: readonly HookHandler[] = [
       injectSteps: [{ errorMessage: { userMessage: message } }],
       terminationBehavior: "terminate",
     }),
+    blocks: true,
     parse(payload, host) {
       const object = payloadObject(payload, AGENT);
       if (!userSpokeLast(object, host)) return { captures: [] };

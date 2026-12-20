@@ -93,6 +93,13 @@ export interface HookHandler {
   /** What the hook prints to tell the person `message` (an `announce` or a `request`'s
    * result), in the shape this agent shows to the person. */
   reply?(message: string): unknown;
+  /** seshi's own extension makes this call and shows its answer, so no second copy of seshi's
+   * hooks makes it too: the same call moments later is the person asking again, and is answered. */
+  readonly repeatable?: boolean;
+  /** `reply` also stops what the person sent (Cursor's `continue: false`, Antigravity's
+   * `terminate`): a second copy of seshi's hooks still gives it, so the agent never lets
+   * `/session-capture` through to the model on that copy's silence. */
+  readonly blocks?: boolean;
 }
 
 /** The command a person types inside an agent to turn Session Capture off or on, or ask about it:
@@ -123,6 +130,12 @@ export interface SweepPath {
   resolve?(host: CaptureHost): string;
   depths: readonly number[];
   match(relative: string): boolean;
+  /** Whether the walk goes into the folder at `relative` (`/`-separated), given the names in the
+   * folder that holds it; every folder down to the deepest depth when unset. */
+  enters?(relative: string, beside: ReadonlySet<string>): boolean;
+  /** Whether a file found here is another agent's sweep's to take, in a folder both sweep: one
+   * whose `identify` takes it too, as a hook of this agent may hand it over. */
+  leaves?(path: string, head: string, host: CaptureHost): boolean;
 }
 
 export interface TranscriptInfo {
@@ -133,6 +146,9 @@ export interface TranscriptInfo {
   folders?: string[];
   started_at?: string;
   parent_session_id?: string;
+  /** The parent's transcript, when this one names its file: how its parent is found where
+   * `locate` cannot find it by id (an Oh My Pi subagent's, named for its agent). */
+  parent_path?: string;
 }
 
 /** A session an agent keeps where `sweep` finds no file of it (OpenCode's database). */
@@ -216,7 +232,14 @@ export interface CaptureAgent {
   chunkOf?(text: string, first?: boolean): string;
   readonly hooks: readonly HookHandler[];
   readonly sweep: readonly SweepPath[];
-  identify(path: string, head: string): TranscriptInfo | null;
+  /** Which session a file is, if it is a transcript of this agent's. `host`, when the caller has
+   * one, lets an agent go by where it keeps its files too (an older Oh My Pi file has no other
+   * mark). */
+  identify(path: string, head: string, host?: CaptureHost): TranscriptInfo | null;
+  /** Which session a file filed as this agent's is (its hook named it, a sweep took it), from the
+   * file alone, where `identify` goes by where it is too, to tell this agent's files from another
+   * agent's that writes the same format. `identify` when unset. */
+  identifyFiled?(path: string, head: string): TranscriptInfo | null;
   /** For an agent whose transcript records the session working in another folder (a resume
    * elsewhere, Codex's `turn_context`): the folders `text`, whole lines of it, names, in order.
    * The uploader judges the session by each before it sends more of it, as it does the folders

@@ -69,8 +69,9 @@ export function readUntrustedRepoFile(
   }
   try {
     if (stat.isSymbolicLink()) stat = statSync(path);
-  } catch {
-    return { invalid: "is a link to nothing" };
+  } catch (err) {
+    const loop = (err as NodeJS.ErrnoException).code === "ELOOP";
+    return { invalid: loop ? "is a loop of links" : "is a link to nothing" };
   }
   if (!stat.isFile()) return { invalid: "is not a regular file" };
   if (stat.size > max) return { invalid: `is larger than ${max} bytes` };
@@ -157,10 +158,21 @@ export function tryWritePrivateFile(path: string, text: string): boolean {
   }
 }
 
+export function processAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: it exists, and belongs to someone else.
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export interface LockOptions {
   /** How long to wait for another holder, in milliseconds. Default 5 s. */
   timeoutMs?: number;
-  /** A lock older than this is taken over (its holder died). Default 10 s. */
+  /** Check for a dead holder after this many milliseconds. Default 10 s. */
   staleMs?: number;
 }
 
@@ -199,15 +211,21 @@ export class LocalLock {
     return true;
   }
 
-  /** Clear a lock last written more than `staleMs` before `now`. "held" when it is younger; "gone"
-   * when it was cleared, or went or changed meanwhile (try again). */
+  /** Clear an old lock unless its owner is still running. Legacy tokens without a PID
+   * and locks with their own heartbeat keep their age-based expiry. */
   clearIfStale(staleMs: number, now: number): "held" | "gone" {
     try {
       if (now - statSync(this.path).mtimeMs <= staleMs) return "held";
+      const owner = /^pid-(\d+)-/.exec(readFileSync(this.path, "utf8"));
+      if (owner && processAlive(Number(owner[1]))) return "held";
       const aside = `${this.path}.${this.token}`;
       renameSync(this.path, aside);
       rmSync(aside, { force: true });
-    } catch {}
+    } catch (err) {
+      // A lock we cannot inspect or remove is still held. Back off and respect
+      // the caller's timeout instead of spinning on another exclusive open.
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") return "held";
+    }
     return "gone";
   }
 
@@ -223,13 +241,15 @@ export class LocalLock {
 }
 
 /** Run `fn` holding `<path>.~lock` (a `LocalLock`), waiting up to `timeoutMs` for another holder
- * and taking over one older than `staleMs`. */
+ * and taking over a dead holder's lock after `staleMs`. */
 export async function withLock<T>(
   path: string,
   fn: () => Promise<T> | T,
   options: LockOptions = {},
 ): Promise<T> {
-  const lock = new LocalLock(`${path}.~lock`);
+  // Age alone cannot distinguish a dead process from one waiting for a keychain dialog.
+  const token = `pid-${process.pid}-${randomBytes(8).toString("hex")}`;
+  const lock = new LocalLock(`${path}.~lock`, token);
   const timeout = options.timeoutMs ?? 5000;
   const stale = options.staleMs ?? 10_000;
   const started = Date.now();

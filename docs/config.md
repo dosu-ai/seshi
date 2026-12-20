@@ -171,25 +171,56 @@ References are resolved at startup; a missing variable or unreadable file aborts
 `s3://<bucket>/<prefix>` stores sessions in Amazon S3 or an S3-compatible service (with `endpoint`). The bucket must already exist. Seshi resolves credentials in AWS SDK order (first match wins):
 
 1. `store.credentials` in config.
-2. `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY`, then `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (with optional `S3_SESSION_TOKEN` or `AWS_SESSION_TOKEN`).
+2. `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` (with optional `S3_SESSION_TOKEN`), then `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (with optional `AWS_SESSION_TOKEN`). Both halves of a pair must be set together; a half-set pair fails fast rather than falling through to an IAM role, and session tokens are never mixed across prefixes.
 
 Steps 3 and 4 apply **only on AWS endpoints** (no `endpoint`, or a host under `amazonaws.com`, such as a VPC endpoint) so IAM role credentials are never sent to third-party S3-compatible services:
 
 3. **Container credentials:** ECS task role via `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, or EKS Pod Identity via `AWS_CONTAINER_CREDENTIALS_FULL_URI` and `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`.
-4. **EC2 instance metadata (IMDSv2):** Instance profile role with a 1-second timeout. Set `AWS_EC2_METADATA_DISABLED=true` to disable or `AWS_EC2_METADATA_SERVICE_ENDPOINT` to override. When running in a container on EC2 over Docker's bridge network, set the instance's metadata hop limit to `2` or higher so IMDSv2 responds.
+4. **EC2 instance metadata (IMDSv2):** Instance profile role with a 1-second timeout (retrying transient `429`/`5xx` answers once). Set `AWS_EC2_METADATA_DISABLED=true` to disable or `AWS_EC2_METADATA_SERVICE_ENDPOINT` to override. Always set `store.region` (or `AWS_REGION`) explicitly on EC2 because EC2 hosts do not export `AWS_REGION` by default (`seshi` otherwise defaults to `us-east-1`). When running in a container or pod on EC2, set the instance's metadata hop limit (`HttpPutResponseHopLimit`) to `2` or higher so IMDSv2 responds, and allow egress to `169.254.169.254/32` on TCP `80` if you enforce egress rules.
 
-Role credentials are renewed automatically before expiration. Grant the role `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on `arn:aws:s3:::<bucket>/<prefix>/*`, plus `s3:ListBucket` on the bucket.
+Role credentials are renewed automatically 5 minutes before expiration (and keep serving cached keys if a renewal fails before the old keys expire). Grant the role `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on `arn:aws:s3:::<bucket>/<prefix>/*`, plus `s3:ListBucket` on the bucket. Run `seshi doctor --config seshi.toml` to verify bucket reachability, the resolved credential source, and the configured region.
 
 > [!NOTE]
-> **Unsupported AWS auth methods:** Shared profiles (`AWS_PROFILE` in `~/.aws/config`) and EKS IRSA (`AWS_WEB_IDENTITY_TOKEN_FILE`) are not supported yet; provide static keys or use EKS Pod Identity instead. If either variable is set without static keys, Seshi refuses to start rather than silently falling back to an instance role.
+> **SQL workers with ambient roles:** On a LanceDB index without `[search.sql.storage]`, the parent process forwards short-lived credentials for its own IAM role to SQL workers (which covers everything that role can access, not just the index). For read-only isolation and `[search.sql] members = true`, set `[search.sql.storage] role = { arn = "..." }` to a separate read-only IAM role.
+
+> [!NOTE]
+> **Unsupported AWS auth methods:** Shared profiles (`AWS_PROFILE` in `~/.aws/config`) and EKS IRSA (`AWS_WEB_IDENTITY_TOKEN_FILE`) are not supported yet; provide static keys, use EKS Pod Identity, or use an EC2 instance profile instead. If either variable is set without static keys, Seshi refuses to start rather than silently falling back to an instance role.
 
 When a bucket uses SSE-KMS or SSE-C encryption, S3's ETag is not the object's MD5, so Seshi verifies each written object by reading it back (adding one `GET` and one KMS request per write). Enable **S3 Bucket Keys** to reduce KMS costs. Standard SSE-S3 (`AES256`) does not require read-back verification.
 
 ```toml
 [store]
 url = "s3://acme-seshi/prod"
-region = "us-east-2"   # No credentials block needed when using an ECS task role or EC2 instance profile
+region = "us-east-2"   # No credentials block needed when using an ECS task role, EKS Pod Identity, or EC2 instance profile
 ```
+
+**Minimal IAM identity policy for storing sessions (EC2 instance profile, ECS task role, or EKS Pod Identity role):**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::acme-seshi",
+      "Condition": {
+        "StringLike": { "s3:prefix": ["prod", "prod/*"] }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::acme-seshi/prod/*"
+    }
+  ]
+}
+```
+
+Add these actions when using optional features:
+- **Shared LanceDB search (`search.backend = "lance"`):** `s3:AbortMultipartUpload` and `s3:ListMultipartUploadParts` on the prefix, plus `s3:GetBucketLocation` on the bucket.
+- **SSE-KMS bucket encryption:** `kms:Decrypt` and `kms:GenerateDataKey` on the KMS key ARN.
+- **Purging object versions (`seshi sessions rm --purge` on versioned buckets):** `s3:ListBucketVersions` on the bucket and `s3:DeleteObjectVersion` on the prefix.
 
 #### Azure Blob Storage (`az://`)
 
@@ -352,7 +383,7 @@ The first policy whose scope matches an envelope reviews it.
 | `repos` | `[]` (all) | Glob patterns matching session `project`. Sessions without a project match only policies with an empty `repos` list. |
 | `on_failure` | `"drop"` | Behavior after retries are exhausted: `"drop"` (writes a `review_failed` drop record) or `"skip"` (stores with regex redaction only, recorded as `skipped`). |
 | `retries` | `3` | Retry attempts with backoff on failed calls or malformed responses (max `10`). |
-| `max_input_chars` | `100000` (`40000` for `typesafe` unless `long_context = true`) | Maximum record text per model call; longer envelopes are split on turn boundaries. |
+| `max_input_chars` | `100000` (`40000` for `typesafe` unless `long_context = true`, `400000` for `openrouter-decisions` with `langchain/raven-1`) | Maximum record text per model call; longer envelopes are split on turn boundaries. |
 | `drop_when` | `[]` (four built-in cases) | Plain-language drop criteria injected into the decision prompt alongside redactor `categories` ([model-review.md](model-review.md)). Cannot be combined with a custom decision `prompt` or `prompt_file`. |
 | `decision`, `redactor` | none | Step configurations (see below). |
 
@@ -360,17 +391,17 @@ The first policy whose scope matches an envelope reviews it.
 
 | Key | Default | Description |
 |---|---|---|
-| `provider` | `"anthropic"` (redactor inherits decision's) | `"anthropic"`, `"openai-compatible"`, or (for `decision` only) `"typesafe"`, `"openai-decisions"`, or `"gemini-decisions"` ([model-review.md](model-review.md)). `"bedrock"` and `"vertex"` are not built yet; use an OpenAI-compatible gateway instead. |
-| `model` | `claude-haiku-5-5` (`anthropic`), `jev-latest` (`typesafe`), `gpt-6-luna` (`openai-decisions`), `gemini-decision-2` (`gemini-decisions`) | Model identifier. Required for `openai-compatible`. |
-| `api_key` | none | Secret. Required for `anthropic`, `typesafe`, `openai-decisions`, `gemini-decisions`, and `openai-compatible` without a custom `base_url`. |
-| `base_url` | `https://api.anthropic.com`, `https://api.openai.com/v1`, `https://generativelanguage.googleapis.com/v1beta` | Custom proxy, OpenAI-compatible server, or local model URL. For `openai-compatible` and `openai-decisions`, include `/v1` (`/v1beta` for `gemini-decisions`); Seshi appends only `/chat/completions` or `/decisions`. |
+| `provider` | `"anthropic"` (redactor inherits decision's) | `"anthropic"`, `"openai-compatible"`, or (for `decision` only) `"typesafe"`, `"openai-decisions"`, `"gemini-decisions"`, or `"openrouter-decisions"` ([model-review.md](model-review.md)). `"bedrock"` and `"vertex"` are not built yet; use an OpenAI-compatible gateway instead. |
+| `model` | `claude-haiku-5-5` (`anthropic`), `jev-latest` (`typesafe`), `gpt-6-luna` (`openai-decisions`), `gemini-decision-2` (`gemini-decisions`), `langchain/raven-1` (`openrouter-decisions`) | Model identifier. Required for `openai-compatible`. |
+| `api_key` | none | Secret. Required for `anthropic`, `typesafe`, `openai-decisions`, `gemini-decisions`, `openrouter-decisions`, and `openai-compatible` without a custom `base_url`. |
+| `base_url` | `https://api.anthropic.com`, `https://api.openai.com/v1`, `https://generativelanguage.googleapis.com/v1beta`, `https://openrouter.ai/api/v1` | Custom proxy, OpenAI-compatible server, or local model URL. For `openai-compatible` and `openai-decisions`, include `/v1` (`/v1beta` for `gemini-decisions`, `/api/v1` for `openrouter-decisions`); Seshi appends only `/chat/completions` or `/decisions`. |
 | `prompt`, `prompt_file` | built-in prompt | Custom inline prompt or file path (re-read on every [reload](#reloading)). Specify at most one. |
 | `max_tokens` | `4096` (`decision`), `16000` (`redactor`) | Output token cap including reasoning tokens. Not used by decision models, which produce no text output. |
 | `effort` | model default | `anthropic` only: `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. |
 | `max_input_tokens` | `100000` | `anthropic` only (min `10000`): maximum input tokens per call including prompt and schema (keeps Haiku prompts within the 100k rate tier). Large requests are measured via Anthropic's free token-counting endpoint and split further if needed; an unsplittable field fails as `too_long`. |
 | `timeout` | `"60s"` (`"10s"` for decision models; `"30s"` for `typesafe` with `long_context = true`) | Per-call timeout. |
 | `long_context` | `false` | `decision` step with `typesafe` only: sends Jev's long-context header (262k tokens), keeping chunk size at `100000` characters. When `false`, Jev uses its faster 32k limit with `40000`-character chunks. |
-| `thresholds` | `typesafe`: `{ drop = 0.85, redact = 0.5 }`; `openai-decisions`: `{ drop = 0.91, redact = 0.9 }`; `gemini-decisions`: `{ drop = 0.75, redact = 0.5 }` | `decision` step with decision models only. Drops when drop score `>= drop`; otherwise redacts when flag or drop score `>= redact`; otherwise allows. Values in `(0, 1]` with `redact <= drop`; setting `drop` below the default `redact` lowers `redact` to match. |
+| `thresholds` | `typesafe`: `{ drop = 0.85, redact = 0.5 }`; `openai-decisions`: `{ drop = 0.91, redact = 0.9 }`; `gemini-decisions`: `{ drop = 0.75, redact = 0.5 }`; `openrouter-decisions`: `{ drop = 0.7, redact = 0.5 }` | `decision` step with decision models only. Drops when drop score `>= drop`; otherwise redacts when flag or drop score `>= redact`; otherwise allows. Values in `(0, 1]` with `redact <= drop`; setting `drop` below the default `redact` lowers `redact` to match. |
 
 The `redactor` step also accepts `categories` (`name`, `description`, `examples`) defining what to redact and the replacement marker (`[redacted:<name>]`). Built-in categories are `secret`, `personal`, and `customer-data`.
 
@@ -386,19 +417,21 @@ The `redactor` step also accepts `categories` (`name`, `description`, `examples`
 - When a laptop cannot find a policy's key (environment variable unset and no key saved via `seshi review key set <provider>`):
   - `true`: Blocks uploads until a key is set and displays `needs review key` in status.
   - `false`: Uploads with regex redaction only (recorded as `skipped`) and prints a warning in `seshi doctor`.
+- A step with an `api_key` and a plain `http://` `base_url` on another host sends the key and session records unencrypted. `seshi config check` and `seshi serve` (at startup and on each config reload) warn about it; nothing is refused. `localhost`, `*.localhost`, `127.0.0.0/8` and `::1` do not warn.
 - In a bucket's shared `config/seshi.toml`, a policy with a key may not specify a custom `base_url` outside its provider's official endpoint, preventing shared config from redirecting laptop keys. Configure custom gateways in each laptop's local `serverless.config` instead ([serverless.md](serverless.md#shared-settings)).
 
 ### `[[sources]]`
 
 Configures external ingestion sources beyond direct uploads. Every source requires a unique `id` (lowercase letters and digits separated by single `-`; `"upload"` is reserved) and `type`, and supports `enabled` (default `true`), `visibility`, `[sources.filter]` overrides, and `labels` (up to 32 key/value strings following [Labels](#labels) rules, overriding labels in ingested data). Each source writes as service account `svc:<id>`.
 
-The worker polls `datadog`, `cursor-cloud`, `claude-compliance`, and `s3` sources on their configured `interval` (`seshi sync status` lists active pollers); `otlp` sources are push-only. Unparseable items are logged under `sources/<id>/failed/` and inspected with `seshi sync failed <id>`.
+The worker polls `datadog`, `cursor-cloud`, `devin-cloud`, `claude-compliance`, and `s3` sources on their configured `interval` (`seshi sync status` lists active pollers); `otlp` sources are push-only. Unparseable items are logged under `sources/<id>/failed/` and inspected with `seshi sync failed <id>`.
 
 | `type` | Fields and defaults | Guide |
 |---|---|---|
 | `otlp` | `quiet_period` (`"10m"`): publishes sessions after spans stay quiet for this duration. Receives pushes at `POST /otlp/v1/traces` and `POST /otlp/v1/logs` authenticated with a service token for this source. | [otlp.md](otlp.md) |
 | `datadog` | `site` (`"datadoghq.com"`), `api_url` (overrides `https://api.<site>`; `https` or localhost `http`), `api_key`, `app_key` (secrets), `ml_app`, `tags` (`key:value`, all must match), `interval` (`"5m"`), `overlap` (`"10m"`), `lag` (`"2m"`), `backfill` (`"7d"`), `page_size` (`500`, max `5000`), `quiet_period` (`"10m"`). | [datadog.md](datadog.md) |
 | `cursor-cloud` | `api_key` (secret), `api_url` (overrides `https://api.cursor.com`; `https` or localhost `http`), `interval` (`"5m"`), `lookback` (`"25h"`), `max_streams` (`20`, max `60`), `usage` (`true`). | [cursor-cloud.md](cursor-cloud.md) |
+| `devin-cloud` | `token` (secret: a member's personal access token), `org_id` (the Devin organization to read), `api_url` (overrides `https://api.devin.ai`; `https` or localhost `http`), `interval` (`"5m"`), `lookback` (`"25h"`, first poll only), `max_sessions` (`20`, max `200`), `full_output` (`false`; `true` downloads full command output and edited files through a call outside Devin's published API). | [devin-cloud.md](devin-cloud.md) |
 | `claude-compliance` | `api_key` (secret: Compliance Access Key), `api_url` (overrides `https://api.anthropic.com`), `interval` (`"5m"`), `lookback` (`"30d"`), `product_surfaces` (`[]` = all), `organization_ids` (`[]` = all), `user_ids` (`[]` = all, max `10`), `max_sessions` (`50`, max `1000`). | [claude-compliance.md](claude-compliance.md) |
 | `s3` | `url`, `prefix`, `credentials` or `role` (`arn`, `external_id`), `region`, `endpoint`, `account_id`, `account_name`, `include` globs, `format` (`"auto"`), `ordered_keys` (`false`), `interval` (`"5m"`), `path`. | [s3-sync.md](s3-sync.md) |
 
@@ -534,7 +567,7 @@ The CLI stores user configuration at `~/.config/seshi/config.toml` (`$XDG_CONFIG
 server = "https://seshi.acme.internal"   # SESHI_SERVER
 user = "alice@acme.com"                  # SESHI_USER: username sent with the org key
 theme = "auto"                           # SESHI_THEME: auto, dark, or light
-keychain = true                          # SESHI_KEYCHAIN: false stores credentials in credentials.json
+# keychain = false                       # SESHI_KEYCHAIN: true opts in to the OS keychain
 
 [capture]
 enabled = true                           # SESHI_CAPTURE__ENABLED: global capture switch
@@ -607,7 +640,7 @@ Both the server and CLI config loaders skip internal runtime variables rather th
 
 - `SESHI_SESSION_ID`, `SESHI_AGENT`, `SESHI_NO_UPLOADER`: Capture runtime variables (Claude Code sets the first two for commands in captured sessions so `/session-capture` can identify the active session).
 - `SESHI_CONFIG`, `SESHI_MANAGED_CONFIG`, `SESHI_NO_SYSTEM_CONFIG` (`=1` skips `/etc/seshi/seshi.toml`, used by `seshi local`), `SESHI_LOCAL_DIR`, `SESHI_LOCAL_INSTANCE`.
-- `SESHI_TOKEN`: Ignored by the CLI for remote servers (which require keychain/login, except `seshi mcp`) and honored only when `SESHI_SERVER` points to a matching loopback URL (configured via `eval "$(seshi local env)"`).
+- `SESHI_TOKEN`: Ignored by the CLI for remote servers (which require stored login credentials, except `seshi mcp`) and honored only when `SESHI_SERVER` points to a matching loopback URL (configured via `eval "$(seshi local env)"`).
 
 ### Managed configuration (fleet rollout)
 
@@ -627,12 +660,14 @@ IT administrators can deploy organization-wide CLI defaults via a managed config
 
 On macOS and Linux, Seshi loads `managed.toml` only when owned by `root` (or the current user) and not writable by group or others, aborting with an error if the file exists but cannot be read. On Windows, Seshi does not check ACLs at read time; `seshi managed install` configures the directory as Administrators-owned and read-only for standard users. See [fleet.md](fleet.md).
 
-### Keychain and credential storage
+### Credential storage
 
-`seshi login --server <url>` writes `server` (and `--user` writes `user`) to `config.toml` while preserving all other entries. Credentials are never written to `config.toml`: they are stored in the OS keychain, or in `credentials.json` (mode `0600`) alongside the non-secret `logins.json` when no keychain is available ([cli.md](cli.md#signing-in)).
+`seshi login --server <url>` writes `server` (and `--user` writes `user`) to `config.toml` while preserving all other entries. Secrets are stored in a separate **plaintext** `credentials.json` beside `config.toml` by default, written with mode `0600` (owner read/write; on Windows, user-profile permissions apply). Protect backups accordingly. Keep `logins.json` private as well: the [login metadata](cli.md#signing-in) can include an IdP's client secret. Seshi withholds tool results that read either file under the `seshi` folder when redacting transcripts.
 
-- **Headless / CI environments:** Set `keychain = false` (`SESHI_KEYCHAIN=false`) to bypass the OS keychain and always use `credentials.json`. Run `seshi logout` before switching, because logins saved in the keychain cannot be read with `keychain = false` (commands warn until removed).
-- **macOS keychain prompt:** The first time a Seshi binary accesses a keychain item, macOS prompts *"seshi wants to use your confidential information stored in 'seshi'"*. Select **Always Allow** (clicking **Allow** authorizes only a single read). A running process caches read credentials for up to 15 minutes (or until `logins.json` changes). Because release binaries are ad-hoc signed, macOS prompts once again after upgrading Seshi; set `keychain = false` to avoid keychain prompts entirely.
+- **OS keychain opt-in:** Set `keychain = true` in `config.toml` or `SESHI_KEYCHAIN=true` to use the OS keychain instead, with `credentials.json` as fallback when the keychain cannot store a secret. Enabling it does not move existing file credentials into the keychain: sign in or set the key again to store it there. An existing file value takes precedence over a stale keychain copy. Renewing a sign-in with the keychain enabled can store the new session and refresh tokens there; returning to the default moves those tokens back to the file without replacing the device token. On macOS, each ad-hoc signed release can prompt again for each item; a running uploader caches reads for up to 15 minutes or until `logins.json` changes.
+- **Upgrading from keychain storage:** When `keychain` is unset, the CLI or uploader tries once to migrate each old keychain login—including split logins where only some secrets were in the keychain and a recorded session or device token is missing from the file. Bucket and review keys have no login record, so Seshi checks for each by name when first needed. macOS may prompt for access during migration. Seshi waits up to 3 seconds for keychain operations per account opening, keeps existing file values, and removes only entries it copied after syncing the credentials file, any updated login metadata, and their parent directory to disk (keeping originals if durability cannot be confirmed).
+- **Disabling keychain access completely:** Set explicit `keychain = false` or `SESHI_KEYCHAIN=false` on headless machines or CI runners to skip even this migration check. With keychain access disabled, `seshi logout` removes the login and its file credentials, cannot delete old keychain entries, and warns on stderr when entries may remain; log out with `SESHI_KEYCHAIN=true` before switching if you want Seshi to remove them without migrating.
+- **Recovery:** If reading a keychain entry is denied or times out, Seshi warns once and leaves the originals in place (if the uploader ran first, check its log). Run `seshi login`, `seshi init --serverless`, or `seshi review key set <provider>` again, or unlock the keychain and remove `keychain-migration.json` beside `config.toml` to retry pending moves (`keychain-migration.json` records attempts, not credentials). Keep `keychain-slots.json`: it maps names to new keychain entries so a delayed deletion cannot remove a replacement. If cleanup failed, inspect the `seshi` service in the OS keychain and remove only obsolete entries.
 
 ### Serverless mode
 
@@ -661,7 +696,7 @@ scope = "visible"
 | `owner` | `user`, else OS username | Owner directory (`owners/<owner>/`). Lowercased; names that cannot be used as directory names are hashed to `h-…`. Printed by `seshi whoami`. |
 | `config` | none | Path to a local server config (`seshi.toml`; supports `~`) layered over the bucket's shared `config/seshi.toml`. If it defines `[store].credentials`, those credentials are used for bucket access. |
 
-Bucket keys are stored in the keychain (or `credentials.json` when `keychain = false`) by `seshi init --serverless`; if absent, standard provider environment variables (`AWS_*`, `S3_*`, `R2_*`, `AZURE_STORAGE_*`, or GCP ADC) apply ([serverless.md](serverless.md#credentials)).
+Bucket keys are stored with the [CLI credentials](#credential-storage) (`credentials.json` by default, or the OS keychain if enabled) by `seshi init --serverless`; if absent, standard provider environment variables (`AWS_*`, `S3_*`, `R2_*`, `AZURE_STORAGE_*`, or GCP ADC) apply ([serverless.md](serverless.md#credentials)).
 
 Server settings in serverless mode merge in ascending order: built-in defaults < bucket `config/seshi.toml` < local `serverless.config` < `SESHI_*` env < `--set`. `[[sources]]` (including OTLP), `[auth]`, `[server]`, and `[worker]` are ignored in all layers.
 

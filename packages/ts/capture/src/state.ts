@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import type { ShippedPrefix } from "@seshi/model";
-import { readText, withLock, writePrivateFile } from "./files";
+import { readText, tryRealpath, withLock, writePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
-import type { DecideInput, PauseWindow } from "./rules";
+import type { DecideInput, Decision, PathRule, PauseWindow } from "./rules";
 
 export const STATE_SCHEMA = "seshi/capture-state/1";
 
@@ -30,6 +30,12 @@ export interface SessionState {
   agent: string;
   session_id: string;
   path?: string;
+  /** A session queued only by upload --in stays scoped on background retries. */
+  upload_folders?: string[];
+  /** Only a capture event later than this selection can lift its scope. */
+  upload_scoped_at?: string;
+  /** A pending scoped backfill can no longer establish that it is in bounds. */
+  upload_blocked?: true;
   cwd?: string;
   folders?: string[];
   /** How far into its transcript (`path`, the file `ino`) the agent's `folders` has read, in
@@ -131,10 +137,47 @@ export interface SessionState {
    * (`403 excluded`, no `entry`). Nothing more of it is sent, whatever later happens to its folder
    * or the list, until `seshi capture resend --session` asks. What was sent before stays. */
   excluded?: { at: string; message: string; entry?: string; from?: "server" | "config" };
+  /** The repo and checkout each folder was first read in (`placeKey`), by folder. A folder that no
+   * longer matches holds the session (`DecideInput.moved`). */
+  places?: Record<string, string>;
+  /** When a skipped session was first recorded, so it can still be held once its repo is gone. */
+  left_out?: string;
+  /** Folders a repo's or folder's own rule (`capture = false`) kept it out in (`Decision.denied`),
+   * as they read then, until a decision captures it. */
+  denied?: Record<string, Denial>;
+  /** When a `seshi upload` that skipped it recorded it. The uploader leaves it alone until a later
+   * `seshi upload`, a hook or the sweep finds it, so turning a rule off doesn't send an old
+   * backfill. */
+  backfill_skipped?: string;
+  /** When the sweep last found it in its agent's store, for a session with records and no local
+   * copy: forgotten after `KEPT_IN_STORE_MS` without. */
+  swept_at?: string;
   /** The last refusal. A permanent one waits until the transcript changes. */
   error?: { code: string; message: string; permanent: boolean; at: string; size?: number };
   next_attempt_at?: string;
   failures?: number;
+}
+
+/** A folder's `placeKey` when its rule kept a session out, and that `[[capture.paths]]` rule's
+ * path. */
+export interface Denial {
+  key: string;
+  path?: string;
+}
+
+/** Whether a denial still holds its session: the folder reads otherwise now (`now`), and its
+ * `[[capture.paths]]` rule is still in `paths`. */
+export function denialStands(
+  denial: Denial,
+  now: string | undefined,
+  paths: readonly PathRule[] | undefined,
+): boolean {
+  return (
+    now !== denial.key &&
+    (denial.path === undefined ||
+      paths === undefined ||
+      paths.some((rule) => rule.path === denial.path && !rule.capture))
+  );
 }
 
 export interface CaptureState {
@@ -157,6 +200,9 @@ export interface CaptureState {
     queued?: number;
     /** First pass that left work queued since the last empty queue. Absent on older state. */
     queued_since?: string;
+    /** Sessions held with something not yet uploaded, by key (`Decision.held`), as of the last
+     * run. */
+    held?: string[];
     /** Where uploads go: a server URL, or the local bucket. */
     target?: string;
     /** Passes in a row in which an upload failed for a reason worth retrying. */
@@ -165,6 +211,96 @@ export interface CaptureState {
     last_stale_check?: string;
   };
   problems?: { sign_in?: Problem; upload?: Problem };
+}
+
+/** How long a session with records and no local copy stays once a sweep that read its store stops
+ * finding it (`SessionState.swept_at`). */
+export const KEPT_IN_STORE_MS = 30 * 24 * 3600 * 1000;
+
+/** Which repo and checkout a folder is in, and where its links lead; none outside both. */
+export function placeKey(place: {
+  real?: string;
+  repo?: { root: string; id?: string };
+  checkoutFolders?: readonly { checkout: string }[];
+}): string | undefined {
+  const checkouts = [...new Set((place.checkoutFolders ?? []).map((f) => f.checkout))];
+  if (place.repo === undefined && checkouts.length === 0) return undefined;
+  return JSON.stringify([
+    place.repo?.root ?? null,
+    place.repo?.id ?? null,
+    checkouts,
+    place.real ?? null,
+  ]);
+}
+
+/** The repo a `placeKey` names: its root, else its first checkout's; null for none. */
+export function repoOfKey(key: string | undefined): string | null {
+  if (key === undefined) return null;
+  const [root, , checkouts] = JSON.parse(key) as [string | null, unknown, string[]];
+  return root ?? checkouts[0] ?? null;
+}
+
+/** Whether `key`, read now for `folder`, agrees with what `kept` recorded there: nothing
+ * recorded, or the same repo. */
+export function agreesWithKept(
+  kept: Record<string, string[]> | undefined,
+  folder: string | undefined,
+  key: string | undefined,
+): boolean {
+  const keys = folder === undefined ? undefined : kept?.[folder];
+  return !keys?.length || keys.includes(key ?? "");
+}
+
+/** Record `places` on `session`, keeping the first per folder. Whether anything changed. */
+export function keepPlaces(
+  session: SessionState,
+  places: Record<string, string> | undefined,
+): boolean {
+  const fresh = newPlaces(session, places);
+  if (fresh === undefined) return false;
+  session.places = { ...session.places, ...fresh };
+  return true;
+}
+
+/** Those of `places` whose folder `session` has nothing recorded for. */
+export function newPlaces(
+  session: Pick<SessionState, "places">,
+  places: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  const fresh = Object.entries(places ?? {}).filter(([f]) => session.places?.[f] === undefined);
+  return fresh.length > 0 ? Object.fromEntries(fresh) : undefined;
+}
+
+/** `places` less any reading for a folder `session`'s parent recorded as another repo, as
+ * `readingsToKeep` does: a subagent's hook can run after its folder changed. */
+export function placesAgreeing(
+  state: CaptureState,
+  session: SessionState,
+  places: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!places || session.parent_session_id === undefined) return places;
+  const above = keptPlaces(state, session.agent, undefined, session.parent_session_id);
+  const agree = Object.entries(places).filter(([f, k]) => agreesWithKept(above, f, k));
+  return agree.length > 0 ? Object.fromEntries(agree) : undefined;
+}
+
+/** What `session` and its parents recorded, by folder, each key once. */
+export function keptPlaces(
+  state: CaptureState | undefined,
+  agent: string,
+  session: Pick<SessionState, "places" | "parent_session_id"> | undefined,
+  parentId?: string,
+): Record<string, string[]> {
+  const kept: Record<string, string[]> = {};
+  const add = (places: Record<string, string> | undefined) => {
+    for (const [folder, key] of Object.entries(places ?? {})) {
+      kept[folder] ??= [];
+      if (!kept[folder].includes(key)) kept[folder].push(key);
+    }
+  };
+  add(session?.places);
+  if (state) for (const above of aboveOf(state, agent, session, parentId)) add(above.places);
+  return kept;
 }
 
 /** The state file cannot be read; nothing is captured until it is moved aside. */
@@ -184,6 +320,21 @@ export function emptyState(): CaptureState {
 
 export function sessionKey(agent: string, sessionId: string): string {
   return `${agent}:${sessionId}`;
+}
+
+/** Lifts `upload --in`'s scope from `session`: live rules decide it again. */
+export function clearUploadScope(session: SessionState): void {
+  delete session.upload_folders;
+  delete session.upload_scoped_at;
+  delete session.upload_blocked;
+}
+
+/** Whether `a` and `b` hold the same `upload --in` selection (or both none). */
+export function sameUploadScope(a: SessionState, b: SessionState): boolean {
+  return (
+    a.upload_scoped_at === b.upload_scoped_at &&
+    JSON.stringify(a.upload_folders) === JSON.stringify(b.upload_folders)
+  );
 }
 
 /** The session id an upload uses: the agent's own, or `<id>~<n>` after `n` retractions. */
@@ -291,6 +442,96 @@ export function markExcluded(
   session.excluded ??= { at, message: reason, entry: excluded.entry, from: excluded.from };
 }
 
+/** `decision`'s denial, to record, when its folder reads as `places` (the readings a session
+ * records) has it: one that reads otherwise is judged by another repo's rules. */
+export function denialOf(
+  decision: Pick<Decision, "denied">,
+  places: Record<string, string> | undefined,
+): Record<string, Denial> | undefined {
+  const denied = decision.denied;
+  const key = denied && places?.[denied.folder];
+  if (!denied || key === undefined) return undefined;
+  return { [denied.folder]: { key, ...(denied.path !== undefined ? { path: denied.path } : {}) } };
+}
+
+/** Record `decision` on `session`: its denial, or none once it captures. Whether that changed. */
+export function noteDenial(
+  session: SessionState,
+  decision: Pick<Decision, "capture" | "denied">,
+  places: Record<string, string> | undefined,
+): boolean {
+  if (decision.capture) {
+    if (session.denied === undefined) return false;
+    delete session.denied;
+    return true;
+  }
+  const denial = denialOf(decision, places);
+  if (!denial || Object.entries(denial).every(([f, d]) => sameDenial(session.denied?.[f], d))) {
+    return false;
+  }
+  addDenials(session, denial);
+  return true;
+}
+
+/** Record `denials` on `session`, over any it has for the same folders. */
+export function addDenials(session: SessionState, denials: Record<string, Denial>): void {
+  session.denied = { ...session.denied, ...denials };
+}
+
+/** Drop `session`'s denials a captured hook entry, its folders read as `places`, saw lifted: its
+ * folder still reads as the repo the rule was recorded in. One whose folder it did not read so
+ * (gone, another repo) stays: the hook judged it without the denial, still in the spool. */
+export function liftDenials(session: SessionState, places: Record<string, string> | undefined) {
+  if (session.denied === undefined) return;
+  const kept = Object.entries(session.denied).filter(([f, d]) => places?.[f] !== d.key);
+  if (kept.length > 0) session.denied = Object.fromEntries(kept);
+  else delete session.denied;
+}
+
+function sameDenial(a: Denial | undefined, b: Denial): boolean {
+  return a?.key === b.key && a.path === b.path;
+}
+
+/** Record a session `seshi upload` skipped. If a hook or the sweep recorded it meanwhile, theirs
+ * stays, with the backfill's exclusion and owner-only merged in. */
+export function recordBackfillSkip(state: CaptureState, skipped: SessionState): void {
+  const key = sessionKey(skipped.agent, skipped.session_id);
+  const there = state.sessions[key];
+  if (there === undefined) {
+    state.sessions[key] = skipped;
+    return;
+  }
+  if (skipped.excluded) there.excluded ??= skipped.excluded;
+  if (skipped.denied) addDenials(there, skipped.denied);
+  if (skipped.visibility === "owner" && !there.stored && !there.sent) there.visibility = "owner";
+}
+
+/** Backfill records of chats only in an agent's store, by key, with when each was made. */
+export function backfillSkips(state: CaptureState): Map<string, string> {
+  const skips = new Map<string, string>();
+  for (const [key, s] of Object.entries(state.sessions)) {
+    if (s.path === undefined && s.backfill_skipped !== undefined)
+      skips.set(key, s.backfill_skipped);
+  }
+  return skips;
+}
+
+/** Forget each of `before` whose agent's store `inStore` lists without it. One made again since
+ * stays: the listing may predate it. So does an excluded one, as the sweep keeps it: forgotten, a
+ * later run would judge it as new, and the listing leaves out a chat whose copy here is newer. */
+export function forgetBackfillsGone(
+  state: CaptureState,
+  before: ReadonlyMap<string, string>,
+  inStore: ReadonlyMap<string, ReadonlySet<string>>,
+): void {
+  for (const [key, at] of before) {
+    const session = state.sessions[key];
+    if (!session || session.path !== undefined || session.backfill_skipped !== at) continue;
+    if (session.retract === "pending" || session.excluded !== undefined) continue;
+    if (inStore.get(session.agent)?.has(session.session_id) === false) delete state.sessions[key];
+  }
+}
+
 /** Stop a session where it is (a pause, F9.5); one already stopped keeps its offset. */
 export function freeze(session: SessionState, at: string, offset: number): void {
   session.frozen ??= { at, offset };
@@ -301,10 +542,11 @@ export function sendLimit(session: Pick<SessionState, "frozen">, size: number): 
   return session.frozen ? Math.min(size, session.frozen.offset) : size;
 }
 
-/** What the decision function needs to know about a session from the state file: its toggle
- * (its own or a parent's) and when it was set, the pause in force, every pause recorded, and
- * where a pause stopped it or would stop it. Every caller of `decide` builds its input from
- * here, so hooks, the sweep, the uploader and the status line judge a session alike (F9.3). */
+/** What the decision function needs to know about a session from the state file: its exclusion,
+ * where it or a session above it was kept out, its toggle (its own or a parent's) and when it was
+ * set, the pause in force, every pause recorded, and where a pause stopped it or would stop it.
+ * Every caller of `decide` builds its input from here, so hooks, the sweep, the uploader and the
+ * status line judge a session alike (F9.3). */
 export function stateFacts(
   state: CaptureState,
   agent: string,
@@ -313,6 +555,9 @@ export function stateFacts(
   parentId?: string,
 ): Pick<
   DecideInput,
+  | "priorExclusion"
+  | "keptOut"
+  | "session"
   | "toggle"
   | "toggledAt"
   | "paused"
@@ -327,7 +572,24 @@ export function stateFacts(
   const paused = isPaused(state, now);
   const pauses = pauseWindows(state);
   const frozen = session?.frozen ?? inheritedFreeze(state, agent, session, parentId);
+  const keptOut = [
+    ...denialsOf(session),
+    ...aboveOf(state, agent, session, parentId)
+      .flatMap((above) => [
+        ...denialsOf(above),
+        // An excluded one keeps every record it is held through, as a release leaves it.
+        ...(above.excluded
+          ? Object.entries(keptPlaces(state, agent, above)).flatMap(([folder, keys]) =>
+              keys.map((key) => ({ folder, key })),
+            )
+          : []),
+      ])
+      .map((d) => ({ ...d, above: true as const })),
+  ];
   return {
+    ...(session?.excluded ? { priorExclusion: session.excluded.message } : {}),
+    ...(keptOut.length > 0 ? { keptOut } : {}),
+    ...(session ? { session: { agent: session.agent, session_id: session.session_id } } : {}),
     ...(holder?.toggle ? { toggle: holder.toggle } : {}),
     ...(holder?.toggled_at ? { toggledAt: holder.toggled_at } : {}),
     paused,
@@ -338,6 +600,30 @@ export function stateFacts(
     ...(pauses.length > 0 ? { pauses } : {}),
     ...((session?.parent_session_id ?? parentId) !== undefined ? { subagent: true } : {}),
   };
+}
+
+function denialsOf(session: SessionState | undefined): (Denial & { folder: string })[] {
+  return Object.entries(session?.denied ?? {}).map(([folder, d]) => ({ folder, ...d }));
+}
+
+/** The sessions above `session` (its parent, the parent's parent, …) the state knows. */
+export function aboveOf(
+  state: CaptureState,
+  agent: string,
+  session: Pick<SessionState, "parent_session_id"> | undefined,
+  parentId?: string,
+): SessionState[] {
+  const above: SessionState[] = [];
+  const seen = new Set<string>();
+  let parent = session?.parent_session_id ?? parentId;
+  while (parent !== undefined && !seen.has(parent)) {
+    seen.add(parent);
+    const at = state.sessions[sessionKey(agent, parent)];
+    if (!at) break;
+    above.push(at);
+    parent = at.parent_session_id;
+  }
+  return above;
 }
 
 /** The folders a session is judged by besides `cwd` (the one being judged, F9.5): every folder
@@ -359,13 +645,10 @@ export function otherFolders(
     ...(s?.cwd ? [s.cwd] : []),
   ];
   const all = new Set(foldersOf(session));
-  const visited = new Set<string>();
-  let parent = session?.parent_session_id ?? parentId;
-  while (state && parent !== undefined && !visited.has(parent)) {
-    visited.add(parent);
-    const above = state.sessions[sessionKey(agent, parent)];
-    for (const folder of foldersOf(above)) all.add(folder);
-    parent = above?.parent_session_id;
+  if (state) {
+    for (const above of aboveOf(state, agent, session, parentId)) {
+      for (const folder of foldersOf(above)) all.add(folder);
+    }
   }
   if (cwd !== undefined) all.delete(cwd);
   return [...all];
@@ -427,6 +710,38 @@ export function seenIn(session: SessionState, cwd: string): void {
   session.cwd = cwd;
 }
 
+type ToggleSession = Partial<
+  Pick<SessionState, "path" | "session_id" | "toggle" | "toggled_at" | "parent_session_id">
+>;
+
+/** pi and Oh My Pi can file one log under both names (`piAlias`): each one's other name. */
+export const PEER: ReadonlyMap<string, string> = new Map([
+  ["pi", "omp"],
+  ["omp", "pi"],
+]);
+
+/** The key a pi or Oh My Pi session has under the other name (`piAlias`). */
+export function aliasKey(agent: string, id: string): string | undefined {
+  const peer = PEER.get(agent);
+  return peer === undefined ? undefined : sessionKey(peer, id);
+}
+
+/** A shared pi log can be filed under the hook's name and the sweep's
+ * name. Only the same session *and* file share capture decisions. */
+export function piAlias(
+  state: CaptureState,
+  agent: string,
+  session: ToggleSession | undefined,
+): SessionState | undefined {
+  const key = session?.session_id ? aliasKey(agent, session.session_id) : undefined;
+  if (!key || !session?.path) return undefined;
+  const other = state.sessions[key];
+  if (!other?.path) return undefined;
+  if (session.path === other.path) return other;
+  const real = tryRealpath(session.path);
+  return real !== undefined && real === tryRealpath(other.path) ? other : undefined;
+}
+
 /** The toggle that applies to a session: its own, else its parent's, and so on up (F9.5). A
  * subagent's transcript is part of the session that started it (the parent's task prompt, its
  * tool output), so turning the parent off covers it; its own toggle, when it has one, wins.
@@ -434,7 +749,7 @@ export function seenIn(session: SessionState, cwd: string): void {
 export function sessionToggle(
   state: CaptureState,
   agent: string,
-  session: Pick<SessionState, "toggle" | "parent_session_id"> | undefined,
+  session: ToggleSession | undefined,
   parentId?: string,
 ): Toggle | undefined {
   return toggleHolder(state, agent, session, parentId)?.toggle;
@@ -471,15 +786,19 @@ function frozenParent(
 function toggleHolder(
   state: CaptureState,
   agent: string,
-  session: Pick<SessionState, "toggle" | "toggled_at" | "parent_session_id"> | undefined,
+  session: ToggleSession | undefined,
   parentId?: string,
 ): Pick<SessionState, "toggle" | "toggled_at"> | undefined {
+  const alias = piAlias(state, agent, session);
+  if (alias?.toggle === "off") return alias;
   if (session?.toggle) return session;
   const seen = new Set<string>();
   let parent = session?.parent_session_id ?? parentId;
   while (parent !== undefined && !seen.has(parent)) {
     seen.add(parent);
     const above = state.sessions[sessionKey(agent, parent)];
+    const other = piAlias(state, agent, above);
+    if (other?.toggle === "off") return other;
     if (above?.toggle) return above;
     parent = above?.parent_session_id;
   }
