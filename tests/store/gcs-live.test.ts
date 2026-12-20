@@ -22,6 +22,8 @@ import {
   FetchGcsClient,
   GcsStore,
   getBytes,
+  gunzipJson,
+  gzipJsonDeterministic,
   openStore,
   PreconditionFailed,
   publishObject,
@@ -138,13 +140,15 @@ describe.skipIf(!configured)("Google Cloud Storage against a live endpoint", () 
 
   it("publishes and replaces, verifying by reading back (a generation is not an MD5)", async () => {
     const s = store("publish");
-    const json = "application/json";
-    expect(await publishObject(s, "t/x.json", enc('{"trace":1}'), json)).toBe("written");
-    expect(await publishObject(s, "t/x.json", enc('{"trace":1}'), json)).toBe("exists");
-    expect(await publishObject(s, "t/x.json", enc('{"trace":2}'), json, "replace")).toBe("written");
-    expect(new TextDecoder().decode((await getBytes(s, "t/x.json")) as Uint8Array)).toBe(
-      '{"trace":2}',
-    );
+    // Trace objects are gzip: every write is stamped in the gzip header, so the bytes read back
+    // differ from the body and only the JSON is compared.
+    const gz = (trace: number) => gzipJsonDeterministic({ trace });
+    const outcome = async (body: Uint8Array, mode?: "replace") =>
+      (await publishObject(s, "t/x.json.gz", body, "application/gzip", mode)).outcome;
+    expect(await outcome(gz(1))).toBe("written");
+    expect(await outcome(gz(1))).toBe("exists");
+    expect(await outcome(gz(2), "replace")).toBe("written");
+    expect(gunzipJson((await getBytes(s, "t/x.json.gz")) as Uint8Array)).toEqual({ trace: 2 });
   });
 
   it("ingests, dedupes, replaces, tails the change feed and tombstones", async () => {
