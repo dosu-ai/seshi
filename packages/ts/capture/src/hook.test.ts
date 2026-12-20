@@ -967,9 +967,13 @@ describe("the status line's words (B1.6)", () => {
     ]);
   });
 
-  it("does not infer a wait from an older uploader's last run or a drained queue", () => {
+  it("dates an older uploader's backlog by its last run, and ignores a drained queue", () => {
     const state = emptyState();
     state.uploader = { queued: 2, last_run: old };
+    expect(statusLine({ state, decision, now, spool }).problems).toEqual([
+      { text: "3 queued", kind: "progress" },
+    ]);
+    state.uploader = { queued: 2, last_run: fresh };
     expect(statusLine({ state, decision, now, spool }).problems).toEqual([]);
     state.uploader = { queued: 0, queued_since: old };
     expect(statusLine({ state, decision, now, spool }).problems).toEqual([]);

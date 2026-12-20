@@ -40,7 +40,9 @@ export function statusLine(input: StatusLineInput): StatusLine {
   if (session?.retract === "failed") problems.push({ text: "retraction refused", kind: "error" });
   const cutoff = now.getTime() - QUEUE_DELAY_MS;
   const queued = state.uploader?.queued ?? 0;
-  const since = state.uploader?.queued_since;
+  // State from before queued_since: the last run that wrote the count dates it, so a backlog
+  // left by an uploader that is not running still shows.
+  const since = state.uploader?.queued_since ?? state.uploader?.last_run;
   if (
     (spool.count > 0 && spool.oldestMs !== undefined && spool.oldestMs <= cutoff) ||
     (queued > 0 && since && Date.parse(since) <= cutoff)

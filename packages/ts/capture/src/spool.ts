@@ -105,6 +105,16 @@ export function readSpool(paths: CapturePaths): { items: SpoolItem[]; unreadable
   return { items, unreadable };
 }
 
+/** When appendSpool wrote a work entry, from its name; undefined for a wake (no work) or a
+ * name it did not write. */
+export function spoolEntryMs(name: string): number | undefined {
+  if (name.endsWith(NO_WORK_SUFFIX)) return undefined;
+  const stamp = SPOOL_STAMP.exec(name);
+  return stamp ? Number(stamp[1]) : undefined;
+}
+
+const SPOOL_STAMP = new RegExp(`^(\\d{${TIME_WIDTH}})-`);
+
 export interface SpoolSummary {
   count: number;
   oldestMs?: number;
@@ -123,10 +133,8 @@ export function spoolSummary(paths: CapturePaths): SpoolSummary {
   for (const name of names) {
     if (!name.endsWith(".json") || name.endsWith(NO_WORK_SUFFIX) || name.startsWith(".")) continue;
     summary.count++;
-    if (name[TIME_WIDTH] !== "-") continue;
-    const prefix = name.slice(0, TIME_WIDTH);
-    if (!/^\d+$/.test(prefix)) continue;
-    const ms = Number(prefix);
+    const ms = spoolEntryMs(name);
+    if (ms === undefined) continue;
     if (summary.oldestMs === undefined || ms < summary.oldestMs) summary.oldestMs = ms;
   }
   return summary;
