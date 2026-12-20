@@ -358,6 +358,99 @@ describe("assembleSpanParts", () => {
     expect((records[2] as { llm_call?: string }).llm_call).toBe("server");
   });
 
+  it("joins a reply logged apart to the last request before it in its scope, whatever is between", () => {
+    const main = { reply_scope: "main#turn1" };
+    const tool = (id: string) => ({
+      tool: { name: "bash", call_id: id, args: "{}", result: "ok" },
+    });
+    const { records, llm_calls } = assemble([
+      // Answered by a tool call alone, so the next request leaves it without a reply.
+      part("r1", 0, 1, { ...main, llm_call: { ...usage(1), id: "c1" } }),
+      part("t1", 2, 3, tool("t1")),
+      part("r2", 4, 5, { ...main, llm_call: { ...usage(2), id: "c2" } }),
+      // Another agent's request and tool call, logged before r2's reply.
+      part("sub", 5, 6, { reply_scope: "sub#turn1", llm_call: { ...usage(4), id: "c3" } }),
+      part("t2", 6, 6, tool("t2")),
+      part("a2", 7, 7, { ...main, output: [said("done", 7)] }),
+      // A second reply to an answered request, and one in a turn with no request, join nothing.
+      part("a2b", 8, 8, { ...main, output: [said("again", 8)] }),
+      part("a3", 9, 9, { reply_scope: "main#turn2", output: [said("later", 9)] }),
+      // Logged at the same instant, and received in the other order: the request came first.
+      part("a4", 11, 11, { reply_scope: "main#turn3", output: [said("tied", 11)] }),
+      part("r4", 10, 11, { reply_scope: "main#turn3", llm_call: { ...usage(8), id: "c4" } }),
+    ]);
+    expect(llm_calls.map((c) => [c.id, c.usage?.input_tokens])).toEqual([
+      ["c2", 2],
+      ["c4", 8],
+    ]);
+    const callOf = (content: string) =>
+      (records.find((r) => "content" in r && r.content === content) as { llm_call?: string })
+        ?.llm_call;
+    expect(["done", "again", "later", "tied"].map(callOf)).toEqual([
+      "c2",
+      undefined,
+      undefined,
+      "c4",
+    ]);
+  });
+
+  it("joins a tool call under a reply scope to the last request before it, answered or not", () => {
+    const main = { reply_scope: "main#turn1" };
+    const tool = (id: string, scope = main) => ({
+      ...scope,
+      tool: { name: "bash", call_id: id, args: "{}", result: "ok" },
+    });
+    const { records, llm_calls } = assemble([
+      // Answered by two tool calls alone.
+      part("r1", 0, 1, { ...main, llm_call: { ...usage(1), id: "c1" } }),
+      part("t1", 2, 3, tool("t1")),
+      part("t2", 2, 3, tool("t2")),
+      // Answered by a reply, then a tool call.
+      part("r2", 4, 5, { ...main, llm_call: { ...usage(2), id: "c2" } }),
+      part("a2", 6, 6, { ...main, output: [said("on it", 6)] }),
+      part("t3", 7, 8, tool("t3")),
+      // Another scope's call, and one with no scope, are no request's here.
+      part("t4", 9, 9, tool("t4", { reply_scope: "sub#turn1" })),
+      part("t5", 10, 10, tool("t5", {} as typeof main)),
+    ]);
+    expect(llm_calls.map((c) => [c.id, c.usage?.input_tokens])).toEqual([
+      ["c1", 1],
+      ["c2", 2],
+    ]);
+    const madeBy = (id: string) =>
+      (
+        records.find((r) => "tool_calls" in r && r.tool_calls?.[0]?.id === id) as {
+          llm_call?: string;
+        }
+      )?.llm_call;
+    expect(["t1", "t2", "t3", "t4", "t5"].map(madeBy)).toEqual([
+      "c1",
+      "c1",
+      "c2",
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("closes a reply scope at a turn's start: no reply after it answers a request before it", () => {
+    const scope = { reply_scope: "main#" };
+    const { records, llm_calls } = assemble([
+      part("r1", 0, 1, { ...scope, llm_call: { ...usage(1), id: "c1" } }),
+      // The next turn's prompt, whose request was not logged.
+      part("p2", 2, 2, { ...scope, input: [user("next", 2)] }),
+      part("a2", 4, 4, { ...scope, output: [said("lost", 4)] }),
+      // A prompt and its request logged at one instant: the prompt came first.
+      part("r3", 5, 6, { ...scope, llm_call: { ...usage(3), id: "c3" } }),
+      part("p3", 6, 6, { ...scope, input: [user("third", 6)] }),
+      part("a3", 7, 7, { ...scope, output: [said("found", 7)] }),
+    ]);
+    expect(llm_calls.map((c) => c.id)).toEqual(["c3"]);
+    const callOf = (content: string) =>
+      (records.find((r) => "content" in r && r.content === content) as { llm_call?: string })
+        ?.llm_call;
+    expect(["lost", "found"].map(callOf)).toEqual([undefined, "c3"]);
+  });
+
   it("keeps a history per thread", () => {
     const { records } = assemble([
       part("a", 0, 1, { thread: "one", input: [user("go")], output: [said("ok1", 1)] }),
