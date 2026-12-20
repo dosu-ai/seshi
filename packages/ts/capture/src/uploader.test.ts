@@ -3302,6 +3302,118 @@ describe("retraction (F9.7)", () => {
     expect(session().retract).toBeUndefined();
   });
 
+  it("sends nothing of an Oh My Pi subagent whose parent, filed only as pi's, is turned off just before its first upload", async () => {
+    writeFileSync(transcript("root"), line("one", "root") + line("two", "root"));
+    const kid = `${JSON.stringify({ id: "kid", cwd: dir, parent: "root" })}\n`;
+    writeFileSync(transcript("kid"), kid + line("two", "kid"));
+    const pi: CaptureAgent = { ...agent, name: "pi", sweep: [], locate: (id) => transcript(id) };
+    // `capture off --session root --agent pi` lands after every check but the last, the one in
+    // the state's lock: nothing in the state names its parent as omp's, and its log names it by
+    // id only, so only pi's record of the parent's log tells it is off.
+    let toggled = false;
+    const omp: CaptureAgent = {
+      ...pi,
+      name: "omp",
+      identify: (path, head) => {
+        if (!toggled && new Error().stack?.includes("whyNotSessionTranscript")) {
+          toggled = true;
+          const state = readState(paths);
+          (state.sessions["pi:root"] as SessionState).toggle = "off";
+          writeFileSync(paths.state, JSON.stringify(state));
+        }
+        return agent.identify(path, head);
+      },
+    };
+    await updateState(paths, (s) => {
+      s.sessions["pi:root"] = {
+        agent: "pi",
+        session_id: "root",
+        first_seen: "x",
+        path: transcript("root"),
+      };
+      s.sessions["omp:kid"] = {
+        agent: "omp",
+        session_id: "kid",
+        first_seen: "x",
+        cwd: dir,
+        path: transcript("kid"),
+        parent_session_id: "root",
+      };
+    });
+    await uploader({ agents: [omp, pi] }).pass();
+    expect(toggled).toBe(true);
+    expect(server.uploads).toHaveLength(0);
+    expect(readState(paths).sessions["omp:kid"]?.sent).toBeUndefined();
+  });
+
+  it("finds in the state's lock every parent the check before it found", async () => {
+    // Its parent is in no record and named by id: found only by looking, which the lock's check
+    // does not. `capture off` of the session above it lands just before that check.
+    const header = (id: string, parent?: string) =>
+      `${JSON.stringify({ id, cwd: dir, ...(parent ? { parent } : {}) })}\n`;
+    writeFileSync(transcript("root"), header("root") + line("two", "root"));
+    writeFileSync(transcript("mid"), header("mid", "root") + line("two", "mid"));
+    writeFileSync(transcript("kid"), header("kid", "mid") + line("two", "kid"));
+    let toggled = false;
+    const omp: CaptureAgent = {
+      ...agent,
+      name: "omp",
+      sweep: [],
+      locate: (id) => transcript(id),
+      identify: (path, head) => {
+        if (!toggled && new Error().stack?.includes("whyNotSessionTranscript")) {
+          toggled = true;
+          const state = readState(paths);
+          (state.sessions["omp:root"] as SessionState).toggle = "off";
+          writeFileSync(paths.state, JSON.stringify(state));
+        }
+        return agent.identify(path, head);
+      },
+    };
+    await updateState(paths, (s) => {
+      s.sessions["omp:root"] = {
+        agent: "omp",
+        session_id: "root",
+        first_seen: "x",
+        path: transcript("root"),
+        stored: true,
+        file_offset: statSync(transcript("root")).size,
+      };
+      s.sessions["omp:kid"] = {
+        agent: "omp",
+        session_id: "kid",
+        first_seen: "x",
+        cwd: dir,
+        path: transcript("kid"),
+        parent_session_id: "mid",
+      };
+    });
+    await uploader({ agents: [omp] }).pass();
+    expect(toggled).toBe(true);
+    expect(server.uploads).toHaveLength(0);
+  });
+
+  it("counts no Oh My Pi subagent as queued while its parent's log cannot be read", async () => {
+    // Its parent's log, nothing written in it yet: the subagent waits, and is not queued.
+    writeFileSync(transcript("root"), "");
+    const kid = `${JSON.stringify({ id: "kid", cwd: dir, parent: "root" })}\n`;
+    writeFileSync(transcript("kid"), kid + line("two", "kid"));
+    const omp: CaptureAgent = { ...agent, name: "omp", sweep: [], locate: (id) => transcript(id) };
+    await updateState(paths, (s) => {
+      s.sessions["omp:kid"] = {
+        agent: "omp",
+        session_id: "kid",
+        first_seen: "x",
+        cwd: dir,
+        path: transcript("kid"),
+        parent_session_id: "root",
+      };
+    });
+    const summary = await uploader({ agents: [omp] }).pass();
+    expect(server.uploads).toHaveLength(0);
+    expect(summary.queued).toBe(0);
+  });
+
   it("keeps no subagent reading that disagrees with its parent's earlier one", async () => {
     mkdirSync(join(dir, ".git"));
     const recorded = placeKey(placeOf(dir)) as string;
@@ -4008,6 +4120,39 @@ describe("resending stale sessions (X4.9)", () => {
     });
     await uploader().pass();
     expect(rebuilds()).toHaveLength(0);
+  });
+
+  it("marks a stale Oh My Pi subagent while its parent's log cannot be read, and holds it", async () => {
+    // No log is read in the state's lock: the resend waits, as any upload of it does.
+    writeFileSync(transcript("root"), "");
+    const kid = `${JSON.stringify({ id: "kid", cwd: dir, parent: "root" })}\n`;
+    writeFileSync(transcript("kid"), kid + line("two", "kid"));
+    const omp: CaptureAgent = { ...agent, name: "omp", sweep: [], locate: (id) => transcript(id) };
+    await updateState(paths, (s) => {
+      s.sessions["omp:root"] = {
+        agent: "omp",
+        session_id: "root",
+        first_seen: "x",
+        path: transcript("root"),
+      };
+      s.sessions["omp:kid"] = {
+        agent: "omp",
+        session_id: "kid",
+        first_seen: "x",
+        cwd: dir,
+        path: transcript("kid"),
+        parent_session_id: "root",
+        stored: true,
+        sent: true,
+        secret: "s",
+        file_offset: statSync(transcript("kid")).size,
+      };
+    });
+    server.staleList = [{ format: "claude-code", session_id: "kid", current: "2" }];
+    await uploader({ agents: [omp] }).pass();
+    expect(readState(paths).sessions["omp:kid"]?.rebuild).toMatchObject({ for: "2" });
+    await uploader({ agents: [omp] }).pass();
+    expect(server.uploads).toHaveLength(0);
   });
 
   it("does not ask before anything was stored, and asks again later after a failure", async () => {

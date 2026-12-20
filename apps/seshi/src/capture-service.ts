@@ -38,6 +38,9 @@ export const CARRIED_ENV = [
   "PI_CODING_AGENT_SESSION_DIR",
   "DEVIN_SESSIONS_DIR",
   "OPENCODE_DB",
+  "PI_CONFIG_DIR",
+  "OMP_PROFILE",
+  "PI_PROFILE",
   "GROK_HOME",
 ] as const;
 const XDG_ONLY = new Set(["XDG_STATE_HOME", "XDG_CONFIG_HOME"]);
@@ -50,7 +53,8 @@ export function carriedEnvironment(
   if (platform === "win32") return carried;
   for (const name of CARRIED_ENV) {
     const value = env[name];
-    if (value) carried[name] = value;
+    // An empty `OMP_PROFILE` still says something: Oh My Pi's default profile, over `PI_PROFILE`.
+    if (value || (value === "" && name === "OMP_PROFILE")) carried[name] = value;
   }
   return carried;
 }

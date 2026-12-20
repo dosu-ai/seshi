@@ -18,7 +18,7 @@ import {
   freeze,
   historyFacts,
   historyGap,
-  identifySafely,
+  identifyFile,
   isIn,
   keepHistory,
   keepPlaces,
@@ -470,18 +470,11 @@ async function upload(
     if (files.length === 0)
       outcomes.push({ path: given, result: "skipped", reason: "no transcript there" });
     for (const path of files) {
-      const head = readHead(path);
-      let found: Candidate | undefined;
-      for (const agent of agents) {
-        const info = identifySafely(agent, path, head);
-        if (info) {
-          const activeMs = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? now.getTime();
-          found = { path, agent, info, activeMs, named: true };
-          break;
-        }
-      }
-      if (found) candidates.push(found);
-      else
+      const found = identifyFile(agents, path, readHead(path), host);
+      if (found) {
+        const activeMs = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? now.getTime();
+        candidates.push({ path, ...found, activeMs, named: true });
+      } else
         outcomes.push({
           path,
           result: "skipped",

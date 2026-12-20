@@ -88,6 +88,19 @@ describe("where capture keeps its files (F9.1)", () => {
 });
 
 describe("the state file (F9.5)", () => {
+  it("only shares pi off decisions when both session and file match", () => {
+    const st = emptyState();
+    const entry = { agent: "pi", session_id: "one", first_seen: "", path: join(dir, "one") };
+    st.sessions["pi:one"] = { ...entry, toggle: "off" };
+    const other = { ...entry, agent: "omp" };
+    expect(stateFacts(st, "omp", other, new Date()).toggle).toBe("off");
+    expect(
+      stateFacts(st, "omp", { ...other, path: join(dir, "two") }, new Date()).toggle,
+    ).toBeUndefined();
+    expect(
+      stateFacts(st, "omp", { ...other, session_id: "two" }, new Date()).toggle,
+    ).toBeUndefined();
+  });
   it("is empty until written, then private", async () => {
     expect(readState(paths)).toEqual(emptyState());
     await updateState(paths, (s) => {

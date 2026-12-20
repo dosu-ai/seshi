@@ -3,7 +3,9 @@ import {
   type CapturePaths,
   captureRules,
   decide,
-  identifySafely,
+  heldOr,
+  identifyFiled,
+  judgedBy,
   placeOf,
   readHead,
   readSpool,
@@ -75,7 +77,7 @@ function agentInfo(agent: CaptureAgent, host: CaptureHost): AgentInfo {
     format: agent.format,
     encoding: agent.encoding,
     chunkable: agent.chunkable,
-    identify: (path) => identifySafely(agent, path, readHead(path))?.session_id,
+    identify: (path) => identifyFiled(agent, path, readHead(path), host)?.session_id,
     ...(agent.locate ? { locate: (id: string) => agent.locate?.(id, host) } : {}),
     ...(agent.compose ? { uploaded: (id: string) => agent.compose?.path(id, host) } : {}),
     ...(agent.redactToolCalls ? { redactToolCalls: agent.redactToolCalls } : {}),
@@ -138,7 +140,8 @@ function uploaderRules(paths: CapturePaths, server: string | undefined): Redacti
 export async function realDeps(ctx: CommandContext, options: RealDepsOptions): Promise<DoctorDeps> {
   const host = options.host ?? hostOf(ctx);
   const { paths } = options;
-  const agents = new Map((await allCaptureAgents()).map((a) => [a.name, agentInfo(a, host)]));
+  const loaded = new Map((await allCaptureAgents()).map((a) => [a.name, a]));
+  const agents = new Map([...loaded].map(([name, a]) => [name, agentInfo(a, host)]));
   const snapshot = await captureRules(host, paths);
   const formats = buildFormats(await ctx.integrations());
   const cwd = options.cwd ?? process.cwd();
@@ -155,18 +158,35 @@ export async function realDeps(ctx: CommandContext, options: RealDepsOptions): P
   return {
     now: () => new Date(),
     state: () => readState(paths),
-    judge: (state, agent, entry) => {
-      const folder = entry?.cwd ?? (entry ? undefined : cwd);
-      const { read: _, ...where } = sessionPlaces(state, agent, entry, folder);
-      return decide(
+    judge: (state, agent, id, entry) => {
+      const capture = loaded.get(agent);
+      // Explore judges every recent session: logs are looked for only for one the state lacks.
+      const {
+        state: view,
+        session: subject,
+        held,
+      } = capture
+        ? judgedBy(
+            capture,
+            host,
+            state,
+            entry,
+            entry ?? { agent, session_id: id, first_seen: "" },
+            { locate: entry === undefined },
+          )
+        : { state, session: entry, held: false };
+      const folder = subject?.cwd ?? (entry ? undefined : cwd);
+      const { read: _, ...where } = sessionPlaces(view, agent, subject, folder);
+      const decision = decide(
         {
           rules: snapshot.rules,
           ...(snapshot.error ? { rulesError: snapshot.error } : {}),
           ...where,
-          ...stateFacts(state, agent, entry, new Date()),
+          ...stateFacts(view, agent, subject, new Date()),
         },
         host.platform,
       );
+      return heldOr(decision, held);
     },
     // What a hook would leave out for the session, resolved as a hook does (with this
     // environment): the CLI config's labels and the repo's, limits included.

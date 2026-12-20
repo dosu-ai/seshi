@@ -40,6 +40,7 @@ Format = Literal[
     "grok",
     "opencode",
     "pi",
+    "omp",
     "gemini-cli",
     "atif",
     "datadog-trajectory",

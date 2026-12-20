@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { ShippedPrefix } from "@seshi/model";
-import { readText, withLock, writePrivateFile } from "./files";
+import { readText, tryRealpath, withLock, writePrivateFile } from "./files";
 import type { CapturePaths } from "./paths";
 import type { DecideInput, Decision, PathRule, PauseWindow } from "./rules";
 
@@ -708,6 +708,38 @@ export function seenIn(session: SessionState, cwd: string): void {
   session.cwd = cwd;
 }
 
+type ToggleSession = Partial<
+  Pick<SessionState, "path" | "session_id" | "toggle" | "toggled_at" | "parent_session_id">
+>;
+
+/** pi and Oh My Pi can file one log under both names (`piAlias`): each one's other name. */
+export const PEER: ReadonlyMap<string, string> = new Map([
+  ["pi", "omp"],
+  ["omp", "pi"],
+]);
+
+/** The key a pi or Oh My Pi session has under the other name (`piAlias`). */
+export function aliasKey(agent: string, id: string): string | undefined {
+  const peer = PEER.get(agent);
+  return peer === undefined ? undefined : sessionKey(peer, id);
+}
+
+/** A shared pi log can be filed under the hook's name and the sweep's
+ * name. Only the same session *and* file share capture decisions. */
+export function piAlias(
+  state: CaptureState,
+  agent: string,
+  session: ToggleSession | undefined,
+): SessionState | undefined {
+  const key = session?.session_id ? aliasKey(agent, session.session_id) : undefined;
+  if (!key || !session?.path) return undefined;
+  const other = state.sessions[key];
+  if (!other?.path) return undefined;
+  if (session.path === other.path) return other;
+  const real = tryRealpath(session.path);
+  return real !== undefined && real === tryRealpath(other.path) ? other : undefined;
+}
+
 /** The toggle that applies to a session: its own, else its parent's, and so on up (F9.5). A
  * subagent's transcript is part of the session that started it (the parent's task prompt, its
  * tool output), so turning the parent off covers it; its own toggle, when it has one, wins.
@@ -715,7 +747,7 @@ export function seenIn(session: SessionState, cwd: string): void {
 export function sessionToggle(
   state: CaptureState,
   agent: string,
-  session: Pick<SessionState, "toggle" | "parent_session_id"> | undefined,
+  session: ToggleSession | undefined,
   parentId?: string,
 ): Toggle | undefined {
   return toggleHolder(state, agent, session, parentId)?.toggle;
@@ -752,15 +784,19 @@ function frozenParent(
 function toggleHolder(
   state: CaptureState,
   agent: string,
-  session: Pick<SessionState, "toggle" | "toggled_at" | "parent_session_id"> | undefined,
+  session: ToggleSession | undefined,
   parentId?: string,
 ): Pick<SessionState, "toggle" | "toggled_at"> | undefined {
+  const alias = piAlias(state, agent, session);
+  if (alias?.toggle === "off") return alias;
   if (session?.toggle) return session;
   const seen = new Set<string>();
   let parent = session?.parent_session_id ?? parentId;
   while (parent !== undefined && !seen.has(parent)) {
     seen.add(parent);
     const above = state.sessions[sessionKey(agent, parent)];
+    const other = piAlias(state, agent, above);
+    if (other?.toggle === "off") return other;
     if (above?.toggle) return above;
     parent = above?.parent_session_id;
   }

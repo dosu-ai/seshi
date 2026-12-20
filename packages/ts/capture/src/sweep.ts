@@ -13,6 +13,7 @@ import {
   type TranscriptInfo,
 } from "@seshi/kit";
 import { readText, writePrivateFile } from "./files";
+import { within } from "./rules";
 
 // Moved to `@seshi/kit` for integrations; still exported here for seshi's own callers.
 export { FIRST_LINE_BYTES, HEAD_BYTES, readHead };
@@ -47,12 +48,54 @@ export function identifySafely(
   agent: CaptureAgent,
   path: string,
   head: string,
+  host?: CaptureHost,
 ): TranscriptInfo | null {
   try {
-    return agent.identify(path, head);
+    return agent.identify(path, head, host);
   } catch {
     return null;
   }
+}
+
+/** Which session a file filed as `agent`'s is (`CaptureAgent.identifyFiled`); null for one it
+ * cannot read. */
+export function identifyFiled(
+  agent: CaptureAgent,
+  path: string,
+  head: string,
+  host?: CaptureHost,
+): TranscriptInfo | null {
+  if (!agent.identifyFiled) return identifySafely(agent, path, head, host);
+  try {
+    return agent.identifyFiled(path, head);
+  } catch {
+    return null;
+  }
+}
+
+/** What a file is, of `agents`, as their sweeps would file it: when more than one identifies it
+ * (pi's and Oh My Pi's share a format), the one whose sweep folder holds it and does not leave it
+ * to another there; else the first. */
+export function identifyFile(
+  agents: readonly CaptureAgent[],
+  path: string,
+  head: string,
+  host: CaptureHost,
+): { agent: CaptureAgent; info: TranscriptInfo } | undefined {
+  const holds = (agent: CaptureAgent) =>
+    agent.sweep.some(
+      (at) => within(path, sweepRoot(at, host), host.platform) && !at.leaves?.(path, head, host),
+    );
+  let first: { agent: CaptureAgent; info: TranscriptInfo } | undefined;
+  for (const agent of agents) {
+    // Past the first that identifies it, only one whose sweep folder holds it changes the answer.
+    if (first && !holds(agent)) continue;
+    const info = identifySafely(agent, path, head, host);
+    if (!info) continue;
+    if (first || holds(agent)) return { agent, info };
+    first = { agent, info };
+  }
+  return first;
 }
 
 export function sweepRoot(path: SweepPath, host: CaptureHost): string {
@@ -74,11 +117,12 @@ export function transcriptFiles(
     } catch {
       return;
     }
+    const beside = path.enters ? new Set(entries.map((e) => e.name)) : undefined;
     for (const entry of entries) {
       const rel = relative === "" ? entry.name : `${relative}/${entry.name}`;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (depth < deepest) walk(full, rel, depth + 1);
+        if (depth < deepest && (!beside || path.enters?.(rel, beside))) walk(full, rel, depth + 1);
       } else if (entry.isFile() && path.depths.includes(depth) && path.match(rel)) {
         out.push({ file: full, relative: rel });
       }
@@ -176,8 +220,9 @@ function sweepFiles(agent: CaptureAgent, host: CaptureHost, sinceMs: number): Fo
         continue;
       }
       if (stat.mtimeMs < sinceMs || stat.size === 0) continue;
-      const info = identifySafely(agent, file, readHead(file));
-      if (!info) continue;
+      const head = readHead(file);
+      const info = identifySafely(agent, file, head, host);
+      if (!info || path.leaves?.(file, head, host)) continue;
       const started = startedMs(info, stat.birthtimeMs, stat.mtimeMs);
       if (started < sinceMs) continue;
       found.push({
