@@ -7,13 +7,15 @@ import {
   blankResult,
   blankStrings,
   blankUnknown,
+  byType,
+  isGrokNote,
   isJsonObject,
   type RecordShape,
   redactGrokNotes,
   redactRecords,
   reshape,
 } from "@seshi/kit";
-import { isNote, isSynthetic } from "./notes";
+import { isSynthetic } from "./notes";
 
 /** grok's description of a tool, which names it and says nothing of its input. */
 const TOOL_META: RecordShape = {
@@ -32,7 +34,7 @@ const ended = (value: unknown) =>
 /** A prompt's text: a person's without grok's notes, all of one grok wrote itself. */
 const spoken = (own: boolean) => (text: unknown) => {
   if (typeof text !== "string") return blankUnknown(text);
-  return own && !isNote(text) ? blankUnknown(text) : redactGrokNotes(text);
+  return own && !isGrokNote(text) ? blankUnknown(text) : redactGrokNotes(text);
 };
 
 /** A prompt's content less what was read for it: grok's notes to the model (all of a prompt grok
@@ -113,15 +115,12 @@ const UPDATES: Readonly<Record<string, RecordShape>> = {
   },
 };
 
+const otherUpdate = byType(UPDATES, { keep: ["sessionUpdate"] }, "sessionUpdate");
+
 function update(value: unknown): unknown {
-  const kind = isJsonObject(value) ? value.sessionUpdate : undefined;
-  const shape =
-    kind === "user_message_chunk" && isJsonObject(value)
-      ? prompt(value)
-      : typeof kind === "string" && Object.hasOwn(UPDATES, kind)
-        ? (UPDATES[kind] as RecordShape)
-        : { keep: ["sessionUpdate"] };
-  return reshape(value, shape);
+  return isJsonObject(value) && value.sessionUpdate === "user_message_chunk"
+    ? reshape(value, prompt(value))
+    : otherUpdate(value);
 }
 
 const META_KEEP = [

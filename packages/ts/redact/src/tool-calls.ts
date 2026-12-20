@@ -18,8 +18,8 @@
 import type { NormalizedRecord } from "@seshi/model";
 import {
   blankStrings,
-  GROK_NOTE_OPEN,
   hasToolDetail,
+  isGrokNote,
   redactCommandOutput,
   redactGrokNotes,
   TOOL_CALL_MARKER,
@@ -50,8 +50,7 @@ function blankArgs(args: string): string {
 }
 
 /** What grok's laptop pass leaves of a prompt that opens with one of its notes. */
-const blankedGrokNote = (text: string) =>
-  text.trimStart().startsWith(GROK_NOTE_OPEN) && redactGrokNotes(text) === text;
+const blankedGrokNote = (text: string) => isGrokNote(text) && redactGrokNotes(text) === text;
 
 /** The roles whose text is what was said, which a subagent's session loses too. */
 const TEXT_ROLES = new Set(["user", "assistant", "reasoning", "observation", "system"]);
@@ -59,8 +58,7 @@ const TEXT_ROLES = new Set(["user", "assistant", "reasoning", "observation", "sy
 export interface ToolCallRedaction {
   /** The session is a subagent's: all of it is its parent's tool call. */
   subagent?: boolean;
-  /** The session is grok's, so its notes to the model are blanked. When unset, a meta record
-   * says so, which a later chunk lacks. */
+  /** The session is grok's, so its notes to the model are blanked. */
   grok?: boolean;
 }
 
@@ -69,7 +67,7 @@ export function redactToolCallRecords(
   records: readonly NormalizedRecord[],
   options: ToolCallRedaction = {},
 ): { records: NormalizedRecord[]; count: number } {
-  const grok = options.grok ?? (records[0]?.role === "meta" && records[0].source === "grok");
+  const grok = options.grok === true;
   let count = 0;
   const withContent = (record: NormalizedRecord, next: string): NormalizedRecord => {
     const content = (record as { content?: unknown }).content;

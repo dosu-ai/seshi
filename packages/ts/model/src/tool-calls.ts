@@ -6,6 +6,11 @@ export const TOOL_CALL_MARKER = "[redacted:tool-call]";
 
 export const GROK_NOTE_OPEN = "<system-reminder>";
 
+/** Whether `text` opens with one of grok's notes, after any blank space. */
+export function isGrokNote(text: string): boolean {
+  return text.trimStart().startsWith(GROK_NOTE_OPEN);
+}
+
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Nothing but blanked notes: what a laptop leaves of notes, once a prompt's blocks are joined. */
 const BLANKED = new RegExp(`^(?:\\s|${escaped(GROK_NOTE_OPEN)}|${escaped(TOOL_CALL_MARKER)})*$`);

@@ -158,7 +158,7 @@ describe("a resumed subagent", () => {
 });
 
 describe("a subagent that ran in another folder", () => {
-  it("refreshes a batch when a parent registers a child during an earlier send", async () => {
+  it("refreshes the parent index when a parent registers a child after it was read", () => {
     const id = "child";
     const child = join(
       home,
@@ -168,17 +168,15 @@ describe("a subagent that ran in another folder", () => {
       id,
       "updates.jsonl",
     );
-    if (!GROK_CAPTURE.identifyBatch) throw new Error("missing batch identifier");
     writeFileSync(join(home, ".grok", "sessions", GROUP, ".DS_Store"), "");
     const children = join(home, ".grok", "sessions", GROUP, SESSION, "subagents");
     mkdirSync(children, { recursive: true });
     writeFileSync(join(children, "unrelated"), "");
-    const identify = GROK_CAPTURE.identifyBatch();
+    const identify = GROK_CAPTURE.identify;
     expect(identify(child, first(id))?.parent_session_id).toBeUndefined();
     mkdirSync(join(home, ".grok", "sessions", GROUP, SESSION, "subagents", id), {
       recursive: true,
     });
-    await Promise.resolve();
     expect(identify(child, first(id))?.parent_session_id).toBe(SESSION);
     const resumed = "resumed";
     const other = join(
@@ -194,9 +192,7 @@ describe("a subagent that ran in another folder", () => {
       join(home, ".grok", "sessions", GROUP, SESSION, "subagents", id, "meta.json"),
       JSON.stringify({ child_session_id: resumed }),
     );
-    await Promise.resolve();
     expect(identify(other, first(resumed))?.parent_session_id).toBe(SESSION);
-    expect(GROK_CAPTURE.identifyBatch()(child, first(id))?.parent_session_id).toBe(SESSION);
     expect(identifyGrokLog(child, first(id))?.parent_session_id).toBe(SESSION);
   });
 
@@ -258,16 +254,15 @@ describe("a session's parent", () => {
     expect(identifyGrokLog(log(resumed), first(resumed))?.parent_session_id).toBe(SESSION);
   });
 
-  it("is looked for in each folder once in a batch", () => {
+  it("is looked for in each folder once while nothing changes", () => {
     // Listing a group again for each of its sessions makes a sweep quadratic.
     const ids = [1, 2, 3, 4].map((n) => `01b00000-0000-7000-8000-00000000000${n}`);
     for (const id of ids) {
       mkdirSync(join(home, ".grok", "sessions", GROUP, id), { recursive: true });
       writeFileSync(log(id), first(id));
     }
-    const identify = GROK_CAPTURE.identifyBatch?.();
     listed = [];
-    for (const id of [SESSION, SUBAGENT, ...ids]) identify?.(log(id), first(id));
+    for (const id of [SESSION, SUBAGENT, ...ids]) GROK_CAPTURE.identify(log(id), first(id));
     expect(listed.filter((path) => path === join(home, ".grok", "sessions", GROUP))).toEqual([
       join(home, ".grok", "sessions", GROUP),
     ]);

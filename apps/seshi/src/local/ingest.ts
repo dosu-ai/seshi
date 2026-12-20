@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { forScan, identifySafely, readHead } from "@seshi/capture";
+import { identifySafely, readHead } from "@seshi/capture";
 import type { CaptureAgent } from "@seshi/kit";
 import type { Upload } from "@seshi/model";
 import { allCaptureAgents } from "../capture-agents";
@@ -393,7 +393,7 @@ export async function pushFilesToSandbox(
   } = {},
 ): Promise<PushSummary> {
   const t0 = performance.now();
-  const allAgents: CaptureAgent[] = (await allCaptureAgents()).map(forScan);
+  const allAgents: CaptureAgent[] = await allCaptureAgents();
   let agents = allAgents;
   if (options.agent !== undefined) {
     agents = allAgents.filter((a) => a.name === options.agent);

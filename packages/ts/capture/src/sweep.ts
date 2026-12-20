@@ -63,13 +63,6 @@ export function readHead(path: string, bytes = HEAD_BYTES): string {
   }
 }
 
-/** Share discovery work within one operation, including its asynchronous sends. */
-export function forScan(agent: CaptureAgent): CaptureAgent {
-  if (!agent.identifyBatch) return agent;
-  const { identifyBatch, ...rest } = agent;
-  return { ...rest, identify: identifyBatch() };
-}
-
 /** What `agent` says a transcript is; null for one it cannot read (an agent's `identify` that
  * throws on a file it does not expect is treated as "not mine"). */
 export function identifySafely(
@@ -132,7 +125,7 @@ export async function sweepAgent(
   sinceMs: number,
   options: SweepOptions = {},
 ): Promise<FoundTranscript[]> {
-  const found = sweepFiles(forScan(agent), host, sinceMs);
+  const found = sweepFiles(agent, host, sinceMs);
   if (!agent.stored) return found;
   let stored: StoredSession[];
   try {

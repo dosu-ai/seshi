@@ -217,9 +217,6 @@ export interface CaptureAgent {
   readonly hooks: readonly HookHandler[];
   readonly sweep: readonly SweepPath[];
   identify(path: string, head: string): TranscriptInfo | null;
-  /** Build a fresh identifier for a single sweep or upload pass. A shared
-   * index can outlive an await, but must never carry over to another pass. */
-  identifyBatch?(): CaptureAgent["identify"];
   /** For an agent whose transcript records the session working in another folder (a resume
    * elsewhere, Codex's `turn_context`): the folders `text`, whole lines of it, names, in order.
    * The uploader judges the session by each before it sends more of it, as it does the folders

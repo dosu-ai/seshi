@@ -294,27 +294,6 @@ const session = (id = "s1"): SessionState =>
   readState(paths).sessions[`fake:${id}`] as SessionState;
 
 describe("the upload protocol", () => {
-  it("uses one batch across asynchronous sends, then starts a fresh batch", async () => {
-    let batches = 0;
-    const batched = {
-      ...agent,
-      identifyBatch: () => {
-        batches++;
-        return agent.identify;
-      },
-    };
-    for (const id of ["a", "b", "c"]) {
-      writeFileSync(transcript(id), line("hello", id));
-    }
-    const up = uploader({ agents: [batched] });
-    expect((await up.pass({ sweep: true, sweepSince: new Date(0) })).uploaded).toBe(3);
-    // Discovery and upload have separate indexes. The three asynchronous
-    // sends share the upload index.
-    expect(batches).toBe(2);
-    appendFileSync(transcript("b"), line("again", "b"));
-    expect((await up.pass()).uploaded).toBe(1);
-    expect(batches).toBe(3);
-  });
   it("names the project after the repository, also from a worktree of it", async () => {
     const main = join(dir, "dosu");
     const worktree = join(main, ".claude", "worktrees", "agent-a1");

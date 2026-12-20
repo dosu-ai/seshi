@@ -20,7 +20,7 @@ const records = [
 ] as unknown as NormalizedRecord[];
 
 describe("the tool-call pass over records (redact_tool_calls)", () => {
-  it("withholds embedded Grok notes even without event ids or a meta record on each chunk", () => {
+  it("withholds embedded Grok notes even without event ids on each chunk", () => {
     const raw = "Look.\n<system-reminder>\nsecret\n</system-reminder>\nmore";
     const user = { role: "user", content: raw } as NormalizedRecord;
     const chunk = redactToolCallRecords([user], { grok: true });
@@ -29,10 +29,6 @@ describe("the tool-call pass over records (redact_tool_calls)", () => {
       content: `Look.\n<system-reminder>${TOOL_CALL_MARKER}`,
     });
     expect(redactToolCallRecords(chunk.records, { grok: true }).count).toBe(0);
-    expect(
-      redactToolCallRecords([{ role: "meta", source: "grok" } as NormalizedRecord, user])
-        .records[1],
-    ).toEqual(chunk.records[0]);
     expect(redactToolCallRecords([user]).records).toEqual([user]);
   });
 

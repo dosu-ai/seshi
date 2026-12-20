@@ -7,7 +7,6 @@ import {
   appendSpool,
   captureRules,
   decide,
-  forScan,
   freeze,
   historyFacts,
   identifySafely,
@@ -388,8 +387,7 @@ async function upload(
     paths: ReturnType<typeof pathsOf>["paths"];
   },
 ): Promise<UploadReport> {
-  const { runtime, host, paths, signal } = options;
-  const agents = options.agents.map(forScan);
+  const { agents, runtime, host, paths, signal } = options;
   const dryRun = options.dryRun === true;
   const progress = options.progress === true;
   const now = new Date();

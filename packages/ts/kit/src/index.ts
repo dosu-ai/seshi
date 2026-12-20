@@ -143,6 +143,7 @@ export {
   blankUnknown,
   byType,
   GROK_NOTE_OPEN,
+  isGrokNote,
   isJsonObject,
   type RecordShape,
   redactCommandOutput,

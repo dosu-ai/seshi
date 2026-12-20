@@ -28,6 +28,7 @@ import {
   type InstallStatus,
   installedCommandLines,
   installSkill,
+  isJsonObject,
   isSeshiHook,
   isSeshiStatusline,
   jsonText,
@@ -58,9 +59,6 @@ import { redactGrokToolCalls } from "./tool-calls";
 
 export const AGENT = "grok";
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 export function grokHome(host: CaptureHost): string {
   const configured = host.env.GROK_HOME;
   return configured ? expandTilde(configured, host.home) : join(host.home, ".grok");
@@ -72,24 +70,17 @@ function sessionsDir(host: CaptureHost): string {
 
 /** StopCancelled ends a turn that did not complete (an interrupt, a rejected permission);
  * SessionEnd runs for a subagent too. */
-export const GROK_EVENTS: readonly string[] = [
-  "Stop",
-  "StopCancelled",
-  "SubagentStop",
-  "PreCompact",
-  "SessionEnd",
-];
+const EVENTS = {
+  Stop: "turn",
+  StopCancelled: "turn",
+  SubagentStop: "turn",
+  PreCompact: "turn",
+  SessionEnd: "end",
+} as const;
 
-const SHARED = claudeStyleHooks({
-  agent: AGENT,
-  events: {
-    Stop: "turn",
-    StopCancelled: "turn",
-    SubagentStop: "turn",
-    PreCompact: "turn",
-    SessionEnd: "end",
-  },
-});
+export const GROK_EVENTS: readonly string[] = Object.keys(EVENTS);
+
+const SHARED = claudeStyleHooks({ agent: AGENT, events: EVENTS });
 
 const ID = /^[\w.-]+$/;
 
@@ -97,7 +88,7 @@ const ID = /^[\w.-]+$/;
 function resumedIn(folder: string): string | undefined {
   try {
     const meta: unknown = JSON.parse(readFileSync(join(folder, "meta.json"), "utf8"));
-    return isObject(meta) && typeof meta.child_session_id === "string"
+    return isJsonObject(meta) && typeof meta.child_session_id === "string"
       ? meta.child_session_id
       : undefined;
   } catch {
@@ -157,7 +148,7 @@ function indexParents(root: string, singleGroup?: string) {
       }
     }
   }
-  return { parents, stamps, checked: false };
+  return { parents, stamps };
 }
 
 // A new subagent directory or rewritten resume metadata can appear while
@@ -172,9 +163,9 @@ function stamp(path: string) {
   }
 }
 type ParentIndex = ReturnType<typeof indexParents>;
-type ParentIndexes = Map<string, ParentIndex>;
+/** Each sessions folder's (or exported group's) index, rebuilt once anything it read changes. */
+const indexes = new Map<string, ParentIndex>();
 function changed(index: ParentIndex) {
-  if (index.checked) return false;
   for (const [path, was] of index.stamps) {
     if (was === undefined ? existsSync(path) : stamp(path) !== was) return true;
   }
@@ -184,23 +175,16 @@ function changed(index: ParentIndex) {
 /** The session whose folder records `id` as its subagent, preferring `id`'s group, else one whose
  * record says it resumed as `id`. Asked of every session: no summary grok writes is known to prove
  * one is not a subagent. */
-export function parentOf(log: string, id: string, indexes?: ParentIndexes): string | undefined {
+export function parentOf(log: string, id: string): string | undefined {
   if (!ID.test(id) || id === "." || id === "..") return undefined;
   const folder = dirname(dirname(log));
   const root = dirname(folder);
   const grouped = basename(root) === "sessions" || groupFolder(folder) !== undefined;
   const key = grouped ? `root:${root}` : `group:${folder}`;
-  let index = indexes?.get(key);
+  let index = indexes.get(key);
   if (!index || changed(index)) {
     index = indexParents(root, grouped ? undefined : basename(folder));
-    indexes?.set(key, index);
-  }
-  if (indexes && !index.checked) {
-    index.checked = true;
-    const current = index;
-    queueMicrotask(() => {
-      current.checked = false;
-    });
+    indexes.set(key, index);
   }
   const matches = index.parents.get(id);
   if (!matches) return undefined;
@@ -212,14 +196,10 @@ export function parentOf(log: string, id: string, indexes?: ParentIndexes): stri
   return undefined;
 }
 
-function withLogAndParent(
-  capture: HookCapture,
-  host: CaptureHost,
-  indexes: ParentIndexes,
-): HookCapture {
+function withLogAndParent(capture: HookCapture, host: CaptureHost): HookCapture {
   const log = capture.transcript_path ?? locateGrokLog(capture.session_id, host);
   if (!log) return capture;
-  const parent = capture.parent_session_id ?? parentOf(log, capture.session_id, indexes);
+  const parent = capture.parent_session_id ?? parentOf(log, capture.session_id);
   return {
     ...capture,
     transcript_path: log,
@@ -231,8 +211,7 @@ export const GROK_HOOKS: readonly HookHandler[] = SHARED.map((handler) => ({
   ...handler,
   parse(payload, host) {
     const result = handler.parse(payload, host);
-    const indexes: ParentIndexes = new Map();
-    return { ...result, captures: result.captures.map((c) => withLogAndParent(c, host, indexes)) };
+    return { ...result, captures: result.captures.map((c) => withLogAndParent(c, host)) };
   },
 }));
 
@@ -260,7 +239,7 @@ function firstUpdate(head: string): { session?: unknown; micros?: unknown } {
   const line = head.split("\n").find((l) => l.trim() !== "") ?? "";
   try {
     const row: unknown = JSON.parse(line);
-    if (!isObject(row) || !isObject(row.params)) return {};
+    if (!isJsonObject(row) || !isJsonObject(row.params)) return {};
     return { session: row.params.sessionId, micros: row.timestamp_us };
   } catch {
     if (!line.trimStart().startsWith("{")) return {};
@@ -271,17 +250,13 @@ function firstUpdate(head: string): { session?: unknown; micros?: unknown } {
 }
 
 /** Which session a grok log is: its folder's name, which its first update names too. */
-export function identifyGrokLog(
-  path: string,
-  head: string,
-  indexes?: ParentIndexes,
-): TranscriptInfo | null {
+export function identifyGrokLog(path: string, head: string): TranscriptInfo | null {
   if (basename(path) !== "updates.jsonl") return null;
   const id = basename(dirname(path));
   const { session, micros } = firstUpdate(head);
   if (session !== id) return null;
   const cwd = groupFolder(dirname(dirname(path)));
-  const parent = parentOf(path, id, indexes);
+  const parent = parentOf(path, id);
   return {
     session_id: id,
     ...(cwd ? { cwd } : {}),
@@ -315,13 +290,16 @@ function skillsDir(host: CaptureHost): string {
   return join(grokHome(host), "skills");
 }
 
+/** Every command line seshi was installed with here. */
+const formerLines = (context: InstallContext) => installedCommandLines(context, skillsDir(context));
+
 const HOOK_FILE = "grok's hooks/seshi.json";
 
 /** seshi's hook, under any command line seshi was installed with. */
 const ourHook =
   (own: readonly string[]): OwnHook =>
   (hook) =>
-    isObject(hook) && isSeshiHook(hook.command, AGENT, own);
+    isJsonObject(hook) && isSeshiHook(hook.command, AGENT, own);
 
 /** `table` without seshi's hooks on events it no longer hooks. */
 function withoutStale(table: Record<string, unknown>, ours: OwnHook): Record<string, unknown> {
@@ -341,7 +319,7 @@ function hookFile(
   context: InstallContext,
 ): Record<string, unknown> {
   const own = commandLine(context.command);
-  const ours = ourHook(installedCommandLines(context, skillsDir(context)));
+  const ours = ourHook(formerLines(context));
   const hooks = withOurHooks(
     withoutStale(hookTable(config, HOOK_FILE), ours),
     GROK_EVENTS,
@@ -357,12 +335,8 @@ function hookFile(
 
 function ourEvents(config: Record<string, unknown>, context: InstallContext): string[] {
   const hooks = config.hooks;
-  return isObject(hooks)
-    ? eventsWithOurs(
-        hooks,
-        GROK_EVENTS,
-        ourHook(installedCommandLines(context, skillsDir(context))),
-      )
+  return isJsonObject(hooks)
+    ? eventsWithOurs(hooks, GROK_EVENTS, ourHook(formerLines(context)))
     : [];
 }
 
@@ -473,9 +447,9 @@ function parsedStatusLine(text: string, path: string): Table | undefined {
       `${path} is not valid TOML (${(err as Error).message}); fix it, then run again`,
     );
   }
-  const ui = isObject(parsed) ? parsed.ui : undefined;
-  const line = isObject(ui) ? ui.status_line : undefined;
-  return isObject(line) ? line : undefined;
+  const ui = isJsonObject(parsed) ? parsed.ui : undefined;
+  const line = isJsonObject(ui) ? ui.status_line : undefined;
+  return isJsonObject(line) ? line : undefined;
 }
 
 /** `text` with `[ui.status_line]` set to `table` (removed when undefined), checked by parsing it
@@ -557,7 +531,7 @@ function leftOver(line: Table): Table | undefined {
 }
 
 const isBuiltin = (settings: Record<string, unknown>) =>
-  isObject(settings.statusLine) && settings.statusLine.type === "builtin";
+  isJsonObject(settings.statusLine) && settings.statusLine.type === "builtin";
 
 const BUILTIN_NOTE =
   "grok's status line is its built-in row, which seshi leaves as it is: set [ui.status_line] type = \"command\" in grok's config.toml, then run seshi capture install grok to show Session Capture";
@@ -581,7 +555,7 @@ function statusLineConfig(context: InstallContext): {
   try {
     const { text, settings, off } = statusSettings(path);
     if (isBuiltin(settings)) return { path, target, notes: [BUILTIN_NOTE] };
-    const former = installedCommandLines(context, skillsDir(context));
+    const former = formerLines(context);
     const lines = [commandLine(context.command), ...former];
     const before = (settings.statusLine ?? off) as Table | undefined;
     const reinstall =
@@ -649,12 +623,12 @@ function statusLineRemoval(context: InstallContext, former: readonly string[]): 
 function planUninstall(context: InstallContext): { changes: FileChange[]; notes: string[] } {
   const changes: FileChange[] = [];
   const notes: string[] = [];
-  const former = installedCommandLines(context, skillsDir(context));
+  const former = formerLines(context);
   const path = hookFilePath(context);
   const config = existsSync(path) ? readJsonConfig(path) : {};
   // Every event, those grok no longer hooks included; a `hooks` that is no table stays as it is.
   const hooks = config.hooks;
-  if (isObject(hooks)) {
+  if (isJsonObject(hooks)) {
     const { table, touched } = withoutOurHooks(hooks, ourHook(former));
     const left = withHookTable(config, table);
     // Removed when nothing but seshi's was in it.
@@ -676,14 +650,14 @@ export const grokInstaller: Installer = {
   legacyPrograms(context) {
     // A table it can't read names no program; uninstall leaves that file as it is.
     const hooks = readJsonConfig(hookFilePath(context)).hooks;
-    const table = isObject(hooks) ? hooks : {};
+    const table = isJsonObject(hooks) ? hooks : {};
     return legacyHookPrograms(
       AGENT,
       GROK_EVENTS,
       (event) =>
-        eventHooks(table, event).map((hook) => (isObject(hook) ? hook.command : undefined)),
+        eventHooks(table, event).map((hook) => (isJsonObject(hook) ? hook.command : undefined)),
       legacyStatusLine(readStatus(configPath(context)).settings, statusTarget(context)),
-      installedCommandLines(context, skillsDir(context)),
+      formerLines(context),
     );
   },
 
@@ -710,15 +684,12 @@ export const grokInstaller: Installer = {
   },
 
   async plan(context: InstallContext): Promise<InstallPlan> {
+    const hooks = hookFilePath(context);
     const status = statusLineConfig(context);
     const skill = planSkill(skillsDir(context), context.command);
     return {
       files: [
-        plannedJson(
-          hookFilePath(context),
-          hookFile(readJsonConfig(hookFilePath(context)), context),
-          "seshi's hooks",
-        ),
+        plannedJson(hooks, hookFile(readJsonConfig(hooks), context), "seshi's hooks"),
         ...(status.next !== undefined
           ? [plannedText(status.path, status.next, "seshi's status line")]
           : []),
@@ -775,7 +746,7 @@ export const grokInstaller: Installer = {
                 statusTarget(context),
                 AGENT,
                 context.command,
-                installedCommandLines(context, skillsDir(context)),
+                formerLines(context),
               )),
         ...skill.notes,
       ],
@@ -798,10 +769,6 @@ export const GROK_CAPTURE: CaptureAgent = {
     },
   ],
   identify: identifyGrokLog,
-  identifyBatch() {
-    const indexes: ParentIndexes = new Map();
-    return (path, head) => identifyGrokLog(path, head, indexes);
-  },
   locate: locateGrokLog,
   installer: grokInstaller,
   redactToolCalls: redactGrokToolCalls,

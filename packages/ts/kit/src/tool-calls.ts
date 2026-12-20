@@ -15,6 +15,7 @@ import { blankStrings, TOOL_CALL_MARKER } from "@seshi/model/tool-calls";
 export {
   blankStrings,
   GROK_NOTE_OPEN,
+  isGrokNote,
   redactCommandOutput,
   redactGrokNotes,
   redactTagBodies,
