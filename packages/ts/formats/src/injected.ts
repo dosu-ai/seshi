@@ -5,7 +5,7 @@
  *
  * The ask is `session_capture.omit = true` in the metadata the agent keeps beside the content
  * (an OpenCode part's `metadata`, a pi entry's `details`). It is a public contract once released:
- * docs/formats.md and docs/capture.md name it. It is honoured only on user-side input and
+ * docs/formats.md and docs/capture-rules.md name it. It is honoured only on user-side input and
  * injected context, never on what the model wrote or a tool returned, so a model cannot hide its
  * own output and a tool result is never lost. */
 

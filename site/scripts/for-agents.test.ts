@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { firstSentence, forAgents, pageList } from "./for-agents.ts";
+import { forAgents, pageList } from "./for-agents.ts";
 
 const siteUrl = "https://docs.dosu.dev/seshi/";
 
@@ -20,23 +20,12 @@ describe("forAgents", () => {
   });
 });
 
-describe("firstSentence", () => {
-  it("stops at the first sentence, not at an abbreviation", () => {
-    assert.equal(firstSentence("One binary, e.g. the CLI. Every channel ships it."), "One binary, e.g. the CLI.");
-    assert.equal(firstSentence("Spans become sessions. `seshi` reads:"), "Spans become sessions.");
-  });
-
-  it("drops the colon that introduced a list", () => {
-    assert.equal(firstSentence("A config built from four layers:"), "A config built from four layers");
-  });
-});
-
 describe("pageList", () => {
   it("lists each group's pages with their Markdown links, under a bold label", () => {
     const list = pageList(
       [
-        { label: "Using it", pages: [{ slug: "cli", title: "The CLI", description: "Every command. More." }] },
-        { label: "Server", pages: [{ slug: "server", title: "The server" }] },
+        { label: "Using it", pages: [{ slug: "cli", title: "The CLI", description: "Every command." }] },
+        { label: "Server", pages: [{ slug: "server", title: "The server", description: "Run it." }] },
       ],
       siteUrl,
     );
@@ -49,7 +38,7 @@ describe("pageList", () => {
         "",
         "**Server**",
         "",
-        "- [The server](https://docs.dosu.dev/seshi/server.md)",
+        "- [The server](https://docs.dosu.dev/seshi/server.md): Run it.",
       ].join("\n"),
     );
   });

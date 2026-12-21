@@ -1,0 +1,95 @@
+---
+/** Every guide, by the groups and in the words of the tables in docs/README.md, which also make the
+ * sidebar. */
+import sidebar from "../generated/sidebar.json" with { type: "json" };
+import { withBase } from "./links.ts";
+
+const reference = {
+  slug: "api",
+  label: "HTTP API reference",
+  description: "Every route, with its parameters and responses.",
+};
+const groups = sidebar.map((group, i) =>
+  i === sidebar.length - 1 ? { ...group, items: [...group.items, reference] } : group,
+);
+---
+
+<div class="directory not-content">
+  {groups.map(({ label, items }) => (
+    <section>
+      <h2>{label}</h2>
+      <ul>
+        {items.map((item) => (
+          <li>
+            <a href={withBase(`/${item.slug}/`)}>{item.label}</a>
+            <span>{item.description}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  ))}
+</div>
+
+<style>
+  .directory {
+    padding-block: 0.5rem 1rem;
+    border-top: 1px solid var(--sl-color-hairline);
+  }
+
+  section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+    gap: 0.75rem clamp(1.25rem, 2.5vw, 2rem);
+    padding-block: 1.75rem 0.75rem;
+  }
+
+  h2 {
+    font-size: 1.0625rem;
+  }
+
+  ul {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.125rem clamp(1.25rem, 2.5vw, 2rem);
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: grid;
+    align-content: start;
+    gap: 0.125rem;
+    font-size: 0.9rem;
+    line-height: 1.5;
+  }
+
+  a {
+    justify-self: start;
+    color: var(--sl-color-text-accent);
+    font-size: 1rem;
+    font-weight: 650;
+    text-decoration: none;
+    text-underline-offset: 0.2em;
+  }
+
+  a:hover {
+    text-decoration: underline;
+  }
+
+  span {
+    color: var(--sl-color-gray-2);
+    text-wrap: pretty;
+  }
+
+  @media (width < 56rem) {
+    section {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (width < 40rem) {
+    ul {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>
