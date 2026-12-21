@@ -337,7 +337,7 @@
           "minLength": 1
         },
         "endpoint": {
-          "description": "An S3-compatible endpoint (MinIO, Backblaze, Wasabi…), which overrides the region; for az://, the blob endpoint, when not https://<account>.blob.core.windows.net (Azurite: http://127.0.0.1:10000/devstoreaccount1); for gs://, the JSON API root, when not https://storage.googleapis.com.",
+          "description": "An S3-compatible endpoint (such as RustFS or MinIO), which overrides the region; for az://, the blob endpoint, when not https://<account>.blob.core.windows.net (Azurite: http://127.0.0.1:10000/devstoreaccount1); for gs://, the JSON API root, when not https://storage.googleapis.com.",
           "type": "string",
           "minLength": 1
         },

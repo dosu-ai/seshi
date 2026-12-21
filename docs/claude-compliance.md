@@ -1,6 +1,6 @@
 # Import Claude Enterprise sessions
 
-If your company has Claude Enterprise, Seshi can import the sessions your people run in Claude's cloud, through Anthropic's Compliance API. That covers Cowork, Claude Tag and threads in Claude's projects. A Seshi server checks for new messages every five minutes, and nothing is installed on anyone's machine.
+If your company has Claude Enterprise, Seshi can import the sessions your people run in Claude's cloud, through Anthropic's Compliance API. That covers Cowork, Claude Tag, and threads in Claude's projects. A Seshi server checks for new messages every five minutes, and nothing is installed on anyone's machine.
 
 ## What it imports
 
@@ -12,12 +12,12 @@ If your company has Claude Enterprise, Seshi can import the sessions your people
 | Claude Code on claude.ai/code | No | [Claude Code cloud sessions](claude-code-cloud.md) |
 | Claude Code or Cowork on a laptop | No | [Capture](capture.md) for Claude Code |
 
-You get prompts, replies, and tool calls with their results, up to about 1 MiB for each input or result. The API doesn't provide Claude's thinking, images, attached files, system prompts or token usage. Where it says that something was left out, Seshi stores a note in its place.
+You get prompts, replies, and tool calls with their results, up to about 1 MiB for each input or result. The API doesn't provide Claude's thinking, images, attached files, system prompts, or token usage. Where it says that something was left out, Seshi stores a note in its place.
 
 > [!NOTE]
 > If you capture a session in both ways, it is stored twice. To avoid that for project threads, see [Leave out project threads](#leave-out-project-threads).
 
-Your organization's exclude list and tool-call redaction list don't apply here. They match repositories, and the API doesn't name one. To limit what is imported, use `product_surfaces`, `organization_ids` and `user_ids`.
+Your organization's exclude list and tool-call redaction list don't apply here. They match repositories, and the API doesn't name one. To limit what is imported, use `product_surfaces`, `organization_ids`, and `user_ids`.
 
 ## What you need
 
@@ -26,7 +26,7 @@ Your organization's exclude list and tool-call redaction list don't apply here. 
 - A **Compliance Access Key** with the `read:compliance_user_data` scope. A primary owner or organization owner creates it on claude.ai, under **Organization settings > API**. See Anthropic's [setup guide](https://platform.claude.com/docs/en/manage-claude/compliance-api-access).
 
 > [!CAUTION]
-> This key can read every chat, file, project and session of every person in the organizations it covers, whatever you import. Keep it in a secrets manager, and don't give it the scope that deletes data.
+> This key can read every chat, file, project, and session of every person in the organizations it covers, whatever you import. Keep it in a secrets manager, and don't give it the scope that deletes data.
 
 ## Set it up
 
@@ -67,7 +67,7 @@ Sessions belong to the source's service account, `svc:claude`. Each one records 
 
 | Label | What it holds |
 | --- | --- |
-| `claude.surface` | `cowork_remote`, `claude_tag` or `claude_projects` |
+| `claude.surface` | `cowork_remote`, `claude_tag`, or `claude_projects` |
 | `claude.project` | The project's ID |
 | `claude.scheduled_task` | The scheduled task that started it |
 | `claude.agent` | The agent's ID |
@@ -85,7 +85,7 @@ Sessions belong to the source's service account, `svc:claude`. Each one records 
 | `max_sessions` | `50` | The most sessions to read in one check, up to 1,000 |
 | `api_url` | `https://api.anthropic.com` | Another address for the API. It must use `https`, except on `localhost` |
 
-Every source also takes `enabled`, `visibility`, `filter` and `labels`. See [Sources](config-sources.md).
+Every source also takes `enabled`, `visibility`, `filter`, and `labels`. See [Sources](config-sources.md).
 
 If people keep threads open for longer than 30 days, raise `lookback`. Seshi lists every session in that window at each check, so a longer one makes more requests.
 

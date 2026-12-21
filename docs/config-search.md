@@ -46,7 +46,7 @@ These defaults suit most deployments:
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `uri` | `search/<deployment>/` in the store's bucket | Another place for the index, as a `s3://`, `r2://`, `az://`, `gs://` or `file:///` URL |
+| `uri` | `search/<deployment>/` in the store's bucket | Another place for the index, as a `s3://`, `r2://`, `az://`, `gs://`, or `file:///` URL |
 | `credentials`, `region`, `endpoint`, `account_id`, `account_name` | The store's | How to reach `uri`, as in [`[store]`](config-store.md#every-store-key). An error without `uri` |
 | `read_consistency` | `"5s"` | How long a server reuses the index it last read. `0` checks the bucket on every search |
 | `prefix` | `true` | Index the beginnings of words, for `word*` searches. `false` makes the index smaller, and `word*` then gets `400` |

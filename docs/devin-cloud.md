@@ -7,7 +7,7 @@ For the Devin CLI on your own machine, use [capture](capture.md) instead.
 ## What it imports
 
 - **What you and Devin wrote,** with Devin's thinking.
-- **Every command, edit and tool call,** with its result and whether it failed.
+- **Every command, edit, and tool call,** with its result and whether it failed.
 - **Child sessions.** When Devin starts a session for part of a task, Seshi stores it separately and links it to its parent.
 
 There are limits:
@@ -70,7 +70,7 @@ Sessions are stored as `devin` sessions and belong to the source's service accou
 | `full_output` | `false` | Downloads full command output and edited files |
 | `api_url` | `https://api.devin.ai` | Another address for the API. It must use `https`, except on `localhost` |
 
-Every source also takes `enabled`, `visibility`, `filter` and `labels`. See [Sources](config-sources.md).
+Every source also takes `enabled`, `visibility`, `filter`, and `labels`. See [Sources](config-sources.md).
 
 ### Store full command output
 
@@ -86,7 +86,7 @@ Your organization's [exclude list](config-capture.md#keep-repositories-out-captu
 - **A session on the redaction list** is stored with its tool calls' inputs and outputs removed.
 - **Seshi can't match a repository that Devin doesn't name,** such as one that a setup script clones.
 
-Devin often names a repository as `owner/name`, without a host. Seshi matches it against entries for GitHub, GitLab and Bitbucket, and records it as GitHub's.
+Devin often names a repository as `owner/name`, without a host. Seshi matches it against entries for GitHub, GitLab, and Bitbucket, and records it as GitHub's.
 
 ## Troubleshooting
 

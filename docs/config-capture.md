@@ -3,7 +3,7 @@
 An admin can keep a repository out of Seshi for everyone, or store its sessions without their tool calls. You set the rule once on the server. Every laptop follows it, and so do the [Cursor Cloud](cursor-cloud.md) and [Devin Cloud](devin-cloud.md) sources.
 
 > [!WARNING]
-> These rules don't apply to sessions that arrive through OTLP, Datadog, an S3 bucket or the Claude Compliance API. Those sessions don't name a repository, so Seshi has nothing to match.
+> These rules don't apply to sessions that arrive through OTLP, Datadog, an S3 bucket, or the Claude Compliance API. Those sessions don't name a repository, so Seshi has nothing to match.
 
 ```toml
 [capture]
@@ -71,9 +71,9 @@ Both lists take the same entries, and so do `capture.exclude` and `capture.redac
 - **An entry that could never match is an error.** Seshi refuses a URL with a password in it, a repository name with a space, and control characters. The message hides the password. On reload, the list you had stays in effect.
 
 <details>
-<summary>How Seshi matches remotes, links and worktrees</summary>
+<summary>How Seshi matches remotes, links, and worktrees</summary>
 
-- Seshi compares remotes as `host/path`, without the scheme, user, port or `.git`. It applies `insteadOf` rewrites from the repository's git config and from your own, but doesn't read files they include, or the system git config.
+- Seshi compares remotes as `host/path`, without the scheme, user, port, or `.git`. It applies `insteadOf` rewrites from the repository's git config and from your own, but doesn't read files they include, or the system git config.
 - Seshi follows symbolic links in a folder entry, up to the first wildcard.
 - A git worktree or submodule outside its main checkout follows the entries for the checkout's folder too. The exception is a repository made with `git init --separate-git-dir`, whose worktrees match only by their own path.
 
@@ -93,7 +93,7 @@ These are the server's settings, and they take effect on reload.
 | `redact_tool_calls` | `[]` | Repositories and folders stored without tool calls |
 | `allow_retract` | `true` | Let a laptop delete the sessions it uploaded |
 
-Entries add up across the config file, [drop-in files](config-shared.md#add-settings-with-drop-in-files) and [the bucket](config-shared.md). An environment variable doesn't add to them.
+Entries add up across the config file, [drop-in files](config-shared.md#add-settings-with-drop-in-files), and [the bucket](config-shared.md). An environment variable doesn't add to them.
 
 > [!WARNING]
 > `SESHI_CAPTURE__EXCLUDE` and `SESHI_CAPTURE__REDACT_TOOL_CALLS` replace the whole list. If you set one, repositories that only your files name are stored again.

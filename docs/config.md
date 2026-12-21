@@ -12,7 +12,7 @@ Start from the commented [example config](../seshi.example.toml), and check it b
 seshi config check --config seshi.toml
 ```
 
-A valid file prints `ok:` and its path. Otherwise Seshi lists every problem with the setting, the reason and the file, and exits with code `3`:
+A valid file prints `ok:` and its path. Otherwise Seshi lists every problem with the setting, the reason, and the file, and exits with code `3`:
 
 ```text
 error: auth.tokens."alice@acme.com": environment variable ALICE_TOKEN is not set (in …/seshi.toml)
@@ -30,7 +30,7 @@ auth.tokens."alice@acme.com" = "<secret: env ALICE_TOKEN>"  # file …/seshi.tom
 ```
 
 - **`check` also warns** about settings that are risky or do nothing, and lists every model provider that a review policy sends sessions to.
-- **`check` doesn't contact your bucket.** Once `seshi admin init` or the server has set the bucket up, `seshi doctor --config seshi.toml` tests the connection, the credentials and the search index.
+- **`check` doesn't contact your bucket.** Once `seshi admin init` or the server has set the bucket up, `seshi doctor --config seshi.toml` tests the connection, the credentials, and the search index.
 - **`check` doesn't read** a review policy's `prompt_file`, or settings [kept in the bucket](#runtime-config-in-the-bucket-serverruntime_config--store). A mistake there can still stop the server.
 - **`show` never prints a secret,** and usually doesn't need to read one, so you can run it on a machine that doesn't have them. If your settings are kept in the bucket, it needs the bucket's credentials.
 
@@ -49,7 +49,7 @@ These are the sections of the server's file. Some take effect when you [reload](
 | [`default_visibility`](config-server.md#who-can-read-new-sessions-default_visibility) | Whether your organization can read a new session | Reload |
 | [`[filter]`](config-server.md#which-sessions-are-too-short-to-store-filter) | Which short sessions Seshi skips | Reload |
 | [`[limits]`](config-server.md#size-and-load-limits-limits) | How large and how many uploads the server accepts | Restart |
-| [`[records]`](config-server.md#how-long-to-keep-operational-records-records) | How long Seshi keeps records of drops, failures and health | Reload |
+| [`[records]`](config-server.md#how-long-to-keep-operational-records-records) | How long Seshi keeps records of drops, failures, and health | Reload |
 | [`[redaction]`](config-server.md#your-own-redaction-rules-redaction) | Your own redaction rules | Reload |
 | [`[review]`](config-review.md) | Model review of sessions before they are stored | Reload |
 | [`[[sources]]`](config-sources.md) | Sessions the server imports itself, such as from Datadog or a bucket | Reload |
@@ -67,7 +67,7 @@ If a setting is in more than one place, the one highest in this list wins:
 | --- | --- |
 | Flags | `--listen`, `--roles`, and `--set path=value` for any setting |
 | Environment variables | [`SESHI_…`](#environment-variables) |
-| The config file | One TOML file. Files in a [`seshi.d/` folder](config-shared.md#add-settings-with-drop-in-files) beside it can add sources, rule packs and capture rules |
+| The config file | One TOML file. Files in a [`seshi.d/` folder](config-shared.md#add-settings-with-drop-in-files) beside it can add sources, rule packs, and capture rules |
 | The bucket | Only if you [turn it on](#runtime-config-in-the-bucket-serverruntime_config--store) |
 | Defaults | Listed with each setting |
 
@@ -92,7 +92,7 @@ seshi config check --config /etc/seshi/seshi.toml
 kill -HUP <pid>                          # or: docker kill --signal HUP <container>
 ```
 
-You can also call `POST /v1/admin/reload` with a token that has the `sources:admin` scope, which returns the result. To reload on every change, set `server.watch_config = true`. Seshi then watches the config file, its drop-ins, rule packs and review prompt files, and reloads one second after the last change.
+You can also call `POST /v1/admin/reload` with a token that has the `sources:admin` scope, which returns the result. To reload on every change, set `server.watch_config = true`. Seshi then watches the config file, its drop-ins, rule packs, and review prompt files, and reloads one second after the last change.
 
 - **If anything is wrong, nothing changes.** The server keeps its running settings and logs the errors. The API answers `422 reload_rejected`.
 - **Settings that need a restart wait for one.** Seshi applies the rest and lists the waiting ones in `restart_required`.
@@ -114,7 +114,7 @@ Every setting has a variable. Start with `SESHI_`, write the path in capitals, a
 | `api_key` of the source `datadog-prod` | `SESHI_SOURCES__DATADOG_PROD__API_KEY` |
 
 > [!WARNING]
-> A list set by a variable or by `--set` replaces the whole list. `SESHI_CAPTURE__EXCLUDE=acme/one` drops every entry in your config file, its drop-ins and the bucket, so repositories you excluded there are stored again.
+> A list set by a variable or by `--set` replaces the whole list. `SESHI_CAPTURE__EXCLUDE=acme/one` drops every entry in your config file, its drop-ins, and the bucket, so repositories you excluded there are stored again.
 
 - **Lists** are separated by commas, as in `SESHI_SERVER__ROLES=api,worker`. A value that starts with `[` is read as a JSON array.
 - **Names you choose,** such as an owner in `[auth.tokens]`, match the key in your file in capitals, with `_` for any other character. `alice.smith@acme.com` becomes `ALICE_SMITH_ACME_COM`. If no key matches, Seshi adds a new one in lowercase.
@@ -182,9 +182,9 @@ Use `s3://` for Amazon S3 and compatible stores, `r2://` for Cloudflare R2, `az:
 
 ## Runtime config in the bucket (`server.runtime_config = "store"`)
 
-By default, settings come only from files, variables and flags, and no API call can change them. If several servers share one bucket and no disk, set `server.runtime_config = "store"`. An admin can then change sources, redaction, review, capture rules and other data settings through the API, and every server picks them up in about 10 seconds.
+By default, settings come only from files, variables, and flags, and no API call can change them. If several servers share one bucket and no disk, set `server.runtime_config = "store"`. An admin can then change sources, redaction, review, capture rules, and other data settings through the API, and every server picks them up in about 10 seconds.
 
-Files still win. The API can't change a setting that a server's own file, variable or flag sets. [Shared settings](config-shared.md) explains how to turn this on, what you can change, and how Seshi keeps secrets in the bucket.
+Files still win. The API can't change a setting that a server's own file, variable, or flag sets. [Shared settings](config-shared.md) explains how to turn this on, what you can change, and how Seshi keeps secrets in the bucket.
 
 ## Credential storage
 

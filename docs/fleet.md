@@ -43,9 +43,9 @@ SESHI_MANAGED_CONFIG=./managed.toml seshi managed reconcile --dry-run
 | `capture.remotes` | Nothing |
 | `capture.exclude`, `capture.redact_tool_calls` | Add entries, not remove yours |
 | `capture.paths`, `labels.paths` | Add folders. The longest matching folder wins, even if it's theirs |
-| Everything else, such as `capture.enabled`, `labels` and `theme` | Replace your value |
+| Everything else, such as `capture.enabled`, `labels`, and `theme` | Replace your value |
 
-People can still turn capture off for a session, a folder or everything. See [Choose what to capture](capture-rules.md).
+People can still turn capture off for a session, a folder, or everything. See [Choose what to capture](capture-rules.md).
 
 > [!NOTE]
 > A managed config sets defaults for people who cooperate. It isn't a lock. Anyone can replace a setting for one command with a `SESHI_…` variable or `--set`, or point `SESHI_MANAGED_CONFIG` at another file.
@@ -132,7 +132,7 @@ Add `macos.sh` as a **Custom Script** that runs **Once per device**. Set `SESHI_
 
 ### Linux
 
-Run `linux.sh` as root from Ansible, Puppet, Chef, Salt or Fleet.
+Run `linux.sh` as root from Ansible, Puppet, Chef, Salt, or Fleet.
 
 <details>
 <summary>Linux without systemd</summary>
@@ -170,12 +170,12 @@ It shows the managed config, the login entry, each agent, the uploader service, 
 
 As root, `seshi managed status` checks only the parts that everyone shares. To set up new agents without waiting for the next hour, run `seshi managed reconcile` as the person. It refuses to run as root.
 
-**If an agent keeps its files in another folder,** the hourly task doesn't know. People who set a variable such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `XDG_CONFIG_HOME` should run `seshi capture install` from their own shell, with `--service` if you use the service. On Windows, the service can't use these variables.
+**If an agent keeps its files in another folder,** the hourly task doesn't know. People who set a variable such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or `XDG_CONFIG_HOME` should run `seshi capture install` from their own shell, with `--service` if you use the service. On Windows, the service can't use these variables.
 
 <details>
 <summary>Every variable that moves an agent's files</summary>
 
-`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GROK_HOME`, `OPENCODE_DB`, `DEVIN_SESSIONS_DIR`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`.
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GROK_HOME`, `OPENCODE_DB`, `DEVIN_SESSIONS_DIR`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME`.
 
 </details>
 
@@ -186,7 +186,7 @@ As root, `seshi managed status` checks only the parts that everyone shares. To s
 
 To remove Seshi:
 
-1. As root, remove the login entry, the managed config and the organization key:
+1. As root, remove the login entry, the managed config, and the organization key:
 
    ```sh
    sudo seshi managed uninstall
@@ -227,6 +227,6 @@ Leave out `--org-key` if people sign in themselves. Add `--dry-run` to see what 
 
 ## Not supported
 
-- macOS configuration profiles (`.mobileconfig`), Windows Group Policy and registry settings.
+- macOS configuration profiles (`.mobileconfig`), Windows Group Policy, and registry settings.
 - `.pkg` and `.msi` installers.
 - A separate credential for each machine.

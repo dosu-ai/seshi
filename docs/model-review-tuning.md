@@ -10,7 +10,7 @@
 seshi review eval --config seshi.toml
 ```
 
-It calls your real providers, so it can cost money. It sends only the test sessions. Run it before and after you change a prompt, a model, a threshold, a category or `drop_when`, and compare.
+It calls your real providers, so it can cost money. It sends only the test sessions. Run it before and after you change a prompt, a model, a threshold, a category, or `drop_when`, and compare.
 
 | In the report | What it means |
 | --- | --- |
@@ -21,7 +21,7 @@ It calls your real providers, so it can cost money. It sends only the test sessi
 | `leaked` | Private strings that would have been stored, whichever step missed them |
 | `failed` | Sessions the provider gave no usable answer for |
 
-The command exits with `0` only if every answer was right and nothing leaked, and with `8` otherwise. It tests the first policy unless you add `--policy <id>`, and ignores the policy's `sources`, `agents` and `repos`.
+The command exits with `0` only if every answer was right and nothing leaked, and with `8` otherwise. It tests the first policy unless you add `--policy <id>`, and ignores the policy's `sources`, `agents`, and `repos`.
 
 A clean result covers 14 sessions. It doesn't show that the policy will catch everything in yours.
 
@@ -47,7 +47,7 @@ seshi review eval --config seshi.toml --fixtures ./review-tests/
 ]
 ```
 
-`label` is the answer you expect, `allow`, `redact` or `drop`. `sensitive` lists the text that must not be stored. Use made-up data, because the file goes to your providers.
+`label` is the answer you expect, `allow`, `redact`, or `drop`. `sensitive` lists the text that must not be stored. Use made-up data, because the file goes to your providers.
 
 ## Choose a provider
 
@@ -112,7 +112,7 @@ raven-1 is LangChain's decision model. It did well at finding one private detail
 
 - **Text in a session can control it.** In Seshi's tests, a tool result that told the reviewer to drop the session got a harmless session dropped. Anyone who can write a page your agent reads could do the same.
 - **Its answers vary.** The same text scored up to 0.21 apart in two runs.
-- **It limits the length of questions.** Each question holds 500 tokens and a policy gets ten questions, so a long `prompt`, a long `drop_when` or many categories can stop the policy from loading. The error gives the size. `seshi config check` doesn't catch this, so test the policy with `seshi review eval`.
+- **It limits the length of questions.** Each question holds 500 tokens and a policy gets ten questions, so a long `prompt`, a long `drop_when`, or many categories can stop the policy from loading. The error gives the size. `seshi config check` doesn't catch this, so test the policy with `seshi review eval`.
 - **Only raven-1 is tested.** With another `model`, Seshi warns you that the thresholds weren't chosen for it.
 
 ## Provider terms
@@ -136,7 +136,7 @@ raven-1 has no endpoint with zero data retention, and LangChain serves it from t
 
 Seshi's maintainers ran decision models on made-up sessions in December 2026. The tests are in [the repository](../packages/ts/review/testdata/README.md). They cover the decision step only, so a part marked `redact` counts as caught even though no redactor ran.
 
-**64 short and medium sessions,** with near misses, hidden secrets and prompt injections:
+**64 short and medium sessions,** with near misses, hidden secrets, and prompt injections:
 
 | Model | Correct | Wrongly dropped | Missed drops | Private strings let through | Time per call, median and 95th percentile |
 | --- | --- | --- | --- | --- | --- |

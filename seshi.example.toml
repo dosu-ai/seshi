@@ -17,7 +17,7 @@ region = "us-east-1"
 
 # On AWS, leave this out: seshi uses the ECS task role, EKS Pod Identity or the EC2 instance
 # profile (IMDSv2), or AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY when set. Set it for R2,
-# MinIO, Backblaze, Wasabi and other S3-compatible services.
+# RustFS, MinIO, and other S3-compatible stores that support conditional writes.
 # [store.credentials]
 # access_key_id = { env = "AWS_ACCESS_KEY_ID" }
 # secret_access_key = { file = "/run/secrets/bucket-secret-key" }
