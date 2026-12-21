@@ -4,7 +4,7 @@ Let your coding agent look through your team's past sessions while it works. `se
 
 ## Add it to your agent
 
-1. Sign in with [`seshi login`](cli.md#signing-in), or set up [serverless mode](serverless.md). The MCP server uses the same access.
+1. Sign in with [`seshi login`](sign-in.md), or set up [serverless mode](serverless.md). The MCP server uses the same access.
 
 2. Add the server.
 

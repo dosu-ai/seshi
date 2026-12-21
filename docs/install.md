@@ -1,171 +1,200 @@
 # Install Seshi
 
-Seshi ships as a single compiled binary that includes the CLI, capture hooks, and HTTP server. Every distribution channel installs the same release artifact.
+Seshi is one program, `seshi`. It holds the command line, the hooks for your coding agents, and the server. This page installs it on your machine and shows how to verify, upgrade, and remove it.
 
-| Channel | Command | Upgrade |
-|---|---|---|
-| macOS / Linux shell script | `curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh \| sh` | Re-run the install command |
-| Windows PowerShell script | `irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1 \| iex` | Re-run the install command |
-| npm | `npm i -g @dosu/seshi` or `npx @dosu/seshi …` | `npm i -g @dosu/seshi@latest` |
-| GitHub Releases | Download the platform archive and `SHA256SUMS` | Replace the binary manually |
-| Docker (server) | `docker run ghcr.io/dosu-ai/seshi` or the [Docker Compose kit](../deploy/compose/README.md) ([Server](server.md)) | Pull the new image tag |
-| Docker Sandboxes (`sbx` agents) | [Docker Sandboxes kit](../deploy/sandbox/README.md#the-published-kit) (`ghcr.io/dosu-ai/seshi-sandbox-kit:X.Y.Z`, after allowing the repo in `kit.allowedSources`) | Create a new sandbox from the new tag |
+## Install on your machine
 
-> [!NOTE]
-> Homebrew formulas and signed or notarized binaries are not yet available.
+1. Run the command for your system.
+
+   macOS and Linux:
+
+   ```sh
+   curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh | sh
+   ```
+
+   Windows, in PowerShell 5.1 or 7:
+
+   ```powershell
+   irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1 | iex
+   ```
+
+   With npm, on any of them:
+
+   ```sh
+   npm i -g @dosu/seshi
+   ```
+
+2. If the installer says it added a folder to your `PATH`, open a new terminal.
+
+3. Check that it runs:
+
+   ```sh
+   seshi --version
+   ```
+
+   ```text
+   seshi 0.63.0
+   ```
+
+Installing changes nothing in your coding agents and uploads nothing.
+
+## What to do next
+
+| You want to | Do this |
+| --- | --- |
+| Look around first | Run `seshi local`. It starts a [private sandbox](local-sandbox.md) with a sample session |
+| Capture your own sessions | [Set up capture](capture.md#set-up-capture) |
+| Join a team that sent you an invite | Run the command in the invite ([Join with an invite](sign-in.md#join-with-an-invite)) |
+| Have your coding agent set it up | Give it the [agent-guided setup](agent-setup.md) page |
+| Run a server for your team | [Run a server](server.md#run-a-server) |
 
 ## Supported platforms
 
+Each platform has a release archive on [GitHub Releases](https://github.com/dosu-ai/seshi/releases) and an npm package. The installers and npm pick the right one for you.
+
 | Platform | Release archive | npm package |
-|---|---|---|
-| macOS (Apple silicon) | `seshi-darwin-arm64.tar.gz` | `@dosu/seshi-darwin-arm64` |
-| macOS (Intel) | `seshi-darwin-x64.tar.gz` | `@dosu/seshi-darwin-x64` |
-| Linux x64 (glibc) | `seshi-linux-x64.tar.gz` | `@dosu/seshi-linux-x64` |
-| Linux arm64 (glibc) | `seshi-linux-arm64.tar.gz` | `@dosu/seshi-linux-arm64` |
+| --- | --- | --- |
+| macOS, Apple silicon | `seshi-darwin-arm64.tar.gz` | `@dosu/seshi-darwin-arm64` |
+| macOS, Intel | `seshi-darwin-x64.tar.gz` | `@dosu/seshi-darwin-x64` |
+| Linux x64 | `seshi-linux-x64.tar.gz` | `@dosu/seshi-linux-x64` |
+| Linux arm64 | `seshi-linux-arm64.tar.gz` | `@dosu/seshi-linux-arm64` |
 | Windows x64 | `seshi-windows-x64.zip` | `@dosu/seshi-windows-x64` |
 | Windows arm64 | `seshi-windows-arm64.zip` | `@dosu/seshi-windows-arm64` |
 
-Each archive contains `seshi` (`seshi.exe` on Windows) and `LICENSE`. The x64 binaries run on x64 CPUs without AVX2 and under Rosetta 2 on Apple silicon, though the install script selects the native arm64 build on Apple silicon.
+The Linux programs need glibc. On Alpine and other systems that use musl, run Seshi from the Docker image or a glibc-based container. The installer and the npm package stop with an error there. The x64 programs also run on CPUs without AVX2.
 
-### Server build for LanceDB search
+There is no Homebrew formula yet, and the programs are not signed or notarized.
 
-Servers using object-storage search indexing (`search.backend = "lance"`, see [Shared index (LanceDB)](search-lancedb.md)) require the **server build**, which bundles LanceDB's native library:
+Two more ways to run Seshi don't use these installers:
 
-- Use the container image (`ghcr.io/dosu-ai/seshi`), or
-- Download `seshi-server-linux-x64.tar.gz` (~340 MB unpacked) or `seshi-server-linux-arm64.tar.gz` (~550 MB unpacked), compared to ~120 MB for the standard binary.
+- **As a server,** use the `ghcr.io/dosu-ai/seshi` image, the [Docker Compose kit](../deploy/compose/README.md), or the [Helm chart](../deploy/helm/seshi/README.md). See [Container images](server-deploy.md#container-images).
+- **In Docker Sandboxes** (`sbx`), use the [Docker Sandboxes kit](../deploy/sandbox/README.md#the-published-kit).
 
-All other deployments, including servers running SQLite search, use the standard platform archives listed above.
+## What the installer does
 
-> [!WARNING]
-> Linux binaries require glibc. Alpine Linux and other musl-based distributions are not supported natively; the install script and npm launcher report an error instead of installing an incompatible binary. Use the Docker image or a glibc-based container on those systems.
+`install.sh` downloads the archive for your system and the release's `SHA256SUMS`. If the checksum doesn't match, it installs nothing. Otherwise it puts `seshi` in `~/.local/bin`, or in `$XDG_BIN_HOME` if you set it.
 
-## Install script (macOS and Linux)
+If that folder isn't on your `PATH`, the installer adds it to your shell's startup file and tells you which file it changed. It needs `curl` or `wget`, `tar`, and one of `sha256sum`, `shasum`, or `openssl`.
 
-Run the installer:
+`install.ps1` does the same on Windows. It puts `seshi.exe` in `%LOCALAPPDATA%\Programs\seshi` and adds that folder to the front of your user `PATH`.
 
-```sh
-curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh | sh
-```
+### Installer options
 
-The script automatically:
-
-1. Detects your OS and CPU architecture.
-2. Downloads the matching archive and `SHA256SUMS` from the same release, aborting if checksum verification fails.
-3. Installs `seshi` into `~/.local/bin` (or `$XDG_BIN_HOME` if set) and verifies `seshi --version`.
-4. Adds the install directory to your shell startup file (`~/.zshrc`, `~/.bashrc`, `~/.bash_profile` on macOS, fish's `config.fish`, or `~/.profile`) if it is not already on `PATH`.
-
-Re-running the script upgrades in place, even if a `seshi` process is currently running.
-
-**Requirements:** `curl` (or `wget`), `tar`, and one of `sha256sum`, `shasum`, or `openssl`.
-
-### Script options
-
-Pass options after `sh -s --`:
+Pass options to `install.sh` after `sh -s --`:
 
 ```sh
 curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh | sh -s -- \
-  --version 1.2.3 \
-  --dir /usr/local/bin \
-  --no-modify-path
+  --version 0.63.0 --no-modify-path
 ```
 
-| Option | Description |
-|---|---|
-| `--version <X.Y.Z>` | Install a specific release version instead of the latest release. |
-| `--dir <folder>` | Custom installation directory for the `seshi` binary. |
-| `--no-modify-path` | Do not edit shell startup files; print a notice if the install directory is not on `PATH`. |
-| `--join <link>` | After installing, run `seshi join <link>` to join a team using an invite link ([Joining with an invite](cli.md#joining-with-an-invite)). |
-| `--base-url <url>` | Custom release mirror URL serving `<url>/latest/download/<asset>` and `<url>/download/v<X.Y.Z>/<asset>`. Defaults to `https://github.com/dosu-ai/seshi/releases`. A plain `http` mirror's redirects are followed only to `https`, and only with curl: with wget alone it must serve the files itself. A `file:` mirror needs curl. |
-
-> [!NOTE]
-> The installers use CLI flags instead of `SESHI_*` environment variables because `seshi` rejects unrecognized `SESHI_*` variables at startup ([Configuration](config.md)). Leaving an installer variable exported in a shell profile would break subsequent `seshi` commands.
-
-## Install script (Windows)
-
-Run the installer in Windows PowerShell 5.1 or PowerShell 7:
-
-```powershell
-irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1 | iex
-```
-
-The script downloads `seshi-windows-x64.zip` (or `-arm64`), verifies it against `SHA256SUMS`, extracts `seshi.exe` to `%LOCALAPPDATA%\Programs\seshi`, and appends that directory to your user `PATH` as an expandable registry value (preserving `%USERPROFILE%`-style entries). Changes take effect immediately in the current terminal and in new terminals. If `seshi.exe` is currently running, the installer renames it before writing the update so upgrades succeed without stopping active processes.
-
-### PowerShell options
-
-Pass parameters using a script block:
+Pass them to `install.ps1` through a script block:
 
 ```powershell
 & ([scriptblock]::Create((irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1))) `
-  -Version 1.2.3 -NoModifyPath
+  -Version 0.63.0 -NoModifyPath
 ```
 
-Supported parameters match the Unix installer: `-Version`, `-InstallDir`, `-NoModifyPath`, `-BaseUrl`, and `-Join`.
+| `install.sh` | `install.ps1` | What it does |
+| --- | --- | --- |
+| `--version <X.Y.Z>` | `-Version` | Installs that release instead of the latest |
+| `--dir <folder>` | `-InstallDir` | Installs into that folder |
+| `--no-modify-path` | `-NoModifyPath` | Leaves your `PATH` alone |
+| `--join <link>` | `-Join` | Joins a team with an [invite](sign-in.md#join-with-an-invite) after installing |
+| `--base-url <url>` | `-BaseUrl` | Downloads from your own mirror of the releases |
+
+<details>
+<summary>Install from a mirror</summary>
+
+The default base URL is `https://github.com/dosu-ai/seshi/releases`. Your mirror has to serve the same paths under its own: `/latest/download/<file>` for the latest release, and `/download/v<X.Y.Z>/<file>` for a specific one.
+
+The mirror supplies both the archive and the checksums, so use one you trust. With `install.sh`, a `file:` mirror needs `curl`. A mirror on plain `http` can redirect only to `https`, and following that redirect needs `curl` too.
+
+</details>
 
 ## npm
 
-Install globally or run one-off commands with `npx`:
+`@dosu/seshi` is a small Node launcher. npm installs the program for your platform beside it as an optional dependency.
 
 ```sh
 npm i -g @dosu/seshi
-npx @dosu/seshi --help
+npx @dosu/seshi --help    # Run it once, without installing
 ```
 
-`@dosu/seshi` is a lightweight Node launcher that pulls in the matching platform binary via npm's optional dependencies (`@dosu/seshi-darwin-arm64`, etc., selected by `os`, `cpu`, and `libc`). The launcher spawns the native binary directly and forwards its exit code.
-
-When you run `seshi capture install`, hooks reference the compiled binary directly so coding agents do not incur Node startup overhead on each turn.
-
 > [!WARNING]
-> Always run `seshi capture install` from a permanent installation rather than `npx`. `npx` stores binaries in a temporary cache that can be evicted, breaking installed agent hooks (`seshi` prints a warning if it detects an `npx` cache path).
+> Install Seshi before you run `seshi capture install`. The hooks record where the program is, and npm can delete the copy that `npx` runs from its cache. Capture would then stop.
 
-If npm skips optional dependencies (`--omit=optional`) or uses a lockfile generated on another OS/architecture, the platform binary will be missing and `seshi` will report an error. Reinstall with optional dependencies enabled or use the install script instead.
+If `seshi` reports that the program for your platform is missing, npm skipped its optional dependencies. This happens with `--omit=optional`, or with a lockfile made on another platform. Reinstall with optional dependencies, or use the installer above.
 
-### TypeScript SDK packages
+The TypeScript libraries `@dosu/seshi-client` and `@dosu/seshi-model` are separate packages. See [Client libraries](client.md).
 
-Two companion libraries are published to npm at the same version as the binary as ES modules for Node 20+ and Bun with full TypeScript declarations ([Client libraries](client.md)):
+## Download and verify a release
 
-- `@dosu/seshi-client`: typed HTTP client for the Seshi API.
-- `@dosu/seshi-model`: shared types, canonical text/JSON hashing, and trace validation.
-
-## Manual checksum verification
-
-Every GitHub release includes a `SHA256SUMS` manifest covering all platform archives and both install scripts:
+Every release has a `SHA256SUMS` file that covers its other files. This downloads the Linux x64 archive, verifies it, and unpacks it:
 
 ```sh
 curl -fsSLO https://github.com/dosu-ai/seshi/releases/latest/download/seshi-linux-x64.tar.gz
 curl -fsSLO https://github.com/dosu-ai/seshi/releases/latest/download/SHA256SUMS
-sha256sum --ignore-missing -c SHA256SUMS    # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
 tar -xzf seshi-linux-x64.tar.gz
 ```
 
-On Windows, compare the output of:
+On macOS, use `shasum -a 256 --ignore-missing -c SHA256SUMS` for the third line. The archive holds `seshi` and its `LICENSE`. Move `seshi` to a folder on your `PATH`.
+
+On Windows, print the checksum and compare it with the line for that file in `SHA256SUMS`:
 
 ```powershell
 (Get-FileHash seshi-windows-x64.zip -Algorithm SHA256).Hash
 ```
 
-against the corresponding line in `SHA256SUMS`.
+### Server builds for LanceDB search
 
-## Fleet deployment (MDM)
+A server that keeps its [search index in the bucket](search.md#a-shared-index-lancedb) (`search.backend = "lance"`) needs LanceDB's native library, which the ordinary archives leave out. The Docker images include it. To run one of these servers on Linux without Docker, download a server build:
 
-To roll Seshi out across managed developer workstations with Jamf Pro, Iru, Microsoft Intune, or Workspace ONE, run the install script as root or SYSTEM with a system-wide directory:
+| Release archive | What it adds |
+| --- | --- |
+| `seshi-server-linux-x64.tar.gz`, `seshi-server-linux-arm64.tar.gz` | LanceDB. About 310 MB unpacked on x64 and 420 MB on arm64 |
+| `seshi-server-sql-linux-x64.tar.gz`, `seshi-server-sql-linux-arm64.tar.gz` | LanceDB and DuckDB, for [SQL over that index](search.md#sql). About 710 MB unpacked on x64 |
 
-- **macOS / Linux:** `--dir /opt/seshi/bin --no-modify-path`
-- **Windows:** `-InstallDir "$env:ProgramFiles\seshi" -NoModifyPath`
+Every other server, including one with SQLite search, runs on the ordinary archive.
 
-Then run `seshi managed install` to configure per-user reconciliation. See [Fleet deployment (MDM)](fleet.md) and the ready-to-use scripts in [`deploy/mdm/`](../deploy/mdm/README.md).
+## Upgrade
 
-## Credentials on headless machines
+Run the same command you installed with. For npm, use `npm i -g @dosu/seshi@latest`. The install scripts can replace `seshi` while it is running. Your configuration, sign-in, and hooks stay as they are.
 
-`seshi login` stores credentials in `credentials.json` (plaintext, mode `0600`) by default ([Signing in](cli.md#signing-in)). Set `keychain = true` in your CLI config or export `SESHI_KEYCHAIN=true` to use the OS keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service) with `credentials.json` as fallback.
+If you unpacked an archive yourself, replace the program with the new one.
 
-On CI runners or headless containers where the keychain must never be touched, set `keychain = false` or export `SESHI_KEYCHAIN=false` to skip even the [one-time migration](config.md#credential-storage) of old keychain credentials.
+## Install on many machines
+
+To roll Seshi out with Jamf, Iru, Intune, or Workspace ONE, run the installer as root or SYSTEM into a folder that every user can read. Use `--dir /opt/seshi/bin --no-modify-path` on macOS and Linux, and `-InstallDir "$env:ProgramFiles\seshi" -NoModifyPath` on Windows. [Fleet deployment](fleet.md) has the remaining steps, and [the MDM scripts](../deploy/mdm/README.md) do them for you.
 
 ## Uninstalling
 
-1. Remove stored credentials:
+1. Remove the hooks first, while `seshi` is still there to do it. Otherwise your agents keep calling a program that is gone. Turns still waiting in the upload queue are not sent after this, so check `seshi capture status` if you want them.
+
+   ```sh
+   seshi capture uninstall --service
+   ```
+
+2. Remove your saved credentials:
+
    ```sh
    seshi logout --all
    ```
-2. Delete the binary (`~/.local/bin/seshi`, `%LOCALAPPDATA%\Programs\seshi`, or `npm rm -g @dosu/seshi`).
-3. Remove the `# seshi` line added to your shell startup file (or remove the directory from your Windows user `PATH`).
-4. Optionally remove CLI configuration from `~/.config/seshi/` (`%APPDATA%\seshi\` on Windows).
+
+   This prints the ID of each upload token that is still valid. An admin can revoke it with `seshi tokens revoke <id>`.
+
+3. Delete the program: `~/.local/bin/seshi`, `%LOCALAPPDATA%\Programs\seshi`, or `npm rm -g @dosu/seshi`.
+
+4. Remove the lines under `# seshi` in your shell's startup file, or the folder from your Windows user `PATH`.
+
+What is left is your settings and data:
+
+| Folder | On Windows | What it holds |
+| --- | --- | --- |
+| `~/.config/seshi` | `%APPDATA%\seshi` | Your configuration |
+| `~/.local/state/seshi` | `%LOCALAPPDATA%\seshi` | The upload queue and capture state |
+| `~/.local/share/seshi/local` | `%LOCALAPPDATA%\seshi\local` | The sandbox that `seshi local` made |
+| `~/.local/share/seshi/store` | `%LOCALAPPDATA%\seshi\store` | Sessions captured with `seshi setup --local` |
+
+> [!CAUTION]
+> `store` can hold the only copy of your captured sessions. On Windows it is inside the state folder, so don't delete `%LOCALAPPDATA%\seshi` as a whole unless you want those sessions gone.

@@ -25,7 +25,7 @@ With a read-only root filesystem, mount these as writable:
 - `/tmp`
 - A folder that allows programs to run, named in `TMPDIR`. The Compose kit uses `/var/tmp/seshi`. Seshi unpacks its native libraries there.
 
-To build an image yourself, run `docker build -f apps/seshi/Dockerfile .` from the root of the repository. Add `--build-arg VARIANT=sql` for the DuckDB one. To run without a container, [install Seshi](install.md) and run `seshi serve`. For a LanceDB index, you need the [server build](install.md#server-build-for-lancedb-search).
+To build an image yourself, run `docker build -f apps/seshi/Dockerfile .` from the root of the repository. Add `--build-arg VARIANT=sql` for the DuckDB one. To run without a container, [install Seshi](install.md) and run `seshi serve`. For a LanceDB index, you need the [server build](install.md#server-builds-for-lancedb-search).
 
 ## Health checks
 

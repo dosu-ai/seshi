@@ -13,7 +13,7 @@ Once capture is on, it covers every session on the machine. You can [turn it off
 
    | You want to | Run |
    | --- | --- |
-   | Join a team server | `seshi login --server https://seshi.acme.com` ([Signing in](cli.md#signing-in)) |
+   | Join a team server | `seshi login --server https://seshi.acme.com` ([Signing in](sign-in.md)) |
    | Write to a shared bucket, with no server | `seshi init --serverless --url s3://<bucket>/<prefix>` ([Serverless mode](serverless.md)) |
    | Keep sessions on this machine | `seshi setup --local` to see what would change, then `seshi setup --local --yes`, which also does step 2. If you already set up a bucket, Seshi keeps using it, so check the `Store` line first |
 
