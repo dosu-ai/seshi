@@ -10,6 +10,22 @@ import type {
 import { classify } from "../cli/failures";
 import type { Failure } from "./types";
 
+/** One session's entries in its owner's change feed: read from `since` until an entry stamped
+ * after `until` or the feed's end, keeping those of `archive`, and at most `max` entries read. */
+export interface ChangesRead {
+  since: string;
+  until: string;
+  archive: string;
+  max: number;
+}
+
+export interface ChangesFound {
+  entries: { key: string; entry: ChangeEntry }[];
+  /** False when `max` entries were read before the feed passed `until` or ended: the session
+   * may have entries past them. */
+  complete: boolean;
+}
+
 export interface ServerView {
   mode: "server" | "serverless";
   where: string;
@@ -17,7 +33,7 @@ export interface ServerView {
   pointer?(format: string, sessionId: string): Promise<SessionMetadata | null>;
   getTrace(format: string, sessionId: string, hash: string): Promise<StoredTrace | null>;
   reviews(format: string, sessionId: string): Promise<ReviewDecision[] | null>;
-  changes?(since: string, limit: number): Promise<{ key: string; entry: ChangeEntry }[]>;
+  changes?(read: ChangesRead): Promise<ChangesFound>;
   search(q: string, format: string): Promise<SearchResults>;
 }
 

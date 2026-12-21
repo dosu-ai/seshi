@@ -10,6 +10,7 @@ import {
   type StoredTrace,
 } from "@seshi/model";
 import { describe, expect, it } from "vitest";
+import { MAX_CHANGES } from "./evidence";
 import {
   type CheckResult,
   chainCheck,
@@ -35,6 +36,7 @@ import {
   transcriptCheck,
   worst,
 } from "./index";
+import { readAll } from "./server";
 
 const NOW = new Date("2026-11-15T12:00:00.000Z");
 const SID = "s1";
@@ -204,7 +206,10 @@ function fakeServer(over: Partial<ServerView> = {}): ServerView {
         ? ({ content_hash: hash, records: traces[hash] } as unknown as StoredTrace)
         : null,
     reviews: async () => [],
-    changes: async () => [change("published", T1), change("published", T2)],
+    changes: async () => ({
+      entries: [change("published", T1), change("published", T2)],
+      complete: true,
+    }),
     search: async (q) => ({
       query: q,
       total: 1,
@@ -1207,7 +1212,7 @@ describe("search", () => {
     // the entries read, its latest is not.
     const caughtUp = "2026-11-15T13:00:00.000Z";
     const first = change("published", T1);
-    const others = Array.from({ length: 4999 }, (_, n) => {
+    const others = Array.from({ length: MAX_CHANGES }, (_, n) => {
       const c = change("published", `other-${n}`);
       return { ...c, entry: { ...c.entry, archive_id: "d".repeat(64) } };
     });
@@ -1217,7 +1222,11 @@ describe("search", () => {
         server: fakeServer({
           getSession: async (_format, id) =>
             id === SID ? metadata({ updated_at: "2026-11-15T13:30:00.000Z" }) : null,
-          changes: async (_since, limit) => [first, ...others].slice(0, limit),
+          changes: (read) =>
+            readAll(
+              async () => ({ entries: [first, ...others], cursor: "c", truncated: true }),
+              read,
+            ),
           search: async (q) => ({
             query: q,
             total: 0,
@@ -1233,6 +1242,67 @@ describe("search", () => {
     const check = searchCheck(ev);
     expectStatus(check, "warn");
     expect(check?.hint).toContain("has not caught up");
+  });
+});
+
+describe("reading a session's change entries", () => {
+  const ARCHIVE = "c".repeat(64);
+  const at = (minute: number) => new Date(NOW.getTime() + minute * 60_000).toISOString();
+  const entry = (n: number, archive: string, minute = 0) => {
+    const c = change("published", `h-${n}`);
+    return {
+      key: `k${String(n).padStart(6, "0")}`,
+      entry: { ...c.entry, archive_id: archive, at: at(minute) },
+    };
+  };
+  /** A feed in pages of `size`, counting the pages read. */
+  const feed = (items: ReturnType<typeof entry>[], size: number) => {
+    const state = { pages: 0 };
+    const page = async (after?: string) => {
+      state.pages++;
+      const from = after === undefined ? 0 : Number(after);
+      const to = Math.min(items.length, from + size);
+      return { entries: items.slice(from, to), cursor: String(to), truncated: to < items.length };
+    };
+    return { page, state };
+  };
+  const read = { until: at(60), archive: ARCHIVE, max: 5 };
+
+  it("calls a feed of exactly its most entries complete when the feed ends there", async () => {
+    const items = Array.from({ length: 5 }, (_, n) => entry(n, n === 4 ? ARCHIVE : "d".repeat(64)));
+    const got = await readAll(feed(items, 2).page, read);
+    expect(got.complete).toBe(true);
+    expect(got.entries.map((e) => e.key)).toEqual(["k000004"]);
+  });
+
+  it("is complete once an entry is past the session's last change, without reading further", async () => {
+    const items = [
+      ...Array.from({ length: 3 }, (_, n) => entry(n, n === 2 ? ARCHIVE : "d".repeat(64), n)),
+      entry(3, ARCHIVE, 61),
+      ...Array.from({ length: 20 }, (_, n) => entry(4 + n, "d".repeat(64), 62)),
+    ];
+    const { page, state } = feed(items, 2);
+    const got = await readAll(page, read);
+    expect(got).toEqual({ entries: [items[2]], complete: true });
+    expect(state.pages).toBe(2);
+  });
+
+  it("says it is cut off only when its most entries end before the session's last change", async () => {
+    const items = Array.from({ length: 6 }, (_, n) => entry(n, n === 5 ? ARCHIVE : "d".repeat(64)));
+    const got = await readAll(feed(items, 2).page, read);
+    expect(got).toEqual({ entries: [], complete: false });
+  });
+
+  it("warns, not fails, when the head's entry is not in a cut-off read", () => {
+    const cut = (truncated: boolean) =>
+      changesCheck(
+        evidence((ev) => {
+          ev.server.changes = [change("published", T1)];
+          if (truncated) ev.server.changes_truncated = true;
+        }),
+      );
+    expectStatus(cut(true), "warn");
+    expectStatus(cut(false), "fail");
   });
 });
 
