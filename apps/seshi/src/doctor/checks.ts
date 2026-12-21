@@ -1032,22 +1032,20 @@ export function changesCheck(ev: SessionEvidence): CheckResult {
     m.head &&
     !changes.some((c) => c.entry.kind === "published" && c.entry.content_hash === m.head)
   ) {
-    if (ev.server.changes_truncated) {
-      return result(
-        id,
-        title,
-        "warn",
-        `no published entry for its head ${short(m.head)} in the part of the feed read`,
-        {
-          detail: [summary],
-          hint: "the owner's feed is longer than the doctor reads; its entry may be further on",
-        },
-      );
-    }
-    return result(id, title, "fail", `no published entry for its head ${short(m.head)}`, {
-      detail: [summary],
-      hint: "search and feed readers never see the latest trace",
-    });
+    // Cut off before the session's last change, the feed may hold the entry further on.
+    const cut = ev.server.changes_truncated === true;
+    return result(
+      id,
+      title,
+      cut ? "warn" : "fail",
+      `no published entry for its head ${short(m.head)}${cut ? " in the part of the feed read" : ""}`,
+      {
+        detail: [summary],
+        hint: cut
+          ? "the owner's feed is longer than the doctor reads; its entry may be further on"
+          : "search and feed readers never see the latest trace",
+      },
+    );
   }
   return result(id, title, "ok", summary);
 }

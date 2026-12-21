@@ -40,6 +40,7 @@ export {
   entryWithFormat,
   type MetadataRead,
   type ReadChangesOptions,
+  readChangeEntries,
   readChanges,
 } from "./changes";
 export {

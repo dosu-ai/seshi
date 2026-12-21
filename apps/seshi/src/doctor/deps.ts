@@ -1,7 +1,7 @@
 import type { CaptureState, Decision, SessionState, SpoolItem } from "@seshi/capture";
 import type { ReviewDecision } from "@seshi/client";
 import type {
-  ChangeEntry,
+  ChangesPage,
   NormalizedRecord,
   SearchResults,
   SessionMetadata,
@@ -20,7 +20,7 @@ export interface ChangesRead {
 }
 
 export interface ChangesFound {
-  entries: { key: string; entry: ChangeEntry }[];
+  entries: ChangesPage["entries"];
   /** False when `max` entries were read before the feed passed `until` or ended: the session
    * may have entries past them. */
   complete: boolean;

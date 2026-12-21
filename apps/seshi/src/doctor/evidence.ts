@@ -31,7 +31,7 @@ export interface GatherOptions {
 export const MAX_CHANGES = 20_000;
 /** How long after the session's `updated_at` its change entries are looked for: a change entry
  * is written before its pointer, by a writer whose clock may run behind another's. */
-export const CHANGES_SKEW_MS = 10 * 60_000;
+const CHANGES_SKEW_MS = 10 * 60_000;
 
 /** The session's state entry as evidence: its retraction secret as a hash, and its labels as the
  * server stores them (`redact`): the state keeps what the hook resolved, which may hold a secret
@@ -278,18 +278,15 @@ export async function gatherEvidence(
     else evidence.server.reviews = reviews.value;
   }
   const archive = stored ?? evidence.server.retracted?.metadata ?? undefined;
-  if (server.changes && archive) {
+  const readChanges = server.changes;
+  if (readChanges && archive) {
     const since = new Date(Date.parse(archive.created_at) - 1000).toISOString();
     const until = new Date(Date.parse(archive.updated_at) + CHANGES_SKEW_MS).toISOString();
-    const changes = await attempt(
-      () =>
-        server.changes?.({ since, until, archive: archive.archive_id, max: MAX_CHANGES }) ?? {
-          entries: [],
-          complete: true,
-        },
+    const changes = await attempt(() =>
+      readChanges({ since, until, archive: archive.archive_id, max: MAX_CHANGES }),
     );
     if (changes.error) evidence.server.changes_error = changes.error;
-    else if (changes.value) {
+    else {
       evidence.server.changes = changes.value.entries;
       // The owner's feed went on past what was read: the session may have newer entries.
       if (!changes.value.complete) evidence.server.changes_truncated = true;

@@ -9,6 +9,7 @@ import {
   type SessionMetadata,
   type StoredTrace,
 } from "@seshi/model";
+import { keys } from "@seshi/store";
 import { describe, expect, it } from "vitest";
 import { MAX_CHANGES } from "./evidence";
 import {
@@ -36,7 +37,7 @@ import {
   transcriptCheck,
   worst,
 } from "./index";
-import { readAll } from "./server";
+import { type ChangeFeed, readAll } from "./server";
 
 const NOW = new Date("2026-11-15T12:00:00.000Z");
 const SID = "s1";
@@ -189,6 +190,41 @@ function change(kind: string, content_hash?: string) {
       ...(content_hash ? { content_hash } : {}),
     },
   } as unknown as NonNullable<SessionEvidence["server"]["changes"]>[number];
+}
+
+type Change = ReturnType<typeof change>;
+
+/** `items` as an owner's change feed in pages of `size`, counting the pages listed and the
+ * entries loaded. Each item's key must be a real change key. */
+function feedOf(items: Change[], size: number) {
+  const state = { pages: 0, loaded: 0 };
+  const byKey = new Map(items.map((c) => [c.key, c]));
+  const feed: ChangeFeed = {
+    list: async ({ after }) => {
+      state.pages++;
+      const from = after === undefined ? 0 : Number(after);
+      const to = Math.min(items.length, from + size);
+      return {
+        keys: items.slice(from, to).map((c) => c.key),
+        cursor: String(to),
+        truncated: to < items.length,
+      };
+    },
+    load: async (wanted) => {
+      state.loaded += wanted.length;
+      return wanted.flatMap((k) => byKey.get(k) ?? []);
+    },
+  };
+  return { feed, state };
+}
+
+/** A change entry for `archive` at `at`, under a key that names them as the feed's do. */
+function keyed(n: number, archive: string, at: string): Change {
+  const c = change("tombstone");
+  return {
+    key: keys.change("me", at, archive, n.toString(16).padStart(8, "0"), "tombstone", null),
+    entry: { ...c.entry, archive_id: archive, at },
+  } as Change;
 }
 
 function state(sessions: Record<string, SessionState> = { [KEY]: entry() }): CaptureState {
@@ -1211,22 +1247,18 @@ describe("search", () => {
     // The owner's feed holds more than the doctor reads: the session's first publish is among
     // the entries read, its latest is not.
     const caughtUp = "2026-11-15T13:00:00.000Z";
-    const first = change("published", T1);
-    const others = Array.from({ length: MAX_CHANGES }, (_, n) => {
-      const c = change("published", `other-${n}`);
-      return { ...c, entry: { ...c.entry, archive_id: "d".repeat(64) } };
-    });
+    const first = keyed(0, "c".repeat(64), NOW.toISOString());
+    const others = Array.from({ length: MAX_CHANGES }, (_, n) =>
+      keyed(n + 1, "d".repeat(64), NOW.toISOString()),
+    );
+    const { feed } = feedOf([first, ...others], 1000);
     const ev = await gatherEvidence(
       { agent: "claude-code", session_id: SID },
       deps({
         server: fakeServer({
           getSession: async (_format, id) =>
             id === SID ? metadata({ updated_at: "2026-11-15T13:30:00.000Z" }) : null,
-          changes: (read) =>
-            readAll(
-              async () => ({ entries: [first, ...others], cursor: "c", truncated: true }),
-              read,
-            ),
+          changes: (read) => readAll(feed, read),
           search: async (q) => ({
             query: q,
             total: 0,
@@ -1247,50 +1279,37 @@ describe("search", () => {
 
 describe("reading a session's change entries", () => {
   const ARCHIVE = "c".repeat(64);
+  const OTHER = "d".repeat(64);
   const at = (minute: number) => new Date(NOW.getTime() + minute * 60_000).toISOString();
-  const entry = (n: number, archive: string, minute = 0) => {
-    const c = change("published", `h-${n}`);
-    return {
-      key: `k${String(n).padStart(6, "0")}`,
-      entry: { ...c.entry, archive_id: archive, at: at(minute) },
-    };
-  };
-  /** A feed in pages of `size`, counting the pages read. */
-  const feed = (items: ReturnType<typeof entry>[], size: number) => {
-    const state = { pages: 0 };
-    const page = async (after?: string) => {
-      state.pages++;
-      const from = after === undefined ? 0 : Number(after);
-      const to = Math.min(items.length, from + size);
-      return { entries: items.slice(from, to), cursor: String(to), truncated: to < items.length };
-    };
-    return { page, state };
-  };
-  const read = { until: at(60), archive: ARCHIVE, max: 5 };
+  const read = { since: at(0), until: at(60), archive: ARCHIVE, max: 5 };
 
   it("calls a feed of exactly its most entries complete when the feed ends there", async () => {
-    const items = Array.from({ length: 5 }, (_, n) => entry(n, n === 4 ? ARCHIVE : "d".repeat(64)));
-    const got = await readAll(feed(items, 2).page, read);
-    expect(got.complete).toBe(true);
-    expect(got.entries.map((e) => e.key)).toEqual(["k000004"]);
+    const items = Array.from({ length: 5 }, (_, n) => keyed(n, n === 4 ? ARCHIVE : OTHER, at(0)));
+    const got = await readAll(feedOf(items, 2).feed, read);
+    expect(got).toEqual({ entries: [items[4]], complete: true });
   });
 
-  it("is complete once an entry is past the session's last change, without reading further", async () => {
+  it("is complete at the first key past the session's last change, reading no further", async () => {
     const items = [
-      ...Array.from({ length: 3 }, (_, n) => entry(n, n === 2 ? ARCHIVE : "d".repeat(64), n)),
-      entry(3, ARCHIVE, 61),
-      ...Array.from({ length: 20 }, (_, n) => entry(4 + n, "d".repeat(64), 62)),
+      ...Array.from({ length: 3 }, (_, n) => keyed(n, n === 2 ? ARCHIVE : OTHER, at(n))),
+      keyed(3, ARCHIVE, at(61)),
+      ...Array.from({ length: 20 }, (_, n) => keyed(4 + n, OTHER, at(62))),
     ];
-    const { page, state } = feed(items, 2);
-    const got = await readAll(page, read);
-    expect(got).toEqual({ entries: [items[2]], complete: true });
+    const { feed, state } = feedOf(items, 2);
+    expect(await readAll(feed, read)).toEqual({ entries: [items[2]], complete: true });
     expect(state.pages).toBe(2);
   });
 
+  it("loads only the session's own entries, judging the rest by their keys", async () => {
+    const items = Array.from({ length: 5 }, (_, n) => keyed(n, n % 2 ? ARCHIVE : OTHER, at(n)));
+    const { feed, state } = feedOf(items, 2);
+    expect((await readAll(feed, read)).entries).toEqual([items[1], items[3]]);
+    expect(state.loaded).toBe(2);
+  });
+
   it("says it is cut off only when its most entries end before the session's last change", async () => {
-    const items = Array.from({ length: 6 }, (_, n) => entry(n, n === 5 ? ARCHIVE : "d".repeat(64)));
-    const got = await readAll(feed(items, 2).page, read);
-    expect(got).toEqual({ entries: [], complete: false });
+    const items = Array.from({ length: 6 }, (_, n) => keyed(n, n === 5 ? ARCHIVE : OTHER, at(0)));
+    expect(await readAll(feedOf(items, 2).feed, read)).toEqual({ entries: [], complete: false });
   });
 
   it("warns, not fails, when the head's entry is not in a cut-off read", () => {

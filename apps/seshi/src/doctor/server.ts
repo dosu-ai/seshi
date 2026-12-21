@@ -1,8 +1,20 @@
-import type { ChangeEntry } from "@seshi/model";
+import type { ChangesPage } from "@seshi/model";
+import { changeStamp, keys, parseChangeKey } from "@seshi/store";
 import { type Backend, ServerBackend, ServerlessBackend } from "../backend";
 import type { ChangesFound, ChangesRead, ServerView } from "./deps";
 
 const CHANGE_PAGE = 1000;
+
+/** An owner's change feed as the doctor reads it: a page of keys at a time, from `after` (the
+ * last page's `cursor`) or else from `since`, and the entries behind the keys it keeps. */
+export interface ChangeFeed {
+  list(page: { after?: string; since: string; limit: number }): Promise<{
+    keys: string[];
+    cursor: string | undefined;
+    truncated: boolean;
+  }>;
+  load(keys: string[]): Promise<ChangesPage["entries"]>;
+}
 
 export function serverView(backend: Backend): ServerView {
   const view: ServerView = {
@@ -14,14 +26,21 @@ export function serverView(backend: Backend): ServerView {
     search: (q, format) => backend.search({ q, agent: format, limit: 50 }),
   };
   if (backend instanceof ServerBackend) {
-    view.changes = (read) =>
-      readAll(
-        (after) =>
-          backend.db.changes(
-            after ? { after, limit: CHANGE_PAGE } : { since: read.since, limit: CHANGE_PAGE },
-          ),
+    view.changes = (read) => {
+      // The API answers with the entries themselves, so a page's are kept until asked for.
+      let listed = new Map<string, ChangesPage["entries"][number]>();
+      return readAll(
+        {
+          list: async (page) => {
+            const got = await backend.db.changes(page);
+            listed = new Map(got.entries.map((e) => [e.key, e]));
+            return { keys: [...listed.keys()], cursor: got.cursor, truncated: got.truncated };
+          },
+          load: async (wanted) => wanted.flatMap((key) => listed.get(key) ?? []),
+        },
         read,
       );
+    };
   }
   if (backend instanceof ServerlessBackend) {
     const { instance, owner } = backend;
@@ -30,14 +49,20 @@ export function serverView(backend: Backend): ServerView {
       return getSession(instance.store, owner, format, id);
     };
     view.changes = async (read) => {
-      const { readChanges } = await import("@seshi/store");
+      const { readChangeEntries } = await import("@seshi/store");
+      const prefix = keys.changes(owner);
+      // Keys name their time and session, so only the session's own entries are read.
       return readAll(
-        (after) =>
-          readChanges(
-            instance.store,
-            owner,
-            after ? { after, limit: CHANGE_PAGE } : { since: read.since, limit: CHANGE_PAGE },
-          ),
+        {
+          list: async ({ after, since, limit }) => {
+            const page = await instance.store.list(prefix, {
+              startAfter: after ?? `${prefix}${changeStamp(since)}`,
+              limit,
+            });
+            return { keys: page.keys, cursor: page.keys.at(-1), truncated: page.truncated };
+          },
+          load: (wanted) => readChangeEntries(instance.store, owner, wanted),
+        },
         read,
       );
     };
@@ -45,29 +70,34 @@ export function serverView(backend: Backend): ServerView {
   return view;
 }
 
-/** Pages through the feed for `read.archive`'s entries. The feed is in time order, so it is
- * complete once an entry is stamped after `read.until`, or the feed ends. */
-export async function readAll(
-  page: (after?: string) => Promise<{
-    entries: { key: string; entry: ChangeEntry }[];
-    cursor: string | undefined;
-    truncated: boolean;
-  }>,
-  read: Pick<ChangesRead, "until" | "archive" | "max">,
-): Promise<ChangesFound> {
+/** Pages through `feed` for `read.archive`'s entries, judging each by its key: the feed is in
+ * key order, which is time order, so it is complete at the first key stamped after
+ * `read.until`, or at its end. */
+export async function readAll(feed: ChangeFeed, read: ChangesRead): Promise<ChangesFound> {
   const until = Date.parse(read.until);
-  const entries: { key: string; entry: ChangeEntry }[] = [];
+  const entries: ChangesPage["entries"] = [];
   let seen = 0;
   let after: string | undefined;
   for (;;) {
-    const got = await page(after);
-    for (const item of got.entries) {
-      if (Date.parse(item.entry.at) > until) return { entries, complete: true };
-      if (seen >= read.max) return { entries, complete: false };
+    const page = await feed.list({ after, since: read.since, limit: CHANGE_PAGE });
+    const wanted: string[] = [];
+    let complete: boolean | undefined;
+    for (const key of page.keys) {
+      const parsed = parseChangeKey(key);
+      if (parsed && parsed.at > until) {
+        complete = true;
+        break;
+      }
+      if (seen >= read.max) {
+        complete = false;
+        break;
+      }
       seen++;
-      if (item.entry.archive_id === read.archive) entries.push(item);
+      if (parsed?.archive_id === read.archive) wanted.push(key);
     }
-    if (!got.truncated || got.cursor === undefined) return { entries, complete: true };
-    after = got.cursor;
+    if (wanted.length > 0) entries.push(...(await feed.load(wanted)));
+    if (complete !== undefined) return { entries, complete };
+    if (!page.truncated || page.cursor === undefined) return { entries, complete: true };
+    after = page.cursor;
   }
 }
