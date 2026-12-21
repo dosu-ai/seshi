@@ -74,10 +74,11 @@ export interface Thresholds {
  * drop sits between them. OpenAI's probabilities run higher on the same parts: it flags with
  * confidence, so its redact threshold is high, and its drop threshold sits just above it.
  * Gemini's values were set on Gemini Decision 1 and rechecked on Gemini Decision 2, which
- * scored true drops well above 0.75 and everything else well below 0.5 (docs/model-review.md).
+ * scored true drops well above 0.75 and everything else well below 0.5
+ * (docs/model-review-tuning.md).
  * raven-1 (openrouter-decisions) was tuned on the synthetic set in
  * packages/ts/review/testdata/decision-eval: drop at 0.7 caught more drops than 0.75 with no more
- * false drops (docs/model-review.md).
+ * false drops (docs/model-review-tuning.md).
  * A likely drop below the drop threshold is still redacted, never allowed. */
 export const DEFAULT_THRESHOLDS: Readonly<Partial<Record<ReviewProvider, Thresholds>>> = {
   typesafe: { drop: 0.85, redact: 0.5 },

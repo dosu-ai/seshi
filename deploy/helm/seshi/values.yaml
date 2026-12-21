@@ -81,7 +81,7 @@ config: {}
 # lower-case letters, digits and dashes; they load in name order.
 dropIns: {}
 
-# Redaction rule packs (docs/redaction.md): file name -> contents. Each is mounted under
+# Redaction rule packs (docs/redaction-rules.md): file name -> contents. Each is mounted under
 # /etc/seshi/packs/ and added to redaction.packs.
 redactionPacks: {}
 

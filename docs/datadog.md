@@ -1,120 +1,133 @@
-# Datadog sync
+# Import from Datadog
 
-Seshi can sync coding-agent sessions from Datadog LLM Observability. [Datadog Trajectory](https://github.com/datadog-labs/trajectory) publishes each captured session to Datadog as one trace per turn. Because LLM Observability has no push export, a Seshi worker polls the Datadog Export API (`POST /api/v2/llm-obs/v1/spans/events/search`) and reassembles each session from its turns. Nothing needs to be installed on developer laptops.
+If your team already sends coding sessions to Datadog with [Datadog Trajectory](https://github.com/datadog-labs/trajectory), Seshi can import them from there. A Seshi server reads them from Datadog LLM Observability every five minutes, so you install nothing on laptops.
 
 > [!WARNING]
-> Datadog marks the Export API as preview. Seshi validates the response shape it was tested against and fails runs loudly (`the Datadog Export API answer changed shape: …`) instead of silently treating schema changes as empty results.
+> Datadog marks the Export API that Seshi reads as a preview, so it can change. If it does, imports stop with the error `the Datadog Export API answer changed shape` until you [upgrade Seshi](install.md).
 
-## Setup
+## What it imports
 
-1. **Create Datadog API and application keys.** The application key requires read access to LLM Observability. If your Datadog organization supports scoped keys, create a scoped application key with only the `llm_observability_read` permission.
+- **Trajectory sessions,** with prompts, replies, tool calls, and the model, tokens and duration of each request.
+- **Sessions from other apps** in LLM Observability, if their spans have a `session_id` tag.
 
-2. **Add a `datadog` source to `seshi.toml`.** Keys use secret references, so you can commit the configuration file safely:
+What you get depends on Trajectory's capture level. At `minimal`, it sends Datadog no conversation text, so there is nothing for Seshi to store. Use `standard` or `full`.
+
+Your organization's exclude list and tool-call redaction list don't apply here. They match repositories, and Datadog's sessions don't name one. To leave sessions out, use `ml_app` and `tags`.
+
+## What you need
+
+- A Seshi [server](server.md) with a worker. Serverless mode has no sources.
+- A Datadog API key.
+- A Datadog application key that can read LLM Observability. If your organization has scoped keys, `llm_observability_read` is the only permission it needs.
+
+## Set it up
+
+1. Add the source to `seshi.toml`:
 
    ```toml
    [[sources]]
    id = "datadog-prod"
    type = "datadog"
-   site = "datadoghq.com"          # or datadoghq.eu, us5.datadoghq.com, ap1.datadoghq.com, etc.
+   site = "datadoghq.com"
    api_key = { env = "DD_API_KEY" }
    app_key = { env = "DD_APP_KEY" }
-   ml_app = "coding-agents"        # Trajectory's default ml_app
-   # tags = ["env:prod"]           # key:value pairs; a span must match all listed tags
-   # visibility = "owner"          # default: default_visibility (org)
-   # interval = "5m"               # polling frequency
-   # overlap = "10m"               # how far before the checkpoint each run re-reads
-   # lag = "2m"                    # how far behind current time each run stops
-   # backfill = "7d"               # how far back the first run reads
-   # page_size = 500               # spans per page (Datadog allows up to 5000, 50 MB)
-   # quiet_period = "10m"          # publish a session after this much span inactivity
+   ml_app = "coding-agents"
    ```
 
-   See [config.md](config-sources.md) for every source field. To route requests through a proxy, set `api_url` to override `https://api.<site>`. Because keys travel in request headers, `api_url` must use `https` (plain `http` is permitted for `localhost` only).
+   Set `site` to your Datadog site, such as `datadoghq.eu` or `us5.datadoghq.com`. `coding-agents` is the `ml_app` that Trajectory uses unless you change it.
 
-3. **Restart `seshi serve` with the worker role.** Confirm polling with `seshi sync status datadog-prod`, or trigger a single poll with `seshi sync run datadog-prod` (useful for testing or cron). If you run without a worker, also schedule `seshi sync assemble` via cron: polling stores spans, and the assembler publishes sessions.
+2. Check the config, and try one import from the machine that runs the server:
 
-## Polling and checkpoints
+   ```sh
+   seshi config check --config seshi.toml
+   seshi sync run datadog-prod --config seshi.toml
+   ```
 
-Each polling run queries a single time window, oldest spans first, one page at a time:
+3. [Reload the server](config.md#reloading). From then on, its worker polls Datadog. The first run goes back seven days.
 
-- **Time window:** Runs from `checkpoint - overlap` (catching spans indexed late by Datadog) through `now - lag`.
-- **Initial run:** Starts at `now - backfill`.
-- **Overlap deduplication:** Spans already ingested from the overlap window are skipped by span ID.
-- **Checkpointing:** The checkpoint (`sources/<id>/checkpoint.json`) is saved after each page once its spans are written to the span store.
-- **Pagination handoff:** After reading 20 pages, a run hands off immediately to the next run, which resumes from the saved page cursor. If Datadog rejects a stale cursor, the poller restarts the time window from the beginning.
+By default, everyone in your organization can read the imported sessions. To keep them from other members, add `visibility = "owner"` to the source before the first import. Admins and service tokens with read access can still read them.
 
-### Retries and error handling
+## Check that it works
 
-- **Rate limits (`429`):** Seshi honors `Retry-After` or `X-RateLimit-Reset` up to 5 minutes. If Datadog requests a longer wait, the run fails so job backoff takes over.
-- **Transient failures:** `5xx` responses, network errors, and 2-minute request timeouts are retried automatically.
-- **Authentication errors (`401`, `403`):** Immediately fail the run with the reported reason.
-- **Redirects (`3xx`):** Never followed (to avoid leaking API keys to another host). Redirects fail the run and report the status code.
-- **Checkpoint safety:** A failed run leaves the checkpoint unchanged so the next run retries the same spans.
+```sh
+seshi sync status datadog-prod --config seshi.toml
+```
 
-## Session assembly
+`stored` counts imported sessions. An admin who is signed in to the server can run this from any machine, without `--config`.
 
-1. **Grouping.** Spans are grouped into sessions by `trajectory.session_id` (present on every Trajectory turn span), falling back to `trajectory.trace_correlation.session_id` (compaction and correlation spans), and finally a `session_id` tag (native LLM Observability sessions for non-Trajectory apps).
-   - Spans without a session identifier and Trajectory's automated oversight traces are skipped and counted in the run's log output.
-   - Malformed items missing a span ID, trace ID, or start time are skipped and recorded once per page as `unreadable_spans` under `sources/<source-id>/failed/` (viewable via `seshi sync failed <source-id>` and counted as `failed` in source health); valid spans on the same page are stored normally. These failure records are not deduplicated, so an unreadable item seen again during an overlap or window restart creates another record.
+With the default settings, a turn can take about 17 minutes to appear. Seshi checks every 5 minutes, leaves out the last 2 minutes, and waits until a session has been quiet for 10.
 
-2. **Normalization and redaction.** Spans are normalized and redacted on arrival into the span store, matching the OTLP pipeline ([otlp.md](otlp.md#what-happens-to-spans)). The server's built-in and operator redaction rules run across span text, tool calls, and LLM call errors, recording rule match counts per span record. Unredacted data is never stored.
+Sessions belong to the source's service account. The person's email and username are recorded with the session, but they don't make that person its owner. Read a session with:
 
-3. **Assembly and publication.** The worker's `assembler` job publishes a session once no new spans arrive for the source's `quiet_period`.
-   - Published sessions belong to `svc:<source-id>` with `owner_basis: service` and inherit the source's `visibility`.
-   - `metadata.redaction` counts each match once across the session.
-   - Model review runs before storage: any `[[review.policies]]` entry targeting the Datadog source applies, and dropped sessions are recorded under `sources/<source-id>/dropped/`.
-
-Datadog sessions are stored under the `datadog-llmobs` format:
-
-```text
+```http
 GET /v1/sessions/datadog-llmobs/<session id>?owner=svc:datadog-prod
 ```
 
-### Session contents
+## Settings
 
-Because Trajectory turns repeat information across spans (a turn's output duplicates its final message, and LLM span inputs duplicate conversation history), Seshi extracts each piece of data from one authoritative source:
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `api_key`, `app_key` | Required | Your Datadog keys |
+| `site` | `"datadoghq.com"` | Your Datadog site |
+| `api_url` | `https://api.<site>` | Another address for the API, such as a proxy. It must use `https`, except on `localhost` |
+| `ml_app` | Every app | Imports one LLM Observability app only |
+| `tags` | `[]` | Imports only spans with all of these tags, such as `["env:prod"]` |
+| `interval` | `"5m"` | How often to check |
+| `backfill` | `"7d"` | How far back the first run goes |
+| `quiet_period` | `"10m"` | How long a session must be quiet before Seshi publishes it |
+| `lag` | `"2m"` | How close to now each run reads |
+| `overlap` | `"10m"` | How much each run reads again, to catch spans that Datadog indexed late |
+| `page_size` | `500` | Spans in one request, up to 5,000 |
 
-| Source span or attribute | Session data |
-|---|---|
-| Turn root input (`trajectory.semantic_type:turn`) | `user` record |
-| Agent message output (`agent_message`, `inference-N`) | `assistant` record (and `reasoning`) |
-| Turn root output | `assistant` record (used only when no agent message provides one) |
-| Tool span | Tool call and result, including duration and failure status |
-| Compaction span | `observation` |
-| LLM spans | Turn LLM calls (model, provider, timestamps, token usage, stop reason, parameters, error): uses real captured calls (`trajectory.llm_call:true`) linked to their agent messages, or falls back to the synthetic span with turn totals (`trajectory.placeholder_llm_span:true`) linked to the turn's last message. Each turn's tokens are counted once. |
-| `trajectory.user_email`, `git.email`, `trajectory.user`, `github.username` | Metadata claims (never used for ownership) |
-| `project_dir` | Session `project` |
+Every source also takes `enabled`, `visibility`, `filter` and `labels`. See [Sources](config-sources.md).
 
-For non-Trajectory LLM Observability apps, Seshi reads spans by span kind: LLM span messages (dropping repeated history), falling back to trace root input and output, plus tool spans.
+## What is stored
 
-## Capture level
+Seshi runs your [redaction rules](redaction.md) on each span as it arrives, and stores the result in the bucket. It never stores the original. When a session is quiet, Seshi builds it from its spans, runs the [session filter](config-server.md#which-sessions-are-too-short-to-store-filter) and [model review](model-review.md), and publishes it.
 
-Session completeness depends on the Trajectory destination's capture level. At `minimal`, Trajectory exports only IDs, timestamps, and token counts with no conversation text. Those nearly empty sessions are dropped by the session filter and counted as `filtered` in source health.
+> [!IMPORTANT]
+> The stored spans stay in the bucket even if the filter or model review drops the session or removes text from it. The API doesn't serve them, but anyone who can read the bucket can. Deleting the session deletes them.
 
-If `seshi sync status <id>` reports mostly `filtered` sessions, raise Trajectory's capture level to `standard` or `full` for this destination.
+<details>
+<summary>What Seshi keeps from a Trajectory session</summary>
 
-## Reprocessing
+| In Datadog | In the session |
+| --- | --- |
+| The input of a turn | A prompt |
+| An agent message | A reply, with its reasoning |
+| The output of a turn | A reply, if no agent message holds it |
+| A tool span | A tool call and its result, with duration and whether it failed |
+| A compaction span | A note that the history was compacted |
+| LLM spans | Model, provider, times, tokens, stop reason, parameters and error |
+| `trajectory.user_email`, `git.email`, `trajectory.user`, `github.username` | Who ran it |
+| `project_dir` | The project |
 
-To re-read spans starting from a specific timestamp (within Datadog's LLM Observability retention window), run:
+Seshi leaves out Trajectory's automated oversight traces, and spans that belong to no session.
+
+</details>
+
+## Import again
+
+Seshi can read from a date again, as long as Datadog still has the data:
 
 ```sh
-seshi reprocess --source datadog-prod --since 2026-11-01
+seshi reprocess --source datadog-prod --since 2026-11-01 --config seshi.toml
 ```
 
-- Omitting `--since` resets the source to its configured `backfill`.
-- Providing a `--since` timestamp later than the current checkpoint leaves the checkpoint unchanged (spans after it are already unread and will be fetched normally).
-- Future `--since` timestamps are rejected.
+The worker does this on its next run. Without `--since`, the source starts again from `backfill`.
 
 ## Troubleshooting
 
-| Symptom | Cause and fix |
-|---|---|
-| `Datadog answered 403 … (check api_key and app_key…)` | Invalid key, key for a different Datadog site, or an application key missing `llm_observability_read`. |
-| `the Datadog Export API answer changed shape` | Datadog changed the preview API schema and the poller requires an update. The checkpoint did not advance. |
-| `Datadog answered 30x (a redirect, not followed…)` | `site` or `api_url` points to a redirecting host (often `app.` instead of `api.`, or a proxy). Point it directly at the API host. |
-| `Datadog rate-limited the search for …s` | Datadog requested a retry wait exceeding 5 minutes; the worker job will retry later with backoff. |
-| Sessions appear late | `lag`, `interval`, and `quiet_period` are additive; a turn typically appears after roughly the sum of all three. |
-| Missing sessions with `filtered` in health | Trajectory is configured at `minimal` capture level, or the session filter rejected the session as too short (`[filter]` or the source's `filter`). |
-| `unreadable_spans` in `seshi sync failed` | Some page items were not valid spans and were skipped while valid items were stored. Datadog's response shape may be drifting from the documented schema. |
-| `… without a session tag, skipped` in logs | Spans belong to an app that does not set a session identifier. Filter them out with `ml_app` or `tags`. |
-| Session also exists under `datadog-trajectory` | The same session was also uploaded directly from the Trajectory daemon's file. Both sessions are stored with matching `native_session_id`. |
+If a run fails, Seshi tries again later from the last page it saved.
+
+| What you see | What to do |
+| --- | --- |
+| `Datadog answered 403 … (check api_key and app_key…)` | Check that both keys belong to this `site`, and that the application key can read LLM Observability |
+| `Datadog answered 30x (a redirect, not followed…)` | `site` or `api_url` points to an address that redirects. Use the API's own address |
+| `Datadog rate-limited the search for …s` | Datadog asked for a wait of over 5 minutes. Seshi tries again later |
+| `the Datadog Export API answer changed shape` | Datadog changed its preview API. [Upgrade Seshi](install.md) |
+| Many sessions are `filtered` | Trajectory's capture level is `minimal`, or the sessions are shorter than your session filter allows |
+| `unreadable_spans` in `seshi sync failed` | Datadog returned items that weren't valid spans. Seshi skipped those and stored the rest |
+| Sessions are missing, and the log says `without a session tag, skipped` | That app doesn't set a session ID, so Seshi can't group its spans |
+| A session also appears as `datadog-trajectory` | Someone also uploaded it from the laptop. Both copies are kept |
+| Nothing is published, but the status shows no errors | No worker is running. Start one, or run `seshi sync run` and `seshi sync assemble` from cron |

@@ -1,90 +1,119 @@
-# Claude Compliance API sync
+# Import Claude Enterprise sessions
 
-Seshi can sync Claude cloud sessions from Anthropic's Compliance API, covering threads in Claude projects, cloud Cowork sessions, and Claude Tag sessions started in Slack. A Seshi worker polls the API's remote sessions endpoint using a Compliance Access Key and appends new messages to each corresponding Seshi session. Nothing runs inside session VMs and nothing is committed to repositories.
+If your company has Claude Enterprise, Seshi can import the sessions your people run in Claude's cloud, through Anthropic's Compliance API. That covers Cowork, Claude Tag and threads in Claude's projects. A Seshi server checks for new messages every five minutes, and nothing is installed on anyone's machine.
 
-## Supported surfaces
+## What it imports
 
-| Claude surface | Captured by Compliance API sync? | Notes |
-|---|---|---|
-| **Cowork (cloud)** | Yes | Does not receive server-managed settings, so Seshi's plugin cannot capture it. |
-| **Claude Tag (Slack)** | Yes | Does not receive server-managed settings, so Seshi's plugin cannot capture it. |
-| **Claude projects threads** | Yes | Can also be captured from inside the thread's VM by Seshi's Claude Code plugin ([Claude Code cloud sessions](claude-code-cloud.md#threads-in-claudes-projects)). |
-| **Claude Code cloud (`claude.ai/code`)** | No | Not exposed by the Compliance API. Capture using the plugin or committed hooks ([Claude Code cloud sessions](claude-code-cloud.md)). |
+| Where the session runs | Imported here | Another way to capture it |
+| --- | --- | --- |
+| Cowork in the cloud | Yes | None |
+| Claude Tag in Slack | Yes | [Hooks in a repository](claude-code-cloud.md#capture-for-one-repository) |
+| Threads in Claude's projects | Yes | [Seshi's plugin](claude-code-cloud.md#threads-in-claudes-projects) |
+| Claude Code on claude.ai/code | No | [Claude Code cloud sessions](claude-code-cloud.md) |
+| Claude Code or Cowork on a laptop | No | [Capture](capture.md) for Claude Code |
 
-> [!TIP]
-> The sync filters by product surface rather than by individual project. Omit `claude_projects` from `product_surfaces` only if *every* project with threads runs in a cloud environment configured for the Seshi plugin. Otherwise, keep `claude_projects` enabled (threads from plugin-enabled projects will be stored twice).
+You get prompts, replies, and tool calls with their results, up to about 1 MiB for each input or result. The API doesn't provide Claude's thinking, images, attached files, system prompts or token usage. Where it says that something was left out, Seshi stores a note in its place.
 
-## Setup
+> [!NOTE]
+> If you capture a session in both ways, it is stored twice. To avoid that for project threads, see [Leave out project threads](#leave-out-project-threads).
 
-1. **Create a Compliance Access Key.** The Compliance API requires a **Claude Enterprise** organization. Have an organization admin create a Compliance Access Key with the `read:compliance_user_data` scope ([Set up the Compliance API](https://platform.claude.com/docs/en/manage-claude/compliance-api-access)).
+Your organization's exclude list and tool-call redaction list don't apply here. They match repositories, and the API doesn't name one. To limit what is imported, use `product_surfaces`, `organization_ids` and `user_ids`.
 
-   > [!WARNING]
-   > This key grants read access to every member's sessions across all organizations it covers. Store and handle it accordingly.
+## What you need
 
-2. **Add a `claude-compliance` source to `seshi.toml`.** The key uses a secret reference so you can commit the configuration file safely:
+- A Seshi [server](server.md) with a worker. Serverless mode has no sources.
+- Claude Enterprise, with the Compliance API turned on.
+- A **Compliance Access Key** with the `read:compliance_user_data` scope. A primary owner or organization owner creates it on claude.ai, under **Organization settings > API**. See Anthropic's [setup guide](https://platform.claude.com/docs/en/manage-claude/compliance-api-access).
+
+> [!CAUTION]
+> This key can read every chat, file, project and session of every person in the organizations it covers, whatever you import. Keep it in a secrets manager, and don't give it the scope that deletes data.
+
+## Set it up
+
+1. Add the source to `seshi.toml`:
 
    ```toml
    [[sources]]
    id = "claude"
    type = "claude-compliance"
    api_key = { env = "ANTHROPIC_COMPLIANCE_ACCESS_KEY" }
-   # interval = "5m"                           # polling frequency
-   # lookback = "30d"                          # read updates for sessions created within this window
-   # product_surfaces = ["claude_projects"]    # default: all product surfaces
-   # organization_ids = ["91012d09-…"]         # default: all organizations readable by the key
-   # user_ids = ["user_01…"]                   # up to 10 user IDs; default: all users
-   # max_sessions = 50                         # transcripts fetched per poll; remainder wait for next poll
-   # visibility = "owner"                      # default: default_visibility (org)
+   visibility = "owner"
    ```
 
-3. **Reload or restart `seshi serve` with the worker role.** Confirm polling with `seshi sync status claude`, or trigger a single poll manually with `seshi sync run claude`.
+   These sessions come from the whole company and can be about anything, so this example keeps them from other members. Admins and service tokens with read access can still read them. Without `visibility`, everyone in your organization can.
 
-### Ownership, claims, and labels
+2. Check the config, and try one import from the machine that runs the server:
 
-- **Owner:** All synced sessions belong to the source's service account (`svc:claude`).
-- **Claims:** The user identified by the API (the session owner, or the initiating user for a Claude Tag session) is stored under metadata claims (`email` and `account_ids.anthropic`), never as the session owner.
-- **Labels:** Each session is automatically labeled with its origin when provided by the API: `claude.surface` (`claude_projects`, `cowork_remote`, `claude_tag`, etc.), `claude.project` (project ID), `claude.scheduled_task`, and `claude.agent`.
+   ```sh
+   seshi config check --config seshi.toml
+   seshi sync run claude --config seshi.toml
+   ```
 
-## Polling and checkpoints
+   While your server still has an [org key](server-access.md#tokens), the check warns that `visibility = "owner"` isn't enforced. That applies to sessions people upload. Someone with the org key can't read this source's sessions.
 
-Each polling cycle executes four steps:
+3. [Reload the server](config.md#reloading). From then on, its worker polls the API. It starts with sessions created in the last 30 days.
 
-1. Lists every remote session created within `lookback` (`GET /v1/compliance/apps/sessions/remote`, across all pages). Because the API provides no `updated_at` filter, the entire window is listed on every poll.
-2. Skips sessions whose `updated_at` has not changed since the last read, sessions still in `pending` status, and sessions whose product surface is not in `product_surfaces`.
-3. Fetches remaining sessions, oldest first, up to `max_sessions`. Each transcript is read completely across all pages, requesting tool inputs and outputs up to the API maximum (~1 MiB each instead of the 10,000-byte default).
-4. Appends all messages added after the last stored message as one JSONL line each (`claude-compliance-api`) and saves the checkpoint.
+Consider [model review](model-review.md) for this source. Cowork sessions often hold personal and business text that redaction rules can't recognize.
 
-### Compactions, filtering, and lookback
-
-- **Transcript rewrites:** If the last stored message is no longer present in the transcript (which occurs when the API rewrites subsequent messages after compaction) or has changed since it was stored (it was still streaming), Seshi resends the entire transcript to replace the stored session.
-- **Filtered sessions:** A session discarded by the session filter (too short) is resent in full the next time it updates.
-- **Lookback window:** Sessions created earlier than `lookback` are no longer listed, so subsequent updates to those threads are not captured. Increase `lookback` to cover longer-lived threads, keeping in mind that larger windows require more list API calls per poll.
-
-### Checkpoints and reprocessing
-
-The checkpoint (`sources/<id>/checkpoint.json`) stores per-session `updated_at`, last stored message ID and hash, session log length, creation time, and consecutive failure count. Entries older than `lookback` are pruned automatically.
-
-To re-read and replace every session within a time window, run:
+## Check that it works
 
 ```sh
-seshi reprocess --source claude --since 2026-11-01
+seshi sync status claude --config seshi.toml
 ```
 
-### Retries and error handling
+`stored` counts imports, and `filtered` counts sessions too short for your [session filter](config-server.md#which-sessions-are-too-short-to-store-filter). An admin who is signed in to the server can run this from any machine, without `--config`.
 
-- **Rate limits (`429`) and server errors (`5xx`):** Retried automatically using the `retry-after` header. If a `429` wait exceeds 1 minute, the poll fails instead so job backoff takes over.
-- **Authentication errors (`401`, `403`):** Immediately fail the entire poll.
-- **Per-transcript errors:** If a single transcript cannot be read (such as an oversized page) or is rejected by Seshi, the poller logs the error and retries that session with exponential backoff (starting at 5 minutes and doubling up to 24 hours) without blocking other sessions.
+Sessions belong to the source's service account, `svc:claude`. Each one records the email and Claude account ID of the person who ran it. For Claude Tag, that is the person who started it. Seshi also adds these [labels](http-api-upload.md#labels) when the API provides them:
 
-## Session contents
+| Label | What it holds |
+| --- | --- |
+| `claude.surface` | `cowork_remote`, `claude_tag` or `claude_projects` |
+| `claude.project` | The project's ID |
+| `claude.scheduled_task` | The scheduled task that started it |
+| `claude.agent` | The agent's ID |
 
-| API field or content block | Session data |
-|---|---|
-| User message text | `user` records |
-| Assistant message text | `assistant` records |
-| `tool_use` block | Assistant tool call (`input` contains the API's JSON string, which may be invalid JSON if truncated by the API) |
-| `tool_result` block | `tool` result (marked failed when `is_error` is true) |
-| `[… content not shown]` (system prompt or image) | `observation` |
-| Message with `content_unavailable` | `observation` reporting unavailable content |
+## Settings
 
-Content omitted by Anthropic's Compliance API does not appear in synced sessions: extended thinking, images and other binary attachments, system prompts, tool definitions, and files attached to a chat.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `api_key` | Required | The Compliance Access Key |
+| `interval` | `"5m"` | How often to check |
+| `lookback` | `"30d"` | Imports sessions created this recently. Older ones get no more updates |
+| `product_surfaces` | `[]` | Imports only these kinds, by the names under `claude.surface`. Empty means all of them |
+| `organization_ids` | `[]` | Imports only these organizations, up to 500. Empty means all that the key covers |
+| `user_ids` | `[]` | Imports only these people, up to 10. Empty means everyone |
+| `max_sessions` | `50` | The most sessions to read in one check, up to 1,000 |
+| `api_url` | `https://api.anthropic.com` | Another address for the API. It must use `https`, except on `localhost` |
+
+Every source also takes `enabled`, `visibility`, `filter` and `labels`. See [Sources](config-sources.md).
+
+If people keep threads open for longer than 30 days, raise `lookback`. Seshi lists every session in that window at each check, so a longer one makes more requests.
+
+### Leave out project threads
+
+Seshi's plugin can also capture project threads. If it covers *every* project that has threads, stop importing them here:
+
+```toml
+product_surfaces = ["cowork_remote", "claude_tag"]
+```
+
+You can't leave out one project at a time. Until the plugin covers all of them, keep importing threads. Some are stored twice, but none are missed.
+
+## Troubleshooting
+
+| What you see | What to do |
+| --- | --- |
+| `401` or `403` in the log | Check that the key is a Compliance Access Key with `read:compliance_user_data`. Nothing is imported until you fix it |
+| `429` in the log | Anthropic asked Seshi to slow down. It tries again later. If this keeps happening, raise `interval` |
+| One session is missing or behind | Seshi couldn't read it, or refused it. It tries again after 5 minutes, then waits twice as long each time, up to a day. Look in the server's log and in `seshi sync failed claude` |
+| New messages in an old thread don't arrive | The session was created before `lookback`. Raise it |
+
+### Import again
+
+To read every session in the `lookback` window again and replace what is stored:
+
+```sh
+seshi reprocess --source claude --since 2026-11-01 --config seshi.toml
+```
+
+This source ignores the date you give and always covers the whole window. Give `--since` anyway. Without it, Seshi forgets what it stored, and each session fails once with `offset_mismatch` before it is imported again.

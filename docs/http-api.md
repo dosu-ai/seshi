@@ -85,7 +85,7 @@ Uploads have [a few more](http-api-upload.md#errors).
 | `GET /v1/sessions/:format/:id/events` | Its messages and tool calls, in order. You can ask for a part with `from`, `to`, or `around` |
 | `GET /v1/sessions/:format/:id/trace` | The stored trace. `render` converts it to `letta`, `otlp`, or `atif` |
 | `GET /v1/sessions/:format/:id/export` | The same as `trace`, as a file download |
-| `GET /v1/sessions/:format/:id/reviews` | What [model review](model-review.md#what-is-stored) decided. Admins see the full record |
+| `GET /v1/sessions/:format/:id/reviews` | What [model review](model-review.md#see-what-review-did) decided. Admins see the full record |
 | `GET /v1/owners` | Every owner with sessions. Needs `sessions:read` |
 
 You can read your own sessions with any credential. Another owner's need `sessions:read`.

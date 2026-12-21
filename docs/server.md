@@ -68,7 +68,7 @@ Only the bucket is required. A team server usually sets a few more.
 | `auth.oidc.*` or `auth.github.*` | `SESHI_AUTH__OIDC__ISSUER`, `SESHI_AUTH__GITHUB__CLIENT_ID`, … | [Sign-in](server-access.md#set-up-sign-in) through your identity provider, Google Workspace, or GitHub |
 | `auth.session_keys.*` | `SESHI_AUTH__SESSION_KEYS__K1` | Required for sign-in. Signs session tokens, and needs at least 32 characters |
 | `auth.org_key.enabled` | `SESHI_AUTH__ORG_KEY__ENABLED` | `true` by default. Set it to `false` once everyone signs in |
-| `redaction.packs` | `SESHI_REDACTION__PACKS` | Your own [redaction rules](redaction.md), added to the built-in ones |
+| `redaction.packs` | `SESHI_REDACTION__PACKS` | Your own [redaction rules](redaction-rules.md), added to the built-in ones |
 | `server.listen` | `SESHI_SERVER__LISTEN` | The address to listen on. `:7200` by default |
 
 Seshi doesn't read `PORT`. If your platform sets it, pass the port with `--listen` or `SESHI_SERVER__LISTEN`.

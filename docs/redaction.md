@@ -1,172 +1,184 @@
 # Redaction
 
-Seshi redacts every session before storing any data, with no option to disable it. The server runs redaction rules on the normalized records of every upload, poll, and span. The capture uploader also runs the same rules locally before any data leaves the laptop ([Redacting before upload](uploads.md#secrets-are-removed-before-upload)), and the server re-redacts everything regardless. Raw transcripts are never stored; the redacted trace is the only persisted copy.
+Seshi runs redaction rules on every session before it stores it. This page explains what the rules remove, what they can miss, and how to apply new rules to sessions you already have.
 
-Redaction rules are organized into rule packs: a built-in pack bundled in the binary and any custom packs you configure. For sensitive content that regular expressions cannot reliably detect (such as passwords in prose or personal data), add [model review](model-review.md).
+> [!WARNING]
+> The rules find secrets by their shape and by where they appear. They can't find every secret, and they don't look for personal or customer data. Read [What the rules can miss](#what-the-rules-can-miss) before you rely on them.
 
-## Rule packs
-
-Redaction combines the built-in pack ([`packages/ts/redact/packs/builtin.toml`](../packages/ts/redact/packs/builtin.toml)) with custom packs listed in `redaction.packs`. Rules run on normalized records (where tool calls, file paths, and results are already separated into distinct fields) before any data is written.
-
-### Redaction order
-
-Every session passes through these stages in order:
-
-1. **Tool-call redaction pass (optional).** If a session originates from a repository or directory listed in `[capture] redact_tool_calls` (the server's list combined with the laptop's `capture.redact_tool_calls`), every string inside every tool call's input and result is replaced with `[redacted:tool-call]`. Tool names, IDs, order, and failure states are preserved ([Tool calls redacted](capture-rules.md#store-sessions-without-their-tool-calls)).
-   - On laptops, this pass runs per agent on the raw log before upload.
-   - On the server, it runs on normalized records before Pass 1 for server-managed sources (such as Cursor Cloud and span sets) and as a backstop for uploads whose `repo` matches the list when a laptop did not run it. On the server, it covers tool arguments and results, inline command output and background task results, and entire subagent sessions.
-   - Records already redacted by a laptop are left unchanged, and replacements are counted under `tool-call` in `redaction.counts`.
-   - Passes 1–3 still run on the remaining text. Because paths and commands have already been replaced, sensitive-file and secret-command calls remain `[redacted:tool-call]`, while text rules and built-in secret patterns still scan prompts and replies.
-2. **Pass 1: Sensitive tool calls.** When a tool call reads or writes a secrets file (such as `.env`, private keys, `~/.aws/credentials`, or Terraform state) or executes a command that prints secrets (`printenv`, `gh auth token`, `kubectl get secret`, `aws configure get`, `vault kv get`, `op read`, and similar), the call itself is preserved while its result is replaced with `[redacted:sensitive-file]` or `[redacted:secret-output]` and marked `withheld` in the trace.
-   - File call inputs preserve only the fields that identify the file path.
-   - Sensitive files are identified from path arguments, shell command tokens, or patch file headers, not from prose that merely mentions a filename.
-   - Tool results arriving in a later upload chunk are also withheld; the session's `metadata.json` records the IDs of withheld calls.
-3. **Pass 2: Custom text rules.** Your `[[rules]]` entries run in pack order on the fields specified by each rule's `applies_to` list.
-4. **Pass 3: Built-in secret patterns.** Built-in detectors match provider tokens, credential assignments, bearer headers, JWTs, connection URLs, private-key blocks, generic `vendor_<random>` keys not covered by a specific rule (`prefixed-token`), and high-entropy strings.
-
-| Marker | Written by |
+| Page | What it covers |
 | --- | --- |
-| `[redacted:tool-call]` | Tool-call redaction pass (`[capture] redact_tool_calls`) |
-| `[redacted:sensitive-file]`, `[redacted:secret-output]` | Pass 1 (sensitive tool calls) |
-| `[redacted:<rule id>]` | Passes 2 and 3 (or the rule's custom `replacement`) |
+| Redaction (this page) | What is removed, what isn't, and how to test and apply rules |
+| [Redaction rules](redaction-rules.md) | Write rules for your own secrets, files and commands |
+| [Model review](model-review.md) | Have a language model look for what rules can't match |
 
-Passes 2 and 3 skip structural fields (IDs, roles, timestamps, tool names, source, and branch). For sources that record LLM calls (such as OTLP), they also run as `text` over free-text LLM fields (`error` and string `parameters`).
+## What the rules remove
 
-Each session's `metadata.json` stores the active rule set's hash and firing counts per rule ID under `redaction`. Matched secret values are never recorded.
+| In the session | What Seshi stores instead |
+| --- | --- |
+| Keys and tokens with a known format, such as those from AWS, GitHub, GitLab, Stripe, Slack, npm, Anthropic, OpenAI and Google | `[redacted:github-token]`, `[redacted:stripe-key]` and so on |
+| A long value assigned to a name like `API_KEY`, `DB_PASSWORD` or `access_token` | `[redacted:credential]` |
+| A password, secret or token named in a sentence and written in quotes | `[redacted:quoted-secret]` |
+| Private key blocks, JSON Web Tokens, and the token after `Bearer` or `Basic` | `[redacted:private-key]`, `[redacted:jwt]`, `[redacted:bearer-token]` |
+| The password in a URL such as `postgres://app:…@db/prod` | `[redacted:url-credentials]` |
+| Random strings that look like a key no other rule names | `[redacted:prefixed-token]`, `[redacted:entropy]` |
+| The result of a tool call that reads or writes a secrets file, such as `.env` | `[redacted:sensitive-file]` |
+| The result of a command that prints secrets, such as `gh auth token` | `[redacted:secret-output]` |
 
-### Writing a rule pack
+For a file or command that holds secrets, Seshi keeps the call itself, so you can see that the agent read `.env`, and withholds the result. If the call writes the file, the contents in the call are withheld too. A result that arrives in a later upload is still withheld.
 
-A rule pack is a TOML file:
+The built-in rules are in [builtin.toml](../packages/ts/redact/packs/builtin.toml), with a description of each one.
 
-```toml
-id = "acme"                                          # Unique pack ID
-version = "2026-11-01"                               # Optional version label
-disable = ["entropy"]                                # Built-in rule IDs to disable
+<details>
+<summary>Files and commands whose results are withheld</summary>
 
-[[rules]]                                            # Text rules
-id = "acme-key"                                      # Appears in redaction counts; keep stable
-description = "Acme API keys"
-pattern = 'ACME-[0-9A-F]{32}'                        # RE2 syntax (or patterns = [...])
-replacement = "[redacted:acme-key]"                  # Default: [redacted:<id>]
-applies_to = ["text", "tool_input", "tool_output"]   # Default: all three
-tests.match = ["key ACME-0123456789ABCDEF0123456789ABCDEF"]
-tests.no_match = ["ACME-1234"]
+**Files:** `.env` and `.env.*` (except `.example`, `.sample`, `.template` and `.dist`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`, `*.jks`, SSH private keys such as `id_rsa` and `id_ed25519`, `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, `.git-credentials`, `.dockercfg`, `.docker/config.json`, `.aws/credentials`, Azure and Google Cloud credential files, `.kube/config`, `*.tfvars`, `*.tfstate`, `secrets.yml`, `secrets.yaml`, `.vault-token`, and Seshi's own credential files.
 
-[[rules]]
-id = "internal-key"
-pattern = 'internal-key: (?P<secret>\S+)'            # Only the `secret` capture group is replaced
+**Commands:** `printenv`, `env`, `set` and `export -p` on their own, and the commands that print secrets in `gh`, `glab`, `git credential`, `aws`, `gcloud`, `az`, `kubectl`, `vault`, `op`, `security`, `doppler`, `heroku`, `fly`, `sops`, `ansible-vault` and `pass`.
 
-[[sensitive_files]]
-id = "acme-master-key"
-globs = ["config/master.key", "secrets/**", "!secrets/README.md"]
-tests.match = ["app/config/master.key"]
+Seshi recognizes a file by the path in the call, by a word in a shell command such as `cat .env`, or by a patch header. A sentence that mentions `.env` withholds nothing.
 
-[[secret_commands]]
-id = "acme-token"
-pattern = 'acme-cli\s+token\b'
-tests.match = ["acme-cli token --org x"]
-```
+</details>
 
-- **Text rules (`[[rules]]`):** Regular expressions applied across text fields. Set `applies_to` to any subset of `text` (user, assistant, and system messages), `tool_input` (tool call arguments), and `tool_output` (tool return values). If the pattern defines a named capture group `secret`, only that group is replaced (in the example above, `internal-key: ` is preserved).
-- **RE2 engine:** Custom patterns execute under RE2, guaranteeing linear-time matching so crafted inputs cannot hang the server. RE2 does not support backreferences, lookahead, or lookbehind. At startup, the server rejects patterns that use unsupported syntax, match empty strings, or exceed size limits. Use `(?P<name>...)` or `(?<name>...)` for named groups and `(?i)` for case-insensitive matching. Built-in rules use reviewed JavaScript regular expressions.
-- **Sensitive files (`[[sensitive_files]]`):** `.gitignore`-style glob patterns. A pattern without `/` matches filenames in any directory; a pattern with `/` matches the trailing path; `**` crosses directories; `!` adds an exception that applies across all file rules, including built-in ones.
-- **Secret commands (`[[secret_commands]]`):** RE2 patterns matched at the start of each command in a shell line (after `;`, `&&`, `|`, `$(`, `sudo`, and `VAR=value`).
-- **Inline tests (`tests`):** Sample strings that the rule must redact (`match`) and leave unchanged (`no_match`). The server validates every rule against its test strings at startup and refuses to start if any test fails, reporting the file, rule ID, and failing string.
-- **Disabling built-in rules (`disable`):** Turns off built-in rules by ID. Inspect built-in IDs in the built-in pack or run `seshi redact test --json` to list every rule, its pack, and its enabled status. Custom rules cannot reuse a built-in rule ID.
-- **Rule IDs and idempotency:** Rule IDs must consist of lowercase hyphen-separated words and be unique across all packs, since counts are tracked by ID. Rules must be idempotent: no rule may alter any rule's replacement marker, ensuring that running redaction twice produces no additional changes. The server rejects rule sets that violate this check.
+## What the rules can miss
 
-### Legacy JSON rule files
+These are results from the built-in rules:
 
-`redaction.packs` also accepts `.json` files containing `patterns`, `sensitive_files`, and `secret_commands`. Seshi loads them together as the `legacy` pack, counting pattern matches as `custom-pattern` and replacing them with `[redacted:custom-pattern]`.
+| In the session | What Seshi stores |
+| --- | --- |
+| `DB_PASSWORD=hunter2hunter2hunter2` | `DB_PASSWORD=[redacted:credential]` |
+| `password is "hunter2"` | `password is "[redacted:quoted-secret]"` |
+| `password: hunter2` | Unchanged. An assigned value must have at least 16 characters |
+| `the admin password is hunter2` | Unchanged. Nothing marks which word is the secret |
+| `ssn 078-05-1120` | Unchanged. No rule looks for personal data |
 
-This matches the format used by Dosu's CLI for organization rules so existing files can be reused as-is. Client-side `excluded` and `names_only` lists in those files are ignored.
+Expect these to get through:
 
-> [!NOTE]
-> Legacy JSON patterns execute under RE2. Any existing pattern that relies on lookahead or lookbehind must be rewritten.
+- **Short secrets.** An assigned value needs 16 characters, or 8 for an access, refresh or ID token.
+- **Secrets in plain sentences,** unless they are in quotes or have a known format.
+- **Hex strings, file paths and lowercase words** that aren't assigned to a name like `api_key`. They look the same as hashes and ordinary code.
+- **Names, email addresses, phone numbers, customer records and private topics.** No built-in rule looks for them.
+- **Your source code.** Seshi stores what the agent read and wrote.
+- **A secrets file or command that isn't on the list.** A key with a known format in its output is still removed.
 
-### Reloading and client-side redaction
+The rules also don't read the fields that identify a session or structure it. These include tool names, IDs, timestamps, the branch, the project and repository names, and the name and email of the person who ran it.
 
-New rule packs take effect for sessions stored after the server reloads (`SIGHUP` or `POST /v1/admin/reload`) or restarts ([Reloading](config.md#reloading)). If a pack fails to compile, the reload is rejected and the previously active rules remain in force. Test packs with `seshi redact test` before deploying, and apply new rules to existing sessions with `seshi redact backfill` ([Trying and applying rules](#trying-and-applying-rules)).
+If that is too much to store, you have four stronger options:
 
-Clients can download the server's custom packs via `GET /v1/redaction/rules` (authenticated, with `ETag` support). Seshi's capture uploader fetches these packs to redact every chunk before upload ([Redacting before upload](uploads.md#secrets-are-removed-before-upload)), and the server re-redacts every upload regardless.
+- [Write rules](redaction-rules.md) for your own key formats, files and commands.
+- Turn on [model review](model-review.md), which reads the text for private details. It can miss things too, and it sends sessions to a model provider.
+- [Store sessions without their tool calls](capture-rules.md#store-sessions-without-their-tool-calls) in repositories you choose.
+- [Exclude a repository](uploads.md#your-organizations-capture-rules), so its sessions are never stored.
+
+## Where redaction runs
+
+- **On the laptop.** The uploader runs the built-in rules and your team's own rules [before it sends anything](uploads.md#secrets-are-removed-before-upload).
+- **On the server.** The server runs its rules again on everything it receives or imports, before it writes to the bucket. It does this whatever the laptop did.
+- **In serverless mode, only on the laptop.** No server checks the result, so a changed or outdated client could write text that isn't redacted.
+
+Seshi never writes the raw transcript to your bucket. Your agent's own logs stay on the laptop, unredacted, and Seshi doesn't change them.
+
+There is no setting that turns redaction off. A [rule pack](redaction-rules.md#turn-off-a-built-in-rule) can turn off built-in rules one by one, so treat changes to your packs as security changes.
+
+<details>
+<summary>The order the rules run in</summary>
+
+1. If the repository is on a [tool-call redaction list](capture-rules.md#store-sessions-without-their-tool-calls), every string in every tool call's input and result becomes `[redacted:tool-call]`.
+2. Tool calls that read secrets files or run commands that print secrets have their results withheld. On a laptop, step 1 has already replaced the paths and commands, so in a listed repository these results read `[redacted:tool-call]`. The server checks the calls before it replaces them, so there they read `[redacted:sensitive-file]` or `[redacted:secret-output]`.
+3. Your own text rules run, in the order of your packs.
+4. The built-in text rules run.
+
+If a source records its LLM calls, the text rules also run on their error messages and text parameters. They run on [label](uploads.md#labels) values too.
+
+</details>
+
+## See what was redacted
+
+Each session's `metadata.json` records which rules fired, how many times, and the hash of the rule set, under `redaction`. It never records what they matched.
+
+In the session itself, the marker names the rule, such as `[redacted:aws-access-key]`. A withheld tool result also has a `withheld` field.
 
 ## Trying and applying rules
 
-### Test rule packs locally
+New rules apply to sessions stored after you load them. Test them first, load them, then apply them to older sessions if you need to.
 
-`seshi redact test` validates and exercises rule packs locally without a running server. It loads the built-in pack, any `[redaction] packs` from `--config` (if specified), and every `--pack` file you pass.
+### Test rules on a file
 
-```sh
-# Validate all rules against their inline tests
-seshi redact test --pack ./acme.toml
-
-# Test against a transcript or plain text file (use - for stdin)
-seshi redact test --pack ./acme.toml ./transcript.jsonl
-seshi redact test --pack ./acme.toml --text --field tool_output ./output.txt
-```
-
-- **Without an input file:** Validates every rule against its `tests.match` and `tests.no_match` strings.
-- **With an input file (or `-` for stdin):** Reports firing counts and match locations: by record for transcripts (format auto-detected or specified with `--agent`, normalized and redacted identically to the server) or by line for plain text (`--text`, or when no transcript format matches; set `--field` to `text`, `tool_input`, or `tool_output`).
-- **Safe output:** Matched secret text is never printed. Pass `--print` to write the redacted records or text to stdout (the summary report moves to stderr).
-- **JSON output:** Pass `--json` to emit a single JSON document containing `rule_set`, `builtin`, `packs`, every rule (with pack, engine, and enabled status), `tests`, and (when testing a file) `input`, `matches`, and `output`.
-
-| Exit code | Meaning |
-| --- | --- |
-| `1` | One or more rule test strings failed |
-| `3` | A rule pack could not be loaded or compiled |
-| `4` | Input file not found |
-
-### Backfill stored sessions
-
-`seshi redact backfill` retroactively applies the server's current rule set to already-stored sessions.
+`seshi redact test` runs on your machine. It needs no server and sends nothing:
 
 ```sh
-# Preview changes without modifying stored data
-seshi redact backfill --since 30d --dry-run
-
-# Apply current rules to all sessions for a specific owner
-seshi redact backfill --all --owner alice@acme.com
+seshi redact test ./transcript.jsonl                     # the built-in rules
+seshi redact test --pack ./acme.toml ./transcript.jsonl  # with your own pack
 ```
 
-| Flag | Description |
+It prints which rules matched and where, and never the text they matched:
+
+```text
+claude-code transcript: 7 record(s)
+  secret-output      1  records 4
+  sensitive-file     2  records 3, 5
+Redacted: 2 rule(s) matched 3 time(s); what they matched is not shown (--print shows the redacted records)
+```
+
+To judge what the rules miss, add `--print` and read the redacted session. That text can hold any secret the rules didn't catch, so treat it like the original.
+
+| Option | What it does |
 | --- | --- |
-| `--since <duration\|time>` | Process sessions written within a duration (such as `30d`) or since a timestamp |
-| `--all` | Process all stored sessions |
-| `--owner <id>` | Restrict to a specific owner (repeatable) |
-| `--limit <n>` | Stop after rewriting `n` sessions |
-| `--as <owner>` | Owner recorded on `published` change entries (default `admin`, source `redaction`) |
-| `--dry-run` | Report what would change without modifying any objects |
-| `--json` | Emit machine-readable summary output (includes `sweep` deletion counts) |
+| `--pack <file>` | Adds a rule pack. You can repeat it |
+| `--config <file>` | Adds the packs in a server config. Without this or `--set`, only the built-in rules and `--pack` files run |
+| `--agent <format>` | Names the transcript's format, if Seshi doesn't detect it |
+| `--text` | Reads the file as plain text and reports line numbers |
+| `--field <field>` | With plain text, treats it as `text`, `tool_input` or `tool_output` |
+| `--print` | Writes the redacted output to stdout, and the report to stderr |
+| `--json` | Prints one JSON document, which also lists every rule |
+
+Use `-` as the file to read standard input. The command exits with `1` if one of a rule's own [tests](redaction-rules.md#test-each-rule) fails, `3` if a pack is invalid, and `4` if a file or pack doesn't exist.
+
+### Apply new rules to stored sessions
 
 > [!WARNING]
-> Redaction cannot be undone. Run `--dry-run` first to review what will change, and restart or reload the server with the new packs before backfilling so incoming uploads use the updated rules.
+> You can't undo redaction. Run with `--dry-run` first.
 
-**How backfill processes data:**
+1. [Load the new rules](redaction-rules.md#load-your-rules) on the server, so new uploads use them.
+2. On a machine with the server's config and access to the bucket, see what would change:
 
-- **Modified sessions:** Sessions previously redacted under an earlier rule set are re-redacted. If the new rules change any content, Seshi writes a single new trace containing the full session, deletes the old trace objects, updates redaction counts, and appends a `published` change entry with `replace: true` and `reason: "redacted"` so readers switch to the new trace.
-- **Unchanged sessions:** Sessions unaffected by the new rules only have their recorded rule set updated.
-- **Span records and shared messages:** OTLP and poller span records (`spans/`) redacted under an earlier rule set are re-redacted in place, including spans belonging to unpublished sessions (still waiting for quiet, or rejected by the session filter or model review). Shared input messages (`spans/messages/`, stored once each) are redacted alongside them: modified messages are re-stored redacted, and obsolete copies are deleted once no span record references them.
-- **Idempotency and resumption:** Backfill is safe to interrupt and re-run because sessions already redacted with the current rule set are skipped. Each stored trace records the rule set used to write it, so a session that received a chunk under the new rules before backfill still gets re-processed as a whole.
-- **Concurrent modifications:** If a session changes while backfill is running, the command exits with code `8`; re-run it to finish.
-- **Post-backfill sweep:** Every session inspected by backfill is swept afterward (see below), and the summary reports how many orphaned trace objects were deleted.
+   ```sh
+   seshi redact backfill --config seshi.toml --since 30d --dry-run
+   ```
 
-### Sweep orphaned trace objects
+3. Run it without `--dry-run`:
 
-A backfill or replace operation that stops midway (due to a crash or failed delete) can leave behind unreferenced trace objects containing data removed by the new rules. Readers are never served these objects, and sweeping deletes them.
+   ```sh
+   seshi redact backfill --config seshi.toml --since 30d
+   ```
 
-A sweep deletes any trace object that meets both conditions:
-- No session metadata references it (neither as the head nor as a continuation of a chunked session).
-- Its object timestamp (`LastModified` on S3, `mtime` on local files) is more than one hour old. This age guard prevents deleting trace objects belonging to an in-flight publish, which writes objects before updating the metadata pointer.
+You can leave out `--config` if the file is `/etc/seshi/seshi.toml` or `SESHI_CONFIG` names it. In serverless mode, [an admin's machine](serverless.md#what-you-are-trusting) runs it with a server config that points to the bucket.
 
-Only trace objects are deleted. Sweeps run automatically in three places:
-- On every session inspected during `seshi redact backfill`.
-- On the replaced session after every replace operation.
-- Once per day across the entire bucket via the background worker's `sweep` job (check the last run with `seshi workers status`).
+Seshi rewrites each session whose text changes under the new rules, deletes the old copy, and tells search and other readers to use the new one. It also redacts the stored [OpenTelemetry](otlp.md) and [Datadog](datadog.md) records behind those sessions, including records of sessions that were never published. It doesn't run model review.
 
-To run a sweep manually (such as from cron on a deployment without a worker, or to clear orphaned objects immediately), run from the directory containing the server config:
+If the command stops, or exits with `8` because a session changed or failed, run it again. Sessions that are already done are skipped.
+
+| Option | What it does |
+| --- | --- |
+| `--since <age or time>` | Covers sessions written since then, such as `30d` or `2026-11-01` |
+| `--all` | Covers every session. Give this or `--since` |
+| `--owner <id>` | Covers one owner. You can repeat it |
+| `--limit <n>` | Stops after rewriting this many sessions |
+| `--as <owner>` | The name recorded as the author of the change. Default `admin` |
+| `--dry-run` | Reports what would change, and changes nothing |
+| `--json` | Prints the summary as JSON |
+
+> [!CAUTION]
+> The old text can outlive the rewrite. If your bucket keeps old object versions, as it does with Seshi's Helm and OpenTofu setups, it stays there until those versions expire. A [LanceDB search index](search.md#a-shared-index-lancedb) also keeps it on disk for up to a day, unless you run `seshi search --scrub`. If a real secret leaked, change it.
+
+### Clear leftovers from an interrupted rewrite
+
+If a rewrite stops halfway, the bucket can keep an old copy that no session points to. Seshi never serves these copies, but they can hold text your new rules remove. The server's worker deletes them once a day, and every backfill cleans up the sessions it looks at.
+
+If you run no worker, or don't want to wait, clear them yourself:
 
 ```sh
-seshi redact sweep [--owner <id>]... [--dry-run] [--json]
+seshi redact sweep --config seshi.toml --dry-run
+seshi redact sweep --config seshi.toml
 ```
 
-The command lists each deleted object and exits with code `1` if any session could not be swept (failed sessions are retried on the next sweep).
+It lists each object it deletes, and leaves anything less than an hour old in case an upload is still using it. It takes `--owner <id>` and `--json`, and exits with `1` if it couldn't clear a session. The next sweep tries that session again.

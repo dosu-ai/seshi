@@ -44,7 +44,7 @@ If you have signed in to the server as an admin, you don't need its config. Run 
 | `assembler` | 30 seconds (`worker.assembly_interval`) | Publishes OpenTelemetry and Datadog sessions that have had no new spans for the source's `quiet_period` |
 | `heartbeat` | 1 minute (`worker.heartbeat_interval`) | Records that the worker is alive, for `seshi workers status` |
 | `retention` | 6 hours | Deletes old records of drops, failures, and source health, as set in [`[records]`](config-server.md#how-long-to-keep-operational-records-records). It never deletes sessions |
-| `sweep` | Daily, and at startup | Deletes [trace files that no session uses](redaction.md#sweep-orphaned-trace-objects), left by interrupted writes |
+| `sweep` | Daily, and at startup | Deletes [trace files that no session uses](redaction.md#clear-leftovers-from-an-interrupted-rewrite), left by interrupted writes |
 | `search-index` | 15 seconds (`search.interval`) | Adds new sessions to the [search index](search.md#how-the-index-works) |
 
 `search-index` depends on your search backend. With SQLite, the default, every API instance runs it for its own index. With [LanceDB](search.md#a-shared-index-lancedb), only the worker runs it.
