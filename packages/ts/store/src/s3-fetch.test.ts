@@ -95,7 +95,7 @@ describe("S3Store over fetch", () => {
     expect(url.searchParams.get("max-keys")).toBe("2");
   });
 
-  it("takes an empty ListBucketResult as no keys, and refuses a 200 that is not one", async () => {
+  it("takes an empty ListBucketResult as no keys, and refuses a 200 that is not a whole one", async () => {
     const answer = {
       body: `<?xml version="1.0" encoding="UTF-8"?>
 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated></ListBucketResult>`,
@@ -103,8 +103,16 @@ describe("S3Store over fetch", () => {
     const { fetch } = fakeFetch(() => new Response(answer.body));
     const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
     expect(await store.list("owners/a/")).toEqual({ keys: [], truncated: false });
-    answer.body = "<!doctype html><html><body>Sign in</body></html>";
-    await expect(store.list("owners/a/")).rejects.toThrow(/no <ListBucketResult> root/);
+    answer.body = "<ListBucketResult/>";
+    expect(await store.list("owners/a/")).toEqual({ keys: [], truncated: false });
+    for (const body of [
+      "<!doctype html><html><body>Sign in</body></html>",
+      "<ListBucketResult>",
+      '<?xml version="1.0"?><ListBucketResult><Contents><Key>p/owners/a/1.json</Key>',
+    ]) {
+      answer.body = body;
+      await expect(store.list("owners/a/")).rejects.toThrow(/not a whole <ListBucketResult>/);
+    }
   });
 
   it("treats a missing object on delete as done", async () => {
@@ -893,7 +901,7 @@ describe("S3Store object versions", () => {
     for (const [s, why] of [
       [slow, /SlowDown/],
       [offline, /fetch failed/],
-      [html, /no <ListBucketResult> root/],
+      [html, /not a whole <ListBucketResult>/],
     ] as const) {
       for (const [operation, read] of [
         ["read", () => s.get("owners/c/x.json")],

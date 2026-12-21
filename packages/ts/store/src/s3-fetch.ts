@@ -257,12 +257,15 @@ function validateLeafContainer(
   }
 }
 
-/** `xml` when it is a ListObjectsV2 answer; throws `StoreError` otherwise, so a 200 from
+const LIST_BUCKET_RESULT =
+  /^\s*(?:<\?xml[^>]*\?>\s*)?(?:<ListBucketResult(?:\s[^>]*)?\/>|<ListBucketResult(?:\s[^>]*)?>[\s\S]*<\/ListBucketResult>)\s*$/;
+
+/** `xml` when it is a whole ListObjectsV2 answer (a cut-off one too is refused); throws `StoreError` otherwise, so a 200 from
  * something else (a proxy's HTML page, say) is never read as an empty listing. */
 function listBucketXml(xml: string, prefix: string): string {
-  if (!/^\s*(?:<\?xml[^>]*\?>\s*)?<ListBucketResult[\s>]/.test(xml)) {
+  if (!LIST_BUCKET_RESULT.test(xml)) {
     throw new StoreError(
-      `invalid ListObjectsV2 response for ${prefix || "/"}: no <ListBucketResult> root`,
+      `invalid ListObjectsV2 response for ${prefix || "/"}: not a whole <ListBucketResult>`,
     );
   }
   return xml;
