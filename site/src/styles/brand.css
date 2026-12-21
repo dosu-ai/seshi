@@ -264,7 +264,8 @@ main h1 {
 }
 
 /* scripts/markdown-plugins.ts */
-.sl-markdown-content code[data-short] {
+.sl-markdown-content code[data-short],
+.sl-markdown-content code [data-short] {
   white-space: nowrap;
 }
 

@@ -14,7 +14,7 @@ const siteUrl = `${SITE.origin}${SITE.base}/`;
 // llms-small.txt holds the home page, the overview, and the core user guides; deployment,
 // security, integration, and developer reference groups are each exposed as separate sets,
 // and every page is included in llms-full.txt.
-const userGroupLabels = ["Get started", "Search and AI"] as const;
+const userGroupLabels = ["Get started", "Capture", "Search and AI"] as const;
 const userGroups = new Set<string>(userGroupLabels);
 for (const label of userGroupLabels) {
   if (!sidebar.some((group) => group.label === label)) {

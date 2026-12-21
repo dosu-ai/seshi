@@ -112,7 +112,7 @@ seshi logout --server https://seshi.acme.com
 ```
 
 Install seshi first ([install.md](install.md)). `seshi upload --since` finds the agents' sessions as
-the background uploader's sweep does ([capture.md](capture.md#uploading-by-hand)) and sends them
+the background uploader's sweep does ([Upload past sessions](backfill.md)) and sends them
 through the same rules; `--in` keeps it to the sessions that worked only in the job's checkout, so a
 runner's other sessions (another runner's, a person's own) stay out, and a session takes its
 repository from the checkout. Don't let the step fail the job. Pass `--since` the time the job

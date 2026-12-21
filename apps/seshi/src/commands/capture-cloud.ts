@@ -1,5 +1,5 @@
 /** `seshi capture install|uninstall claude-code --cloud`: seshi's hooks committed to a
- * repository, for its Claude Code cloud sessions ([capture.md](../../../../docs/capture.md#claude-code-cloud-sessions)). */
+ * repository, for its Claude Code cloud sessions ([Claude Code cloud sessions](../../../../docs/claude-code-cloud.md)). */
 
 import { resolve } from "node:path";
 import { findRepo } from "@seshi/capture";

@@ -3,7 +3,7 @@
 Branch `seshi-28-doctor`, on `seshi-27-security-fixes` (2228fd5). A developer tool that checks
 that agent sessions are captured right, end to end, and the engine a later branch's local web
 UI (`seshi explore`) will use. User docs: docs/cli.md (the `doctor` row) and
-[docs/capture.md](../../capture.md#checking-a-session).
+[Check a session](../../doctor.md).
 
 A session has three views: (a) the raw transcript on the laptop; (b) the laptop's capture state
 (the state file's entry, the decision and why, offsets, a pause's stop, the toggle and

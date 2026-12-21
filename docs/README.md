@@ -10,10 +10,22 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 |---|---|
 | [Install Seshi](install.md) | Install the `seshi` binary on macOS, Linux, or Windows, or run it in Docker. |
 | [Agent-guided setup](agent-setup.md) | The steps a coding agent follows to set up Seshi for you or your team. |
-| [Capture sessions](capture.md) | Connect your coding agents, choose which sessions to keep, and take one back. |
-| [Capture in CI](ci.md) | Upload the sessions of agents that run in a CI job. |
 | [CLI reference](cli.md) | Every `seshi` command, with its flags and exit codes. |
+
+## Capture
+
+| Guide | Description |
+|---|---|
+| [Capture sessions](capture.md) | Connect your coding agents, and see how a session gets from your machine to your store. |
+| [Supported agents](capture-agents.md) | What Seshi installs for each coding agent, and how that agent behaves. |
+| [Choose what to capture](capture-rules.md) | Turn capture off for a session, folder, or repository, pause it, share a session, or take one back. |
+| [Status line and uploads](uploads.md) | What the status line means, and what to do when an upload waits. |
+| [Upload past sessions](backfill.md) | Send the sessions from before you installed Seshi, or send one again. |
+| [Check a session](doctor.md) | Find out why a session is missing or incomplete, and explore stored sessions in your browser. |
+| [Claude Code cloud sessions](claude-code-cloud.md) | Capture sessions that run on claude.ai/code, for an organization or one repository. |
+| [Grok Build](grok-build.md) | Capture the editor and CLI that used to be Cursor, with tool results and token usage. |
 | [Amp threads](amp.md) | Capture Amp threads as you work, or import the ones you already have. |
+| [Capture in CI](ci.md) | Upload the sessions of agents that run in a CI job. |
 
 ## Search and AI
 

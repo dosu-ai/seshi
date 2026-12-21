@@ -530,13 +530,13 @@ exclude = ["acme/legal"]
 - **Entry syntax:** Uses the same matching rules as CLI `capture.exclude` ([The CLI's config](#the-clis-config)): repositories (`owner/name`, `host/owner/name`, or remote URLs, case-insensitive) and directories (starting with `/`, `~`, a drive letter, or `\\server`), supporting `*` (single segment) and `**` (any depth). Blank entries and `#` comments are skipped. Directory patterns apply on laptops only; the server never matches directory paths.
 - **Merging and env:** Entries from the main config and all `seshi.d/` drop-ins (in filename order) merge into one list. Equivalent environment variable: `SESHI_CAPTURE__EXCLUDE` (comma-separated).
 - **Live reload and validation:** Updates apply immediately on reload (`POST /v1/admin/reload`, `SIGHUP`, or `watch_config`). Unmatchable entries (URLs containing credentials, repo names with spaces, or control characters) fail validation in both reloads and `seshi config check` (leaving the active list intact) with credentials masked in the error (`capture.exclude[2]: "https://***@github.com/acme/x" names a credential…`). CLI `capture.exclude` enforces the same validation.
-- **Laptop enforcement:** Laptops fetch the list from `GET /v1/capture/rules` ([server.md](server.md#api)) and union it with their local `capture.exclude` (local config can only add exclusions). Laptops hold uploads for a server until they have fetched that server's list ([capture.md](capture.md#the-orgs-exclude-list-on-a-laptop)).
+- **Laptop enforcement:** Laptops fetch the list from `GET /v1/capture/rules` ([server.md](server.md#api)) and union it with their local `capture.exclude` (local config can only add exclusions). Laptops hold uploads for a server until they have fetched that server's list ([Status line and uploads](uploads.md#your-organizations-capture-rules)).
 - **Source enforcement:** Server pollers skip excluded repositories (for example, Cursor Cloud agents in excluded repos are never read; [cursor-cloud.md](cursor-cloud.md#the-orgs-exclude-list)). Adding an entry applies prospectively without deleting stored sessions; removing an entry does not retroactively upload previously skipped sessions.
 - **Ingest backstop:** Any upload or source whose `repo` matches the list is rejected with `403 excluded` ([server.md](server.md#post-v1sessions)) and counted as `excluded` in source health, catching outdated laptops or older Seshi versions.
 
 ### The org's tool-call redaction list (`[capture] redact_tool_calls`)
 
-A middle ground between full capture and exclusion: sessions in listed repositories or directories are captured, but every string in every tool call's input and output is replaced by `[redacted:tool-call]`. User prompts, assistant text and reasoning, tool names, tool call IDs, ordering, and success/failure status are preserved; source code, file contents, and command output are omitted ([capture.md](capture.md#tool-calls-redacted)).
+A middle ground between full capture and exclusion: sessions in listed repositories or directories are captured, but every string in every tool call's input and output is replaced by `[redacted:tool-call]`. User prompts, assistant text and reasoning, tool names, tool call IDs, ordering, and success/failure status are preserved; source code, file contents, and command output are omitted ([Choose what to capture](capture-rules.md#store-sessions-without-their-tool-calls)).
 
 ```toml
 # /etc/seshi/seshi.toml
@@ -553,7 +553,7 @@ redact_tool_calls = ["acme/data-science"]
 
 This list shares the exact merging, validation, reload, and environment variable mechanics (`SESHI_CAPTURE__REDACT_TOOL_CALLS`) of `capture.exclude`. **Exclusion takes precedence:** a repository or directory on both lists is not stored at all.
 
-- **On laptops before upload:** Served alongside the exclude list by `GET /v1/capture/rules` and unioned with the machine's local `capture.redact_tool_calls` (which can only add entries). Tool calls are redacted before logs leave the machine, and `seshi capture status` shows the matching entry and its source ([capture.md](capture.md#tool-calls-redacted)).
+- **On laptops before upload:** Served alongside the exclude list by `GET /v1/capture/rules` and unioned with the machine's local `capture.redact_tool_calls` (which can only add entries). Tool calls are redacted before logs leave the machine, and `seshi capture status` shows the matching entry and its source ([Choose what to capture](capture-rules.md#store-sessions-without-their-tool-calls)).
 - **On server sources:** Cursor Cloud runs touching any listed repository are stored with tool calls redacted ([cursor-cloud.md](cursor-cloud.md#the-orgs-tool-call-redaction-list)).
 - **At ingest as a backstop:** Sessions whose `repo` matches the list have their normalized records redacted before storage or indexing (covering stale laptop caches or older clients). Already-redacted records are left unchanged, and replacements are tallied under `tool-call` in `redaction.counts`. Directory patterns apply on laptops only.
 
@@ -590,7 +590,7 @@ path = "~/code/monorepo/packages/billing"
 
 ### Capture rules
 
-See [capture.md](capture.md#what-is-captured) for the full capture lifecycle:
+See [Choose what to capture](capture-rules.md) for the full capture lifecycle:
 
 - **`capture.enabled` and `[[capture.paths]]`:** `capture.enabled` sets the global default (`seshi capture off|on`). `[[capture.paths]]` defines per-directory overrides (`seshi capture off|on --path <dir>`), where the longest matching path wins. An external git worktree inherits `capture = false` rules from its parent checkout unless a rule inside the worktree enables capture at an equal or greater relative depth; `capture = true` rules on the checkout do not carry over to external worktrees.
 - **`capture.remotes`:** Organization-level allowlist (typically deployed via managed config). When set, only sessions inside a git repository with a matching remote are captured (`github.com/acme` matches all repos under it; `*` matches one segment, `**` matches zero or more).
@@ -626,7 +626,7 @@ Every key under `[labels]` (except `paths`) and every key under `[[labels.paths]
 An unset or empty `{ env = "NAME" }` falls through to the next layer down.
 
 - **Constraints:** Keys must match `[a-z0-9][a-z0-9._-]{0,63}`, values must be 1–512 characters (non-empty), and sessions may have at most 32 labels (lowest-precedence labels are dropped past 32). Invalid entries are flagged by `seshi config check --cli` and `seshi doctor`, while hooks skip invalid labels, log why, and fall through to the next layer.
-- **Redaction and resolution:** Label values are redacted by the server using session redaction rules. Labels are resolved once when a session is first seen ([capture.md](capture.md#labels)). Environment overrides use `SESHI_LABELS__<KEY>` (lowercased keys without `.`, e.g., `SESHI_LABELS__TEAM=platform`).
+- **Redaction and resolution:** Label values are redacted by the server using session redaction rules. Labels are resolved once when a session is first seen ([Status line and uploads](uploads.md#labels)). Environment overrides use `SESHI_LABELS__<KEY>` (lowercased keys without `.`, e.g., `SESHI_LABELS__TEAM=platform`).
 
 ```toml
 # Committed .seshi/config.toml (lowest precedence; plain strings only)
