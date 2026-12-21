@@ -140,6 +140,9 @@ describe("schemaProblems (@seshi/model) agrees with ajv", () => {
     expect(schemaProblems(fileOf(file), read(join(dir, file)))).toEqual([]);
   });
 
+  const manyLabels = (n: number) =>
+    Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, "v"]));
+
   /** Every way of breaking an object one field at a time that the contract refuses or allows. */
   function mutations(value: Record<string, unknown>): Array<[string, unknown]> {
     const out: Array<[string, unknown]> = [
@@ -147,6 +150,11 @@ describe("schemaProblems (@seshi/model) agrees with ajv", () => {
       ["an extra field", { ...value, extra: 1 }],
       ["an array", [value]],
       ["null", null],
+      ["labels", { ...value, labels: { team: "payments", "a.b-c_1": "x" } }],
+      ["a label with a bad key", { ...value, labels: { team: "payments", Team: "x" } }],
+      ["a label with an empty value", { ...value, labels: { team: "" } }],
+      ["32 labels", { ...value, labels: manyLabels(32) }],
+      ["33 labels", { ...value, labels: manyLabels(33) }],
     ];
     for (const [key, field] of Object.entries(value)) {
       const { [key]: _gone, ...without } = value;

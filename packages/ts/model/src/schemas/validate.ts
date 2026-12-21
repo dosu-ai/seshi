@@ -18,6 +18,8 @@ interface Schema {
   properties?: Record<string, Schema>;
   required?: string[];
   additionalProperties?: boolean | Schema;
+  propertyNames?: Schema;
+  maxProperties?: number;
   pattern?: string;
   format?: string;
   minLength?: number;
@@ -28,7 +30,9 @@ interface Schema {
   maxItems?: number;
 }
 
-const KNOWN = new Set([
+/** The keywords the checker enforces. A schema that uses another one is refused, not half
+ * checked; `validate.test.ts` fails when a generated schema does. */
+export const SUPPORTED_KEYWORDS: ReadonlySet<string> = new Set([
   "$id",
   "$ref",
   "$defs",
@@ -41,6 +45,8 @@ const KNOWN = new Set([
   "properties",
   "required",
   "additionalProperties",
+  "propertyNames",
+  "maxProperties",
   "pattern",
   "format",
   "minLength",
@@ -129,7 +135,7 @@ class Checker {
 
   check(value: unknown, schema: Schema, file: string, path: string): void {
     for (const k of Object.keys(schema)) {
-      if (!KNOWN.has(k)) throw new Error(`${file}: unsupported keyword ${k}`);
+      if (!SUPPORTED_KEYWORDS.has(k)) throw new Error(`${file}: unsupported keyword ${k}`);
     }
     if (schema.$ref !== undefined) {
       const { schema: target, file: in_ } = this.resolve(schema.$ref, file);
@@ -216,8 +222,15 @@ class Checker {
     for (const name of schema.required ?? []) {
       if (!(name in value)) this.add(path, `is missing ${name}`);
     }
+    const entries = Object.entries(value);
+    if (schema.maxProperties !== undefined && entries.length > schema.maxProperties) {
+      this.add(path, `must have at most ${schema.maxProperties} properties`);
+    }
     const props = schema.properties ?? {};
-    for (const [name, item] of Object.entries(value)) {
+    for (const [name, item] of entries) {
+      if (schema.propertyNames && !this.matches(name, schema.propertyNames, file)) {
+        this.add(path + segment(name), "is not an allowed name");
+      }
       const prop = props[name];
       if (prop) this.check(item, prop, file, path + segment(name));
       else if (schema.additionalProperties === false) {
