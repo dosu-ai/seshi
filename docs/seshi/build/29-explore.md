@@ -3,7 +3,7 @@
 Branch `seshi-29-explore`, on `seshi-28-doctor` (dd0cd38). A local, read-only web page for
 exploring and debugging captured sessions: the visual front end to 28's checks engine. User docs:
 docs/cli.md (the `explore` row) and
-[docs/capture.md](../../capture.md#exploring-sessions-in-a-browser).
+[Check a session](../../doctor.md#explore-sessions-in-your-browser).
 
 Its job is to let a developer see that a session was captured right by putting the three views
 side by side: the transcript on the laptop, the laptop's capture state (the decision and why,

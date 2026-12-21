@@ -7,7 +7,7 @@ before the pointer with unique keys (19), stubs (20), `dropped_prefix` and
 Two callers: a person or CI against a bucket (`seshi store check`), and the next branch's
 scenario runner, which checks the bucket after every step. So the core is a library function
 that prints nothing and exits nothing. User docs: docs/cli.md (the `store check` row),
-[docs/server.md](../../server.md#checking-the-bucket); contract: spec/layout.md (the chain
+[docs/server-jobs.md](../../server-jobs.md#check-the-bucket-for-damage); contract: spec/layout.md (the chain
 rule, and the checker under Reading).
 
 ## What was built

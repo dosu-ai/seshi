@@ -1,0 +1,22 @@
+---
+/**
+ * seshi's lockup, drawn from brand/lockup/seshi-lockup-light-outlined.svg so the site keeps no copy
+ * of its paths: the glyph in the accent colour and the wordmark in the colour of the text around it.
+ */
+import source from "../../../brand/lockup/seshi-lockup-light-outlined.svg?raw";
+
+const [glyph, wordmark] = [...source.matchAll(/\sd="([^"]+)"/g)].map((match) => match[1]);
+if (!glyph || !wordmark) throw new Error("the outlined lockup in brand/ has no paths to draw");
+---
+
+<svg aria-hidden="true" width="77" height="28" viewBox="6 6 264 88" fill="none">
+  <path d={glyph} class="glyph" stroke-linecap="round" stroke-linejoin="round" stroke-width="11"
+  ></path>
+  <path d={wordmark} fill="currentColor"></path>
+</svg>
+
+<style>
+  .glyph {
+    stroke: var(--sl-color-accent);
+  }
+</style>

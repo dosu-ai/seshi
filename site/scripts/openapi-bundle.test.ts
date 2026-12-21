@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { bundleOpenAPI } from "./openapi-bundle.ts";
+import { readdirSync, readFileSync } from "node:fs";
+import { parse as parseYaml } from "yaml";
+import { bundleOpenAPI, withoutDecisionIds } from "./openapi-bundle.ts";
 
 const schemas = {
   "common.schema.json": {
@@ -68,5 +70,25 @@ describe("bundleOpenAPI", () => {
     const odd = { "x.schema.json": { title: "X", properties: { a: { $ref: "y.json" } } } };
     const doc = { components: { schemas: { X: { $ref: "./schemas/x.schema.json" } } } };
     assert.throws(() => bundleOpenAPI(doc, odd), /cannot bundle the \$ref y\.json/);
+  });
+});
+
+describe("withoutDecisionIds", () => {
+  it("takes design decision IDs out, and keeps the words around them", () => {
+    assert.equal(withoutDecisionIds("Checked first (X5.2), then stored (F10.2, F10.3)."), "Checked first, then stored.");
+    assert.equal(withoutDecisionIds("`404` (F3.4: no trace yet)."), "`404` (no trace yet).");
+    assert.equal(withoutDecisionIds("Skipped (`on_failure = \"skip\"`,\nF3.4)."), 'Skipped (`on_failure = "skip"`).');
+    assert.equal(withoutDecisionIds("Any `s3://` store (S3, R2)."), "Any `s3://` store (S3, R2).");
+  });
+
+  it("leaves none in the published API reference", () => {
+    const spec = new URL("../../spec/", import.meta.url);
+    const files = readdirSync(new URL("schemas/", spec)).filter((f) => f.endsWith(".schema.json"));
+    const all = Object.fromEntries(
+      files.map((f) => [f, JSON.parse(readFileSync(new URL(`schemas/${f}`, spec), "utf8"))]),
+    );
+    const doc = parseYaml(readFileSync(new URL("openapi.yaml", spec), "utf8"));
+    const text = JSON.stringify(bundleOpenAPI(doc, all));
+    assert.deepEqual(text.match(/\b[FX]\d+(\.\d+)?\b/g) ?? [], []);
   });
 });

@@ -1237,7 +1237,7 @@ export function createApp(instance: Instance) {
     });
   });
 
-  /** Run `fn` against `sql`, mapping its refusals to the codes docs/search.md lists. */
+  /** Run `fn` against `sql`, mapping its refusals to the codes docs/sql.md lists. */
   async function fromSql(
     fn: (sql: SqlService) => Promise<unknown>,
     bad: "bad_field" | "bad_query" = "bad_field",

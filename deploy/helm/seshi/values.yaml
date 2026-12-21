@@ -25,7 +25,7 @@ store:
   url: ""
   # The AWS region, for s3://.
   region: ""
-  # An S3-compatible endpoint (RustFS, MinIO, Backblaze, …). For az://, the blob endpoint when
+  # An S3-compatible endpoint (such as RustFS or MinIO). For az://, the blob endpoint when
   # it is not https://<account>.blob.core.windows.net; for gs://, the JSON API root when it is
   # not https://storage.googleapis.com.
   endpoint: ""
@@ -81,7 +81,7 @@ config: {}
 # lower-case letters, digits and dashes; they load in name order.
 dropIns: {}
 
-# Redaction rule packs (docs/redaction.md): file name -> contents. Each is mounted under
+# Redaction rule packs (docs/redaction-rules.md): file name -> contents. Each is mounted under
 # /etc/seshi/packs/ and added to redaction.packs.
 redactionPacks: {}
 

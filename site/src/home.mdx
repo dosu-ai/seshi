@@ -2,32 +2,26 @@
 title: Documentation
 description: Capture, redact, store, and search coding-agent sessions in your own object storage.
 template: splash
-# Hero links carry the base path (site.config.ts), which starlight-links-validator checks.
 editUrl: false
+# Hero links carry the base path (site.config.ts), which starlight-links-validator checks.
 hero:
   title: Seshi documentation
-  tagline: Capture, redact, store, and search coding-agent sessions in your own object storage.
+  tagline: Seshi records what your coding agents do, removes the secrets, and keeps the sessions in your own storage, where you and your agents can search them.
   actions:
-    - text: Get started
+    - text: Install Seshi
       link: /seshi/install/
       variant: primary
-    - text: API reference
-      link: /seshi/api/
-      variant: minimal
-    - text: Agent-guided setup
+    - text: Set up with a coding agent
       link: /seshi/agent-setup/
       variant: minimal
 ---
 
-import AgentResources from "../../components/AgentResources.astro";
-import DocsDirectory from "../../components/DocsDirectory.astro";
-import SessionPath from "../../components/SessionPath.astro";
-import WhereToStart from "../../components/WhereToStart.astro";
+import Directory from "../../components/Directory.astro";
+import Resources from "../../components/Resources.astro";
+import SessionThread from "../../components/SessionThread.astro";
 
-<WhereToStart />
+<SessionThread />
 
-<DocsDirectory />
+<Directory />
 
-<SessionPath />
-
-<AgentResources />
+<Resources />
