@@ -24,8 +24,20 @@ export async function readChanges(
     options.after ??
     (options.since !== undefined ? `${prefix}${changeStamp(options.since)}` : undefined);
   const page = await store.list(prefix, { startAfter, limit: options.limit });
+  const entries = await readChangeEntries(store, owner, page.keys, metadata);
+  return { entries, cursor: page.keys.at(-1), truncated: page.truncated };
+}
+
+/** The change entries under `changeKeys`, as `readChanges` gives them: one gone since it was
+ * listed is left out, and one written before seshi 0.16 gets its session's `format`. */
+export async function readChangeEntries(
+  store: Store,
+  owner: string,
+  changeKeys: readonly string[],
+  metadata: MetadataRead = new Map(),
+): Promise<ChangesPage["entries"]> {
   const read = await Promise.all(
-    page.keys.map(async (key) => {
+    changeKeys.map(async (key) => {
       const bytes = await getBytes(store, key);
       if (bytes === null) return null;
       return { key, entry: decodeJson<ChangeEntry>(bytes) };
@@ -40,12 +52,11 @@ export async function readChanges(
       .filter((archive) => !metadata.has(archive))
       .map(async (archive) => metadata.set(archive, await readMetadata(store, owner, archive))),
   );
-  const entries = present.flatMap((item) => {
+  return present.flatMap((item) => {
     if (item.entry.format !== undefined) return [item];
     const format = metadata.get(item.entry.archive_id)?.format;
     return format ? [{ key: item.key, entry: entryWithFormat(item.entry, format) }] : [];
   });
-  return { entries, cursor: page.keys.at(-1), truncated: page.truncated };
 }
 
 /** An entry written without `format` (before seshi 0.16), with its session's beside the
