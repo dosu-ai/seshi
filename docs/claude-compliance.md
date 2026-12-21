@@ -8,8 +8,8 @@ Seshi can sync Claude cloud sessions from Anthropic's Compliance API, covering t
 |---|---|---|
 | **Cowork (cloud)** | Yes | Does not receive server-managed settings, so Seshi's plugin cannot capture it. |
 | **Claude Tag (Slack)** | Yes | Does not receive server-managed settings, so Seshi's plugin cannot capture it. |
-| **Claude projects threads** | Yes | Can also be captured from inside the thread's VM by Seshi's Claude Code plugin ([capture.md](capture.md#threads-in-claudes-projects)). |
-| **Claude Code cloud (`claude.ai/code`)** | No | Not exposed by the Compliance API. Capture using the plugin or committed hooks ([capture.md](capture.md#claude-code-cloud-sessions)). |
+| **Claude projects threads** | Yes | Can also be captured from inside the thread's VM by Seshi's Claude Code plugin ([Claude Code cloud sessions](claude-code-cloud.md#threads-in-claudes-projects)). |
+| **Claude Code cloud (`claude.ai/code`)** | No | Not exposed by the Compliance API. Capture using the plugin or committed hooks ([Claude Code cloud sessions](claude-code-cloud.md)). |
 
 > [!TIP]
 > The sync filters by product surface rather than by individual project. Omit `claude_projects` from `product_surfaces` only if *every* project with threads runs in a cloud environment configured for the Seshi plugin. Otherwise, keep `claude_projects` enabled (threads from plugin-enabled projects will be stored twice).

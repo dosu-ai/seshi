@@ -30,4 +30,10 @@ describe("shortCode", () => {
     assert.match(out, /<code data-short[^>]*>seshi --set<\/code>/);
     assert.match(out, /<code>~\/\.config\/seshi\/config\.toml\/backup<\/code>/);
   });
+
+  it("breaks a long command between its words, never inside a flag", async () => {
+    const out = await html("Run `seshi setup --local --yes --json`.\n\n```sh\nseshi setup --local --yes --json\n```\n");
+    assert.match(out, /<code>seshi setup <span data-short[^>]*>--local<\/span> <span/);
+    assert.match(out, /<pre><code[^>]*>seshi setup --local --yes --json\n<\/code><\/pre>/);
+  });
 });

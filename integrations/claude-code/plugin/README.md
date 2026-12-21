@@ -35,7 +35,7 @@ Enabled for an organization in Claude's server-managed settings, with the team's
 (claude.ai/code, `claude --cloud`, routines), sessions with several repositories included, and
 threads in Claude's projects whose cloud environment is set up for it. Each cloud environment also
 sets the two `CLAUDE_CODE_SYNC_PLUGIN_*` variables in
-[`docs/capture.md`](../../../docs/capture.md#in-each-cloud-environment). In a cloud session
+[`docs/claude-code-cloud.md`](../../../docs/claude-code-cloud.md#prepare-each-cloud-environment). In a cloud session
 (`CLAUDE_CODE_REMOTE=true`) with that server set, its SessionStart's cloud setup:
 
 - installs `@dosu/seshi` at the release the plugin came with, or `CLOUD_SESHI_VERSION`
@@ -53,7 +53,7 @@ the same seshi. When the repository's committed cloud hooks (`.claude/seshi-clou
 signed in on the VM, seshi leaves the session to them, so it is uploaded once.
 
 The managed-settings JSON and each cloud environment's allowed domain and network secret are in
-[`docs/capture.md`](../../../docs/capture.md#claude-code-cloud-sessions). Claude Tag sessions get
+[`docs/claude-code-cloud.md`](../../../docs/claude-code-cloud.md). Claude Tag sessions get
 no server-managed settings; capture them with the per-repository hooks.
 
 ## Installing

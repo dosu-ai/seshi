@@ -408,7 +408,7 @@ Drop and failure records (sessions dropped by model review or failed during pipe
 - Prune expired entries per `[records]` retention with `seshi sync prune`.
 - All other `seshi sync` and `seshi workers` commands require a server.
 
-Per-bucket serverless state is stored under `~/.local/state/seshi/serverless/<id>/` ([Files](capture.md#files)), containing cached shared settings (`shared/`, `shared.json`), the storage test result, drop and failure records (`records/`), and daemon maintenance timestamps.
+Per-bucket serverless state is stored under `~/.local/state/seshi/serverless/<id>/` ([Files](uploads.md#files)), containing cached shared settings (`shared/`, `shared.json`), the storage test result, drop and failure records (`records/`), and daemon maintenance timestamps.
 
 ## The daemon
 
@@ -449,7 +449,7 @@ In serverless mode, uploads can pause locally for four reasons, each surfaced as
 - `bad shared settings` (no valid copy of shared settings is available)
 - `bucket refused` (the key cannot write its folder or read `config/`, the bucket denied a write during upload, the bucket lacks a layout marker, or the store failed the storage test)
 
-See [Uploads that wait](capture.md#uploads-that-wait) for troubleshooting steps. `seshi doctor` includes a **Serverless bucket** section that verifies the layout marker, owner write access (via a probe write), the storage test, read access (`read-all` or `read-own`), shared settings, model review keys, search configuration, and any local settings that require a server.
+See [Uploads that wait](uploads.md#when-every-upload-waits) for troubleshooting steps. `seshi doctor` includes a **Serverless bucket** section that verifies the layout marker, owner write access (via a probe write), the storage test, read access (`read-all` or `read-own`), shared settings, model review keys, search configuration, and any local settings that require a server.
 
 ## Switching modes
 

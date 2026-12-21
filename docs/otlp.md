@@ -111,7 +111,7 @@ When multiple signals report the same event, Seshi deduplicates them: traces and
 **Excluded data:**
 - **Request bodies (`api_request_body`):** Omitted because they repeat conversation history and truncate at Claude Code's content limit (60 KB by default), dropping the newest messages.
 - **System prompts and extended thinking:** Omitted (Claude Code redacts extended thinking before export).
-- **Tool output without traces:** If traces and `OTEL_LOG_TOOL_CONTENT` are not enabled, tool results appear empty, though each call, duration, and failure status is still recorded. Use [hook capture](capture.md#claude-code-cloud-sessions) where available to record full transcripts including tool output.
+- **Tool output without traces:** If traces and `OTEL_LOG_TOOL_CONTENT` are not enabled, tool results appear empty, though each call, duration, and failure status is still recorded. Use [hook capture](claude-code-cloud.md) where available to record full transcripts including tool output.
 
 **Batching and empty sessions:**
 Claude Code exports small batches every 5 seconds, so prompts often arrive in one batch while model requests and tool results arrive in the next. Seshi stores a contentless Claude Code batch unless a record explicitly indicates withheld content (such as a `<REDACTED>` reply). A redacted prompt alone does not reject the batch because replies or raw bodies may still follow.

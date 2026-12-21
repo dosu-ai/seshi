@@ -1,0 +1,48 @@
+// Where the sections of a page that was split went, so that a link to an old section still opens
+// the right one: old page, then old anchor, then the page and anchor it is at now. A browser
+// never sends the anchor to the server, so PageTitle.astro follows these in the page.
+// scripts/moved.test.ts checks that every target exists.
+export const moved: Record<string, Record<string, string>> = {
+  capture: {
+    installing: "capture#set-up-capture",
+    "supported-agents": "capture-agents",
+    "pi-opencode-and-amp-extensions": "capture-agents",
+    "how-opencode-sessions-are-read": "capture-agents#opencode",
+    "sweeping-opencodes-database": "capture-agents#opencode",
+    "opencode-tui-plugin-registration": "capture-agents#opencode",
+    "merging-wrappers-and-background-services": "capture-agents#what-install-changes",
+    "docker-sandboxes": "capture#devin-cloud-ci-and-sandboxes",
+    "the-github-copilot-app": "capture-agents#copilot-cli-and-the-github-copilot-app",
+    "for-the-whole-organization-server-managed-settings":
+      "claude-code-cloud#capture-for-the-whole-organization",
+    "for-one-repository-committed-hooks": "claude-code-cloud#capture-for-one-repository",
+    "sessions-with-several-repositories": "claude-code-cloud#sessions-with-several-repositories",
+    "threads-in-claudes-projects": "claude-code-cloud#threads-in-claudes-projects",
+    "in-each-cloud-environment": "claude-code-cloud#prepare-each-cloud-environment",
+    "check-that-it-works": "claude-code-cloud#check-that-it-works",
+    "tool-results-in-grok-build": "grok-build#tool-results",
+    "overhead-and-local-storage": "grok-build#tool-results",
+    "composition-matching-and-limitations": "grok-build#what-is-missing",
+    "token-usage-in-grok-build": "grok-build#token-usage",
+    "what-is-captured": "capture-rules#how-seshi-decides",
+    "sharing-a-session": "capture-rules#share-a-session",
+    "tool-calls-redacted": "capture-rules#store-sessions-without-their-tool-calls",
+    "content-an-agent-or-a-plugin-adds": "capture-rules#leave-out-text-a-plugin-adds",
+    "the-status-line": "uploads#read-the-status-line",
+    "the-grok-build-status-bar": "grok-build#add-the-status-bar-extension",
+    "the-uploader": "uploads#how-the-uploader-works",
+    "server-response-handling": "uploads#what-the-server-answers",
+    "stale-session-rebuilds": "uploads#sessions-are-rebuilt-after-an-upgrade",
+    "the-orgs-exclude-list-on-a-laptop": "uploads#your-organizations-capture-rules",
+    labels: "uploads#labels",
+    "uploads-that-wait": "uploads#when-every-upload-waits",
+    "redacting-before-upload": "uploads#secrets-are-removed-before-upload",
+    retraction: "capture-rules#take-a-session-back",
+    "uploading-by-hand": "backfill",
+    "resending-uploaded-sessions": "backfill#send-a-session-again",
+    "checking-a-session": "doctor",
+    "exploring-sessions-in-a-browser": "doctor#explore-sessions-in-your-browser",
+    "insights-tab-insights": "doctor#see-what-your-agents-cost",
+    files: "uploads#files",
+  },
+};

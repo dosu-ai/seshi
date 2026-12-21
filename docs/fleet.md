@@ -61,7 +61,7 @@ SESHI_MANAGED_CONFIG=./managed.toml seshi managed reconcile --dry-run
 | `[[capture.paths]]`, `[[labels.paths]]` | **Merged.** Path rules from both configs combine; longest path prefix wins. |
 | `capture.enabled`, `[labels]`, `theme`, `keychain`, `user`, `[search]` | **Defaults.** Users can override these in their own CLI config. |
 
-Developers can still pause or disable capture for a session, directory, or globally (`seshi capture off`, see [What is captured](capture.md#what-is-captured)), and repositories can still opt out via `.seshi/config.toml`. However, users cannot redirect uploads to a different server or capture repositories outside `capture.remotes`.
+Developers can still pause or disable capture for a session, directory, or globally (`seshi capture off`, see [What is captured](capture-rules.md)), and repositories can still opt out via `.seshi/config.toml`. However, users cannot redirect uploads to a different server or capture repositories outside `capture.remotes`.
 
 > [!NOTE]
 > `SESHI_*` environment variables and `--set` flags still override config for a single invocation. Managed config standardizes fleet deployment rather than acting as a tamper-proof lock against a local administrator.

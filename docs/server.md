@@ -415,7 +415,7 @@ The formal API contract is defined in [`spec/openapi.yaml`](../spec/openapi.yaml
 | `POST /v1/tokens/revoke` | Revokes all active tokens for `{owner, kind?}`. Requires `tokens:admin`. |
 | `GET /v1/admin/jobs` | Returns worker, job, and source status matching `seshi workers status --json`. Requires `sources:admin`. |
 | `GET /v1/redaction/rules` | Returns operator redaction rule packs and rule-set hash for client-side pre-upload redaction. Any signed-in caller. Supports `ETag` / `If-None-Match` (`304`). |
-| `GET /v1/capture/rules` | Returns the org's exclude and tool-call redaction lists (`{schema: "seshi/capture-rules/1", exclude: [...], redact_tool_calls: [...]}`) with blank lines and `#` comments stripped ([config.md](config.md#the-orgs-exclude-list-capture-exclude), [capture.md](capture.md#the-orgs-exclude-list-on-a-laptop)). Any signed-in caller. Supports `ETag` / `If-None-Match` (`304`); updates immediately on reload. Older servers return `404`, which laptops treat as empty lists. |
+| `GET /v1/capture/rules` | Returns the org's exclude and tool-call redaction lists (`{schema: "seshi/capture-rules/1", exclude: [...], redact_tool_calls: [...]}`) with blank lines and `#` comments stripped ([config.md](config.md#the-orgs-exclude-list-capture-exclude), [Status line and uploads](uploads.md#your-organizations-capture-rules)). Any signed-in caller. Supports `ETag` / `If-None-Match` (`304`); updates immediately on reload. Older servers return `404`, which laptops treat as empty lists. |
 | `GET /v1/sessions/:format/:session_id/reviews?owner` | Returns model review outcomes per stored write (other owners require `sessions:read`): full audit records for admins, or `{n, at, content_hash, decision}` for non-admin readers. |
 | `POST /otlp/v1/traces` | OTLP/HTTP trace ingestion (`ExportTraceServiceRequest`, protobuf or JSON) authenticated with a source's service token. Uses `google.rpc.Status` errors ([otlp.md](otlp.md)). |
 | `POST /otlp/v1/logs` | OTLP/HTTP log ingestion for Claude Code and Devin CLI events (`ExportLogsServiceRequest`), using the same auth and error format as `/otlp/v1/traces` ([otlp.md](otlp.md#set-up-claude-code)). |
@@ -536,7 +536,7 @@ Each session's `metadata.json` records `normalizer.format_version` (the oldest v
 }
 ```
 
-The uploader checks at most once per hour and resends any stale sessions still present on disk with `rebuild: true` ([capture.md](capture.md#the-uploader)). Releases that do not modify adapters do not mark sessions stale.
+The uploader checks at most once per hour and resends any stale sessions still present on disk with `rebuild: true` ([Status line and uploads](uploads.md#how-the-uploader-works)). Releases that do not modify adapters do not mark sessions stale.
 
 #### Branch and repository metadata
 

@@ -29,15 +29,39 @@ export function tableLabels(): HastPluginDefinition {
 /** The longest inline code, in characters, that a line can hold whole on a phone and in a table. */
 const SHORT = 20;
 
-/** Marks inline code short enough to stay on one line, so that `--set` never ends one line with
- * its dashes and starts the next with its name. Longer code, such as a path, may still break. */
+/** Keeps a flag whole, so that `--set` never ends one line with its dashes and starts the next
+ * with its name. Short inline code stays on one line. A longer command may break, but only between
+ * its words, and a long path may break anywhere. */
 export function shortCode(): HastPluginDefinition {
   return {
     name: "short-code",
     element: {
       filter: ["code"],
       visit(node, ctx) {
-        if (ctx.textContent(node).length <= SHORT) ctx.setProperty(node, "data-short", "");
+        const text = ctx.textContent(node);
+        if (text.length <= SHORT) {
+          ctx.setProperty(node, "data-short", "");
+          return;
+        }
+        const parent = ctx.parent(node);
+        if (parent.type === "element" && parent.tagName === "pre") return;
+        const words = text.split(/( )/);
+        const whole = (word: string) => word.includes("-") && word.length <= SHORT;
+        if (words.length === 1 || !words.some(whole)) return;
+        ctx.setField(
+          node,
+          "children",
+          words.map((value) =>
+            whole(value)
+              ? {
+                  type: "element",
+                  tagName: "span",
+                  properties: { "data-short": "" },
+                  children: [{ type: "text", value }],
+                }
+              : { type: "text", value },
+          ),
+        );
       },
     },
   };

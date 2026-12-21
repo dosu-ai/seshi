@@ -1,6 +1,6 @@
 # Redaction
 
-Seshi redacts every session before storing any data, with no option to disable it. The server runs redaction rules on the normalized records of every upload, poll, and span. The capture uploader also runs the same rules locally before any data leaves the laptop ([Redacting before upload](capture.md#redacting-before-upload)), and the server re-redacts everything regardless. Raw transcripts are never stored; the redacted trace is the only persisted copy.
+Seshi redacts every session before storing any data, with no option to disable it. The server runs redaction rules on the normalized records of every upload, poll, and span. The capture uploader also runs the same rules locally before any data leaves the laptop ([Redacting before upload](uploads.md#secrets-are-removed-before-upload)), and the server re-redacts everything regardless. Raw transcripts are never stored; the redacted trace is the only persisted copy.
 
 Redaction rules are organized into rule packs: a built-in pack bundled in the binary and any custom packs you configure. For sensitive content that regular expressions cannot reliably detect (such as passwords in prose or personal data), add [model review](model-review.md).
 
@@ -12,7 +12,7 @@ Redaction combines the built-in pack ([`packages/ts/redact/packs/builtin.toml`](
 
 Every session passes through these stages in order:
 
-1. **Tool-call redaction pass (optional).** If a session originates from a repository or directory listed in `[capture] redact_tool_calls` (the server's list combined with the laptop's `capture.redact_tool_calls`), every string inside every tool call's input and result is replaced with `[redacted:tool-call]`. Tool names, IDs, order, and failure states are preserved ([Tool calls redacted](capture.md#tool-calls-redacted)).
+1. **Tool-call redaction pass (optional).** If a session originates from a repository or directory listed in `[capture] redact_tool_calls` (the server's list combined with the laptop's `capture.redact_tool_calls`), every string inside every tool call's input and result is replaced with `[redacted:tool-call]`. Tool names, IDs, order, and failure states are preserved ([Tool calls redacted](capture-rules.md#store-sessions-without-their-tool-calls)).
    - On laptops, this pass runs per agent on the raw log before upload.
    - On the server, it runs on normalized records before Pass 1 for server-managed sources (such as Cursor Cloud and span sets) and as a backstop for uploads whose `repo` matches the list when a laptop did not run it. On the server, it covers tool arguments and results, inline command output and background task results, and entire subagent sessions.
    - Records already redacted by a laptop are left unchanged, and replacements are counted under `tool-call` in `redaction.counts`.
@@ -88,7 +88,7 @@ This matches the format used by Dosu's CLI for organization rules so existing fi
 
 New rule packs take effect for sessions stored after the server reloads (`SIGHUP` or `POST /v1/admin/reload`) or restarts ([Reloading](config.md#reloading)). If a pack fails to compile, the reload is rejected and the previously active rules remain in force. Test packs with `seshi redact test` before deploying, and apply new rules to existing sessions with `seshi redact backfill` ([Trying and applying rules](#trying-and-applying-rules)).
 
-Clients can download the server's custom packs via `GET /v1/redaction/rules` (authenticated, with `ETag` support). Seshi's capture uploader fetches these packs to redact every chunk before upload ([Redacting before upload](capture.md#redacting-before-upload)), and the server re-redacts every upload regardless.
+Clients can download the server's custom packs via `GET /v1/redaction/rules` (authenticated, with `ETag` support). Seshi's capture uploader fetches these packs to redact every chunk before upload ([Redacting before upload](uploads.md#secrets-are-removed-before-upload)), and the server re-redacts every upload regardless.
 
 ## Trying and applying rules
 

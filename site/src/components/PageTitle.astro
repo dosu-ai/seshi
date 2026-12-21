@@ -1,15 +1,29 @@
 ---
 import { SITE } from "../../site.config.ts";
 import pages from "../generated/pages.json";
+import { moved } from "../moved.ts";
 
 const { entry, id } = Astro.locals.starlightRoute;
 const slug = id === "" ? "index" : id.replace(/\/$/, "");
 const markdownSlugs = new Set(["index", ...pages.flatMap((group) => group.pages.map((p) => p.slug))]);
 const hasMarkdown = markdownSlugs.has(slug);
 const mdHref = `${SITE.base}/${slug}.md`;
+// Sections that left this page, for links that still name them (src/moved.ts).
+const sections = Object.fromEntries(
+  Object.entries(moved[slug] ?? {}).map(([old, target]) => {
+    const [page, anchor] = target.split("#");
+    return [old, `${SITE.base}/${page}/${anchor ? `#${anchor}` : ""}`];
+  }),
+);
 ---
 
 <div class="seshi-page-header">
+  {Object.keys(sections).length > 0 && (
+    <script is:inline define:vars={{ sections }}>
+      const target = sections[location.hash.slice(1)];
+      if (target) location.replace(target);
+    </script>
+  )}
   <h1 id="_top" data-page-title>{entry.data.title}</h1>
   {hasMarkdown && (
     <div class="page-actions print:hidden" data-pagefind-ignore>
