@@ -19,6 +19,7 @@ import {
   excludingEntry,
   type LayoutMarker,
   localWriter,
+  maskedEntry,
   type OwnerBasis,
   type RepoExcludes,
   repoExcludes,
@@ -265,15 +266,15 @@ export class Instance {
   }
 
   /** The org's exclude list as the running config has it (`[capture] exclude`, every file's
-   * entries; a reload changes it at once), as written, blanks and comments left out: what
-   * `GET /v1/capture/rules` serves laptops. */
+   * entries; a reload changes it at once), blanks and comments left out and any credential
+   * masked: what `GET /v1/capture/rules` serves laptops, so every member can read it. */
   get captureExclude(): string[] {
-    return written(this.config.capture.exclude);
+    return servedEntries(this.config.capture.exclude);
   }
 
   /** The org's tool-call redaction list (`[capture] redact_tool_calls`), the same way. */
   get captureRedactToolCalls(): string[] {
-    return written(this.config.capture.redact_tool_calls);
+    return servedEntries(this.config.capture.redact_tool_calls);
   }
 
   private readonly redactions = byIdentity(repoExcludes);
@@ -1130,9 +1131,9 @@ async function refuseWritableSqlCredential(
   );
 }
 
-/** A list's entries as written, blanks and `#` comments left out. */
-function written(entries: readonly string[]): string[] {
-  return entries.map((entry) => entry.trim()).filter((e) => e !== "" && !e.startsWith("#"));
+/** A list's entries for laptops: blanks and `#` comments left out, credentials masked. */
+function servedEntries(entries: readonly string[]): string[] {
+  return entries.map(maskedEntry).filter((e) => e !== "" && !e.startsWith("#"));
 }
 
 /** `read` remembering its last answer for as long as it is asked about the same list (one config

@@ -27,6 +27,7 @@ seshi config show --json [--origin]
 
 - `seshi config check` exits `0` if `seshi serve` can start with the configuration and `3` (`config`) otherwise. It runs every startup check (such as token length and callable authentication), warns about risky or ineffective settings (a literal secret in a group- or world-readable file, `owner` visibility without an IdP, or an unused `server.public_url`), and lists every provider that a review policy sends data to.
 - `seshi config show` does not resolve secret references, so you can run it on machines where referenced environment variables or files are absent.
+- A credential written into a URL or a repository is masked: `https://user:token@host/path` prints as `https://***@host/path`. A credential anywhere else, such as in a URL's query, prints as you wrote it.
 - Both commands accept `--config`, `--set`, and `--cli` (to inspect the CLI configuration).
 
 ## Reloading
@@ -131,7 +132,7 @@ access_key_id = { env = "AWS_ACCESS_KEY_ID" }
 secret_access_key = { file = "/run/secrets/bucket-key" }
 ```
 
-References are resolved at startup; a missing variable or unreadable file aborts startup and identifies the setting. Trailing newlines are stripped from secret files. The server logs a warning if a config file containing literal secrets is readable by group or others. `seshi config show` prints `<secret: env NAME>`, `<secret: file /path>`, or `<secret>`, never secret values. Protect both the config file and the process environment with the same care as bucket credentials.
+References are resolved at startup; a missing variable or unreadable file aborts startup and identifies the setting. Trailing newlines are stripped from secret files. The server logs a warning if a config file containing literal secrets is readable by group or others. `seshi config show` prints `<secret: env NAME>`, `<secret: file /path>`, or `<secret>` for these settings, never their values. Protect both the config file and the process environment with the same care as bucket credentials.
 
 ## Durations and sizes
 
@@ -529,8 +530,8 @@ exclude = ["acme/legal"]
 
 - **Entry syntax:** Uses the same matching rules as CLI `capture.exclude` ([The CLI's config](#the-clis-config)): repositories (`owner/name`, `host/owner/name`, or remote URLs, case-insensitive) and directories (starting with `/`, `~`, a drive letter, or `\\server`), supporting `*` (single segment) and `**` (any depth). Blank entries and `#` comments are skipped. Directory patterns apply on laptops only; the server never matches directory paths.
 - **Merging and env:** Entries from the main config and all `seshi.d/` drop-ins (in filename order) merge into one list. Equivalent environment variable: `SESHI_CAPTURE__EXCLUDE` (comma-separated).
-- **Live reload and validation:** Updates apply immediately on reload (`POST /v1/admin/reload`, `SIGHUP`, or `watch_config`). Unmatchable entries (URLs containing credentials, repo names with spaces, or control characters) fail validation in both reloads and `seshi config check` (leaving the active list intact) with credentials masked in the error (`capture.exclude[2]: "https://***@github.com/acme/x" names a credential…`). CLI `capture.exclude` enforces the same validation.
-- **Laptop enforcement:** Laptops fetch the list from `GET /v1/capture/rules` ([server.md](server.md#api)) and union it with their local `capture.exclude` (local config can only add exclusions). Laptops hold uploads for a server until they have fetched that server's list ([capture.md](capture.md#the-orgs-exclude-list-on-a-laptop)).
+- **Live reload and validation:** Updates apply immediately on reload (`POST /v1/admin/reload`, `SIGHUP`, or `watch_config`). Unmatchable entries (URLs containing credentials, repo names with spaces, or control characters) fail validation in both reloads and `seshi config check` (leaving the active list intact) with credentials masked in the error (`capture.exclude[2]: "https://***@github.com/acme/x" names a credential…`). CLI `capture.exclude` enforces the same validation. Two kinds of entry load even though they may hold a credential: a URL whose password contains a `/`, and a repository with only a user in front (`name@github.com/acme/x`). `seshi config check` warns about both in the server's lists.
+- **Laptop enforcement:** Laptops fetch the list from `GET /v1/capture/rules` ([server.md](server.md#api)) and union it with their local `capture.exclude` (local config can only add exclusions). Every member's laptop can read the list, so the server masks any credential in an entry before sending it. Laptops hold uploads for a server until they have fetched that server's list ([capture.md](capture.md#the-orgs-exclude-list-on-a-laptop)).
 - **Source enforcement:** Server pollers skip excluded repositories (for example, Cursor Cloud agents in excluded repos are never read; [cursor-cloud.md](cursor-cloud.md#the-orgs-exclude-list)). Adding an entry applies prospectively without deleting stored sessions; removing an entry does not retroactively upload previously skipped sessions.
 - **Ingest backstop:** Any upload or source whose `repo` matches the list is rejected with `403 excluded` ([server.md](server.md#post-v1sessions)) and counted as `excluded` in source health, catching outdated laptops or older Seshi versions.
 

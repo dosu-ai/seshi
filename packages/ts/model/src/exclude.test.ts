@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   excludeEntryProblem,
+  excludePattern,
   excludingEntry,
   maskedEntry,
+  maskedUrls,
   normalizeRemote,
   readExcludeEntry,
   repoExcludes,
@@ -118,5 +120,105 @@ describe("the server's exclude list", () => {
     expect(maskedEntry("bot:tok@github.com/acme/app")).toBe("***@github.com/acme/app");
     expect(maskedEntry(" acme/my app ")).toBe("acme/my app");
     expect(maskedEntry("git@github.com:acme/app.git")).toBe("git@github.com:acme/app.git");
+  });
+
+  /** Repositories with a made-up credential in front of them, and how each is shown. */
+  const CREDENTIALED = [
+    ["https://bot:SEC/RET@github.com/acme/app", "https://***@github.com/acme/app"],
+    ["https://bot:SEC@RET@github.com/acme/app", "https://***@github.com/acme/app"],
+    ["https://bot:SEC@R/ET@github.com/acme/app", "https://***@github.com/acme/app"],
+    ["https://bot:SEC RET@github.com/acme/app", "https://***@github.com/acme/app"],
+    ["https://bot:SEC#RET@github.com/acme/app", "https://***@github.com/acme/app"],
+    ["https://bot@acme.com:SECRET@github.com/acme/app", "https://***@github.com/acme/app"],
+    ["https://bot@acme.com:SEC/RET@github.com/acme/app", "https://***@github.com/acme/app"],
+    ["https://SECRET@github.com/acme/*", "https://***@github.com/acme/*"],
+    ["https://bot:SECRET@gitlab/acme/app", "https://***@gitlab/acme/app"],
+    ["https://bot:SEC/RET@gitlab/acme/app", "https://***@gitlab/acme/app"],
+    ["https://bot:SECRET@git.acme.com:8443/acme/app", "https://***@git.acme.com:8443/acme/app"],
+    ["https://bot:SECRET@10.0.0.7/acme/app", "https://***@10.0.0.7/acme/app"],
+    ["https://bot:SECRET@[::1]:8443/acme/app", "https://***@[::1]:8443/acme/app"],
+    ["ssh://git:SECRET@github.com/acme/app", "ssh://***@github.com/acme/app"],
+    ["SECRET@github.com/acme/app", "***@github.com/acme/app"],
+    ["SECRET@github.com:acme/app", "***@github.com:acme/app"],
+    ["SEC/RET@github.com/acme/app", "***@github.com/acme/app"],
+    ["bot:SECRET@github.com/acme/app", "***@github.com/acme/app"],
+    ["bot:SEC/RET@github.com/acme/app", "***@github.com/acme/app"],
+    ["bot:SEC/RET@github.com:acme/app", "***@github.com:acme/app"],
+    ["bot:SECRET@gitlab/acme/app", "***@gitlab/acme/app"],
+    ["https://bot@acme.com:SEC/RET@gitlab/acme/app", "https://***@gitlab/acme/app"],
+    ["https://bot:SEC@R/ET@gitlab/acme/app", "https://***@gitlab/acme/app"],
+    ["SEC.RET/x@github.com/acme/app", "***@github.com/acme/app"],
+  ] as const;
+
+  /** Entries with no credential, `@` or not. */
+  const PLAIN = [
+    "acme/app",
+    "github.com/acme/*",
+    "github.com/**/secret-*",
+    "https://github.com/acme/app.git",
+    "https://github.com/@acme/app",
+    "https://git.acme.com:8443/acme/app",
+    "git@github.com:acme/app.git",
+    "git@github.com/acme/app",
+    "ssh://git@github.com/acme/app.git",
+    "ssh://git@git.acme.com:2222/acme/app.git",
+    "@acme/app",
+    "acme/app@next",
+    "acme/app@1.2",
+    "~/clients/alice@acme.com/app",
+    "/work/https://bot:kept@github.com",
+    "C:\\work\\alice@acme.com",
+  ];
+
+  it("masks a credential whatever it holds, and nothing else", () => {
+    for (const [raw, shown] of CREDENTIALED) {
+      expect(maskedEntry(raw)).toBe(shown);
+      expect(maskedEntry(shown)).toBe(shown);
+      expect(readExcludeEntry(raw)?.entry).toBe(shown);
+    }
+    for (const raw of PLAIN) {
+      expect(maskedEntry(raw)).toBe(raw);
+      expect(readExcludeEntry(raw)?.entry).toBe(raw);
+    }
+  });
+
+  it("names the same repository once masked", () => {
+    for (const raw of [
+      "https://bot:SEC/RET@github.com/acme/app",
+      "https://bot:SECRET@github.com/acme/app",
+      "https://SECRET@git.acme.com:8443/acme/*",
+      "SECRET@github.com/acme/app",
+      "SECRET@github.com:acme/app",
+      "SEC/RET@github.com/acme/app",
+      ...PLAIN,
+    ]) {
+      expect(excludePattern(maskedEntry(raw))).toBe(excludePattern(raw));
+    }
+  });
+
+  it("masks the credential of each URL in a text", () => {
+    for (const [raw, shown] of CREDENTIALED) {
+      if (raw.includes("://")) expect(maskedUrls(raw)).toBe(shown);
+    }
+    expect(maskedUrls("https://a:SECRET@one.dev/x,https://b:SECRET@two.dev/y")).toBe(
+      "https://***@one.dev/x,https://***@two.dev/y",
+    );
+    expect(maskedUrls("clone (https://bot:SECRET@github.com/acme/app), then build")).toBe(
+      "clone (https://***@github.com/acme/app), then build",
+    );
+    for (const text of [
+      "alice@acme.com",
+      "s3://acme-sessions/prod",
+      "file:///data",
+      "https://seshi.acme.dev",
+      "http://localhost:17200",
+      "https://acme.com/users/alice@acme.com",
+      "https://acme.com?as=alice@acme.com",
+      "ssh://git@github.com/acme/app",
+      "see https://acme.com or mail alice@acme.com",
+      "",
+    ]) {
+      expect(maskedUrls(text)).toBe(text);
+    }
   });
 });

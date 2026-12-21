@@ -390,6 +390,17 @@ describe("the server honours it", () => {
     });
     expect(changed.status).toBe(200);
     expect(changed.headers.get("etag")).not.toBe(etag);
+    // An entry with a credential in it still names its repository; the credential stays here.
+    const credentialed = await call("GET", "/v1/capture/rules", {
+      app: withList(
+        '[capture]\nexclude = ["https://bot:SEC/RET@github.com/acme/payroll"]\nredact_tool_calls = ["SECRET@github.com/acme/research"]\n',
+      ),
+    });
+    expect(credentialed.body).toEqual({
+      schema: "seshi/capture-rules/1",
+      exclude: ["https://***@github.com/acme/payroll"],
+      redact_tool_calls: ["***@github.com/acme/research"],
+    });
     // No list: an empty one.
     const plain = await call("GET", "/v1/capture/rules");
     expect(plain.body).toEqual({

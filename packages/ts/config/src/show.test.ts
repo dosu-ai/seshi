@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { checkServerConfig } from "./check";
 import { loadConfig } from "./load";
 import { serverConfigSchema } from "./server/index";
-import { configEntries } from "./show";
+import { configEntries, displayTree } from "./show";
 
 const load = (env: Record<string, string>) =>
   loadConfig(serverConfigSchema, {
@@ -31,6 +31,30 @@ describe("configEntries", () => {
     expect(byName["auth.owner_aliases"]?.value).toEqual({});
     expect(JSON.stringify(configEntries(loaded))).not.toContain("alice-token");
   });
+
+  it("masks the credential in a URL or a repository, wherever the value is", () => {
+    const loaded = loadConfig(serverConfigSchema, {
+      env: {
+        SESHI_STORE__URL: "file:///data",
+        SESHI_STORE__ENDPOINT: "https://bot:SEC/RET@minio.acme.dev",
+        SESHI_SERVER__PUBLIC_URL: "https://bot:SECRET@seshi.acme.dev",
+        SESHI_CAPTURE__EXCLUDE: "https://bot:SEC/RET@github.com/acme/a,SECRET@github.com/acme/b",
+        SESHI_CAPTURE__REDACT_TOOL_CALLS: "SECRET@github.com/acme/c,acme/d",
+      },
+      resolveSecrets: false,
+    });
+    const byName = Object.fromEntries(configEntries(loaded).map((e) => [e.name, e.value]));
+    expect(byName["store.endpoint"]).toBe("https://***@minio.acme.dev");
+    expect(byName["server.public_url"]).toBe("https://***@seshi.acme.dev");
+    expect(byName["capture.exclude"]).toEqual([
+      "https://***@github.com/acme/a",
+      "***@github.com/acme/b",
+    ]);
+    expect(byName["capture.redact_tool_calls"]).toEqual(["***@github.com/acme/c", "acme/d"]);
+    expect(JSON.stringify(displayTree(loaded))).not.toMatch(/SEC|RET/);
+    // Only what is shown: the config still holds what was written.
+    expect(loaded.config.store.endpoint).toBe("https://bot:SEC/RET@minio.acme.dev");
+  });
 });
 
 describe("checkServerConfig", () => {
@@ -52,6 +76,24 @@ describe("checkServerConfig", () => {
       ).warnings;
     expect(github({})).toEqual([expect.stringContaining("auth.github has no client_secret")]);
     expect(github({ client_secret: "s" })).toEqual([]);
+  });
+
+  it("warns of a credential in a repository list, without showing it", () => {
+    const { warnings } = checkServerConfig(
+      config(
+        {},
+        {
+          capture: {
+            exclude: ["acme/app", "https://bot:SEC/RET@github.com/acme/payroll"],
+            redact_tool_calls: ["SECRET@github.com/acme/research", "git@github.com:acme/ml.git"],
+          },
+        },
+      ),
+    );
+    expect(warnings).toEqual([
+      expect.stringContaining('capture.exclude[1]: "https://***@github.com/acme/payroll" has a'),
+      expect.stringContaining('capture.redact_tool_calls[0]: "***@github.com/acme/research" has a'),
+    ]);
   });
 
   it("warns that owner visibility is not enforced without an IdP (X5.10)", () => {
@@ -155,6 +197,9 @@ describe("checkServerConfig", () => {
       "review policy 'p' redactor sends its api_key and session records unencrypted to http://gpu:8000/v1: use https://, or a model on this machine",
     ]);
     expect(step("http://gpu:8000/v1").join("")).not.toContain("sk-local");
+    expect(step("http://bot:SECRET@gpu:8000/v1")).toEqual([
+      expect.stringContaining("unencrypted to http://***@gpu:8000/v1: use"),
+    ]);
     for (const local of [
       "http://localhost:11434/v1",
       "http://127.0.0.1:8000/v1",

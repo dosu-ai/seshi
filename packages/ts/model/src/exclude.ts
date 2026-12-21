@@ -149,12 +149,12 @@ export type ExcludeEntry =
 
 /** An entry of `capture.exclude`, or undefined for a blank one or a `#` comment. A folder starts
  * with `/`, `~`, a drive (`C:\`) or a network share (`\\server`); anything else names a
- * repository. `entry` is the entry as written, control characters replaced, for messages. */
+ * repository. `entry` is the entry for messages: as written, but for a credential
+ * (`maskedEntry`). */
 export function readExcludeEntry(raw: string): ExcludeEntry | undefined {
   const written = raw.trim();
   if (written === "" || written.startsWith("#")) return undefined;
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters
-  const entry = written.replace(/[\x00-\x1f\x7f-\x9f]/g, "\uFFFD");
+  const entry = maskedEntry(written);
   if (isFolderEntry(written)) return { entry, folder: written };
   return { entry, repo: excludePattern(written) };
 }
@@ -179,17 +179,72 @@ export function excludeEntryProblem(raw: string): string | undefined {
   return undefined;
 }
 
-/** An entry as a message may show it: user info (a token, a password) masked as `***`, and
- * control characters replaced. */
+/** An entry as a message, `config show` or a laptop may have it: user info (a token, a password)
+ * masked as `***`, and control characters replaced. It still names the same repository. A
+ * folder's `@` is part of its name. */
 export function maskedEntry(raw: string): string {
-  return (
-    raw
-      .trim()
-      .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1***@")
-      .replace(/^[^/@:]+:[^/@]*@/, "***@")
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters
-      .replace(/[\x00-\x1f\x7f-\x9f]/g, "\uFFFD")
-  );
+  const entry = raw.trim();
+  const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(entry)?.[0] ?? "";
+  const masked = entry.startsWith("#")
+    ? maskedUrls(entry)
+    : isFolderEntry(entry)
+      ? entry
+      : scheme + withoutUser(entry.slice(scheme.length), { url: scheme !== "", repo: true });
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters
+  return masked.replace(/[\x00-\x1f\x7f-\x9f]/g, "\uFFFD");
+}
+
+/** `text` with the user info of every URL in it masked as `***`. */
+export function maskedUrls(text: string): string {
+  const starts = [...text.matchAll(/(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\//gi)];
+  let out = text.slice(0, starts[0]?.index);
+  starts.forEach((start, i) => {
+    const rest = text.slice(start.index + start[0].length, starts[i + 1]?.index);
+    out += start[0] + withoutUser(rest, { url: true, repo: false });
+  });
+  return out;
+}
+
+/** What follows a URL's scheme (`url`), or a repository written without one. A repository's path
+ * (`repo`) has no `@`; another URL's may. */
+interface Location {
+  url: boolean;
+  repo: boolean;
+}
+
+/** `rest` with what precedes its host masked. `git` alone stays: it is the user every SSH remote
+ * names. */
+function withoutUser(rest: string, kind: Location): string {
+  const host = hostStart(rest, kind);
+  const user = rest.slice(0, Math.max(host - 1, 0));
+  return user === "" || user === "git" ? rest : `***@${rest.slice(host)}`;
+}
+
+/** A host that reads as one wherever it stands: an address, `localhost`, or a name with a dot. */
+const CLEAR_HOST = String.raw`(?:\[[\da-f:.]+\]|localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:[\w*-]+\.)+[a-z][a-z\d-]*)`;
+const ONLY_HOST = new RegExp(`^${CLEAR_HOST}$`, "i");
+const URL_HOST = new RegExp(`^${CLEAR_HOST}(?::\\d+)?(?=[/?#\\s]|$)`, "i");
+const SCP_HOST = new RegExp(`^${CLEAR_HOST}(?=[:/]|$)`, "i");
+const SHORT_HOST = /^[\w*.-]+(?::\d+)?(?=[/?#\s]|$)/;
+
+/** Where the host starts in `rest`: 0 when nothing precedes it. Written by hand, a password may
+ * hold a `/`, an `@` or a space, which no URL parser reads, so the host is looked for after each
+ * `@`: one that is clearly a host, else the last that could be. A URL that starts with a clear
+ * host has no user info, and an `@` after it is in its path. */
+function hostStart(rest: string, { url, repo }: Location): number {
+  const authority = /^[^/?#\s]*/.exec(rest)?.[0] ?? "";
+  const host = ONLY_HOST.test(authority);
+  if (host && !repo) return 0;
+  const last = authority.lastIndexOf("@");
+  const after: number[] = [];
+  for (let at = rest.indexOf("@", Math.max(last, 0)); at !== -1; at = rest.indexOf("@", at + 1)) {
+    after.push(at + 1);
+  }
+  const isHost = (i: number) => (url ? URL_HOST : SCP_HOST).test(rest.slice(i));
+  const clear = repo ? after.findLast(isHost) : after.find(isHost);
+  if (clear !== undefined) return clear;
+  if (last === -1 && (host || (!url && !authority.includes(":")))) return 0;
+  return after.findLast((i) => SHORT_HOST.test(rest.slice(i))) ?? last + 1;
 }
 
 /** The repository entries of an exclude list, read once: what a server matches sessions and
@@ -225,8 +280,8 @@ export const CAPTURE_RULES_SCHEMA = "seshi/capture-rules/1";
 
 export interface CaptureRulesDocument {
   schema: typeof CAPTURE_RULES_SCHEMA;
-  /** The server's `[capture] exclude`, every file's entries, as written (blanks and comments
-   * left out). */
+  /** The server's `[capture] exclude`, every file's entries, as written but for a credential,
+   * which is masked (blanks and comments left out). */
   exclude: string[];
   /** The server's `[capture] redact_tool_calls`, the same way. Absent from a server older than
    * the list. */
