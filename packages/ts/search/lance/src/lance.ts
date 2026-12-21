@@ -2162,9 +2162,11 @@ export class LanceIndex implements IndexStore {
           ),
         );
     }
-    // 6. The keys seen, then the cursor.
+    // 6. The keys seen, then the cursor: held back from a page with refused updates that asks
+    // for it, to be written with those updates planned again.
     await step("seen");
-    if (page.cursor !== undefined || page.seen.length > 0) {
+    const holdFeed = page.holdIfRefused === true && refused.length > 0;
+    if (!holdFeed && (page.cursor !== undefined || page.seen.length > 0)) {
       const seen = await this.table(meta, gen, "seen");
       if (page.seen.length > 0) {
         const rows = dedupe(

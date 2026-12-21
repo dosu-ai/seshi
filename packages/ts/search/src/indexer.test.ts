@@ -1265,6 +1265,62 @@ describe("the indexer (F10.2)", () => {
     expect(reads.count.metadata).toBe(40);
   });
 
+  it("reads a page again when planning a refused session fails, instead of skipping it", async () => {
+    await db().ingest({ format: "trajectory", session_id: "s1", transcript: log("raced") });
+    let failMetadata = false;
+    const reads = metered((key) => {
+      if (failMetadata && key.endsWith("/metadata.json")) {
+        failMetadata = false;
+        throw new StoreError("read: 503 SlowDown");
+      }
+    });
+    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
+    let race = true;
+    // Another process writes the session first, as read later (here, a removal), so the index
+    // refuses this pass's update. Then the replan's metadata read fails.
+    const writer = new Proxy(index, {
+      get(target, prop) {
+        if (prop === "commit") {
+          return async (page: PageCommit) => {
+            if (race && page.updates.length > 0) {
+              race = false;
+              await target.commit({
+                generation: page.generation,
+                owner: page.owner,
+                updates: [],
+                removals: page.updates.map((u) => ({
+                  archive: u.session.archive_id,
+                  read_at: (u.read_at ?? 0) + 1,
+                  scrub: false,
+                })),
+                feed: [],
+                seen: [],
+                cursor: undefined,
+                forgetBefore: 0,
+              });
+              failMetadata = true;
+            }
+            return target.commit(page);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const indexer = new Indexer({
+      store: reads.store,
+      index: writer,
+      events: EVENTS,
+      now: () => tick(),
+    });
+    await expect(indexer.run()).rejects.toThrow("503 SlowDown");
+    expect(race).toBe(false);
+    expect(await finder(index)("raced")).toEqual([]);
+    // The cursor and the keys seen stayed where they were, so the next pass reads the page again.
+    expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 1 });
+    expect(await finder(index)("raced")).toEqual(["alice/s1"]);
+  });
+
   it("lets every read in flight settle before a failed pass rejects, and starts none after", async () => {
     await sessions(40, 4);
     let fail = true;

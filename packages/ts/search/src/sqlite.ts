@@ -800,7 +800,8 @@ export class SqliteIndex implements IndexStore {
         if (this.remove(page.owner, archive, read_at) && held) removed++;
       }
       this.record(page.owner, page.feed);
-      if (page.cursor !== undefined || page.seen.length > 0) {
+      const holdFeed = page.holdIfRefused === true && refused.length > 0;
+      if (!holdFeed && (page.cursor !== undefined || page.seen.length > 0)) {
         this.advance(page.owner, page.cursor, page.seen, page.forgetBefore);
       }
       return { stale: false, refused, removed };

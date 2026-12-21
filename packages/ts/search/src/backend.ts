@@ -375,6 +375,10 @@ export interface PageCommit {
   cursor: string | undefined;
   /** Forget processed keys stamped before this (epoch ms). */
   forgetBefore: number;
+  /** When any update is refused, write the page's content but neither `seen`, `forgetBefore`
+   * nor `cursor`: the indexer commits those with the refused sessions planned again, so a
+   * failure in between leaves the page to be read again from the cursor. */
+  holdIfRefused?: boolean;
 }
 
 export interface CommitResult {

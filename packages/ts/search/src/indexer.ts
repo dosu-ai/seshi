@@ -781,7 +781,9 @@ export class Indexer {
   }
 
   /** Commits `batch`, content first and the cursor (`next`) last, then plans again and commits
-   * the sessions the index refused. True when the index was reset. */
+   * the sessions the index refused. A refusal holds the keys seen and the cursor back until
+   * those sessions are planned again and committed, so a read that fails while planning them
+   * leaves the page to be read again, not skipped. True when the index was reset. */
   private async flush(
     owner: string,
     generation: string,
@@ -804,6 +806,11 @@ export class Indexer {
       if ((readAt.get(entry.archive_id) ?? 0) - at >= this.lagMs) return true;
       return shows(metadata.get(entry.archive_id) ?? null, entry);
     });
+    const feedState = {
+      seen: done.map(({ key }) => ({ key, at: stampTime(key.slice(prefix.length)) ?? 0 })),
+      cursor: next,
+      forgetBefore: nextAt === null || nextAt === undefined ? 0 : nextAt - this.lagMs,
+    };
     const committed = await this.index.commit({
       generation,
       owner,
@@ -814,15 +821,16 @@ export class Indexer {
             return named ? [{ name: key.slice(prefix.length), entry: named }] : [];
           })
         : [],
-      seen: done.map(({ key }) => ({ key, at: stampTime(key.slice(prefix.length)) ?? 0 })),
-      cursor: next,
-      forgetBefore: nextAt === null || nextAt === undefined ? 0 : nextAt - this.lagMs,
+      ...feedState,
+      holdIfRefused: true,
     });
     if (committed.stale) return true;
     this.counted(run, plans, committed.refused, committed.removed);
     run.entries += batch.entries.length;
     if (committed.refused.length > 0) {
-      // Another process got to these sessions first: plan them again from what it wrote.
+      // Another process got to these sessions first: plan them again from what it wrote, and
+      // move the feed's state with them. Refused again, they are not held a second time: the
+      // feed moves on, as it would past any session another process keeps writing.
       const again = await this.index.sessions(generation, owner, committed.refused);
       const retries = await mapLimit(committed.refused, SESSIONS_AT_ONCE, this.stop, (a) =>
         this.plan(owner, a, again.get(a) ?? null, batch.replaced.get(a), tracesOf(batch, a)),
@@ -832,9 +840,7 @@ export class Indexer {
         owner,
         ...this.planned(retries),
         feed: [],
-        seen: [],
-        cursor: undefined,
-        forgetBefore: 0,
+        ...feedState,
       });
       if (retried.stale) return true;
       this.counted(run, retries, retried.refused, retried.removed);
