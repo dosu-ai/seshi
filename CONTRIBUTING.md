@@ -166,8 +166,10 @@ for each user-facing feature; keep it up to date when a feature's behaviour chan
   `docs/cli.md` and the command's usage text; a route in `docs/server.md` and
   `spec/openapi.yaml`; the object layout in `spec/layout.md`. A change to any of those is
   incomplete without the matching doc edit. New pages go in the index, `docs/README.md`: its
-  tables are the site's sidebar, and the site's build (the `docs` workflow) fails on a page
-  they leave out, a page without a `# Title`, or a link to a page or heading that does not exist.
+  tables are the site's sidebar and the list on its home page, and a page's sentence there is its
+  description for search engines and `llms.txt`. The site's build (the `docs` workflow) fails on
+  a page they leave out, a page without a `# Title`, or a link to a page or heading that does not
+  exist.
 - A route change is a `spec/openapi.yaml` change. `tests/api/openapi.test.ts` validates every
   response the server gives against the document and fails on a documented status it never
   observed, so a new status, field or route needs the document and a request in that test.

@@ -1,0 +1,64 @@
+---
+/** The page list, under what the header has no room for on a narrow screen. */
+import SidebarPersister from "@astrojs/starlight/components/SidebarPersister.astro";
+import SidebarSublist from "@astrojs/starlight/components/SidebarSublist.astro";
+import ThemeSelect from "@astrojs/starlight/components/ThemeSelect.astro";
+import { API, resources, tabs } from "./nav.ts";
+
+const inApi = Astro.url.pathname.startsWith(API);
+---
+
+<div class="mobile">
+  <div class="row">
+    {tabs.map((tab) => (
+      <a href={tab.href} aria-current={tab.api === inApi ? "true" : undefined}>{tab.label}</a>
+    ))}
+    <ThemeSelect />
+  </div>
+  <div class="row">
+    {resources.map(({ label, href }) => <a href={href}>{label}</a>)}
+  </div>
+</div>
+<SidebarPersister>
+  <SidebarSublist sublist={Astro.locals.starlightRoute.sidebar} />
+</SidebarPersister>
+
+<style>
+  .mobile {
+    display: none;
+  }
+
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.125rem;
+    padding-block: 0.5rem;
+  }
+
+  .row a {
+    padding-block: 0.25rem;
+    border-bottom: 2px solid transparent;
+    color: var(--sl-color-gray-2);
+    font: 600 0.875rem/1.5 var(--sl-font);
+    text-decoration: none;
+  }
+
+  .row a[aria-current] {
+    border-color: currentColor;
+    color: var(--sl-color-text-accent);
+  }
+
+  .row :global(starlight-theme-select) {
+    margin-inline-start: auto;
+  }
+
+  @media (width < 50rem) {
+    .mobile {
+      display: block;
+      margin-bottom: 0.5rem;
+      padding-bottom: 0.5rem;
+      border-bottom: 1px solid var(--sl-color-hairline);
+    }
+  }
+</style>

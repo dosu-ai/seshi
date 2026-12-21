@@ -56,15 +56,23 @@ rmSync(publicDir, { recursive: true, force: true });
 mkdirSync(publicDir, { recursive: true });
 // The home page is the one page written for the site alone, so it lives in site/src.
 copyFileSync(join(site, "src/home.mdx"), join(content, "index.mdx"));
-const summaries = new Map<string, PageSummary>();
+const sidebar = sidebarFromIndex(readFileSync(join(docs, "README.md"), "utf8"), pages);
+const descriptions = new Map(
+  sidebar.flatMap((group) => group.items.map(({ slug, description }) => [slug, description])),
+);
+descriptions.set(slugFor("README.md"), "What Seshi does, and every guide by topic.");
+const titles = new Map<string, string>();
 for (const page of pages) {
   const slug = slugFor(page);
   const markdown = readFileSync(join(docs, page), "utf8");
+  const description = descriptions.get(slug) ?? "";
   try {
-    writeFileSync(join(content, `${slug}.md`), toStarlightPage(page, markdown, context));
+    writeFileSync(
+      join(content, `${slug}.md`),
+      toStarlightPage(page, markdown, description, context),
+    );
     writeFileSync(join(publicDir, `${slug}.md`), toMarkdownPage(markdown, context, SITE.origin));
-    const { title, description } = splitPage(markdown);
-    summaries.set(slug, { slug, title, description });
+    titles.set(slug, splitPage(markdown).title);
   } catch (error) {
     throw new Error(`docs/${page}: ${(error as Error).message}`);
   }
@@ -72,14 +80,20 @@ for (const page of pages) {
 
 const generated = join(site, "src/generated");
 mkdirSync(generated, { recursive: true });
-const sidebar = sidebarFromIndex(readFileSync(join(docs, "README.md"), "utf8"), pages);
 writeFileSync(join(generated, "sidebar.json"), `${JSON.stringify(sidebar, null, 2)}\n`);
 
 // The pages in sidebar order, for llms.txt (astro.config.ts) and the Markdown index below.
-const summary = (slug: string) => summaries.get(slug) ?? { slug, title: slug };
+const summary = (slug: string): PageSummary => ({
+  slug,
+  title: titles.get(slug) ?? slug,
+  description: descriptions.get(slug) ?? "",
+});
 const groups: PageGroup[] = [
   { label: "Start here", pages: [summary("overview")] },
-  ...sidebar.map((group) => ({ label: group.label, pages: group.items.map(summary) })),
+  ...sidebar.map((group) => ({
+    label: group.label,
+    pages: group.items.map((item) => summary(item.slug)),
+  })),
 ];
 writeFileSync(join(generated, "pages.json"), `${JSON.stringify(groups, null, 2)}\n`);
 const siteUrl = `${SITE.origin}${SITE.base}/`;
