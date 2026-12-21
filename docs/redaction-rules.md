@@ -1,6 +1,6 @@
 # Write redaction rules
 
-Seshi's [built-in rules](redaction.md#what-the-rules-remove) know common key formats, secrets files and commands. Add your own rules for the ones only your company uses. You write them in a rule pack, a TOML file that your server loads and shares with every laptop.
+Seshi's [built-in rules](redaction.md#what-the-rules-remove) know common key formats, secrets files, and commands. Add your own rules for the ones only your company uses. You write them in a rule pack, a TOML file that your server loads and shares with every laptop.
 
 ## Add a rule
 
@@ -23,7 +23,7 @@ Seshi's [built-in rules](redaction.md#what-the-rules-remove) know common key for
    seshi redact test --pack ./acme.toml
    ```
 
-   Each `tests` string is checked. A failure names the pack, the rule and the string:
+   Each `tests` string is checked. A failure names the pack, the rule, and the string:
 
    ```text
    tests: 69 passed, 1 failed
@@ -109,7 +109,7 @@ Each `[[rules]]` entry replaces what its pattern matches.
 
 To replace only part of a match, put that part in a group named `secret`. The `internal-key` rule above turns `internal-key: abc123` into `internal-key: [redacted:internal-key]`.
 
-Patterns use [RE2 syntax](https://github.com/google/re2/wiki/Syntax), so no pattern can hang the server on a crafted input. RE2 has no lookahead, lookbehind or backreferences. Write `(?i)` at the start for a match that ignores case.
+Patterns use [RE2 syntax](https://github.com/google/re2/wiki/Syntax), so no pattern can hang the server on a crafted input. RE2 has no lookahead, lookbehind, or backreferences. Write `(?i)` at the start for a match that ignores case.
 
 ### Withhold a file
 
@@ -137,7 +137,7 @@ List its ID in `disable`. This is useful when a rule often matches harmless text
 > [!WARNING]
 > A pack can disable any built-in rule, including `sensitive-file` and `secret-output`. Text the rule used to remove is then stored.
 
-To list every rule with its ID, its pack and whether it is on, run:
+To list every rule with its ID, its pack, and whether it is on, run:
 
 ```sh
 seshi redact test --pack ./acme.toml --json
@@ -156,7 +156,7 @@ Seshi also refuses a pattern that matches an empty string, and a replacement tha
 
 ## JSON rule files from Dosu's CLI
 
-`redaction.packs` also takes `.json` files with `patterns`, `sensitive_files` and `secret_commands`, the format Dosu's CLI uses. You can reuse a file you already have. Seshi loads all of them together as a pack named `legacy`, and replaces what `patterns` match with `[redacted:custom-pattern]`.
+`redaction.packs` also takes `.json` files with `patterns`, `sensitive_files`, and `secret_commands`, the format Dosu's CLI uses. You can reuse a file you already have. Seshi loads all of them together as a pack named `legacy`, and replaces what `patterns` match with `[redacted:custom-pattern]`.
 
 - Patterns run under RE2, so rewrite any that use lookahead or lookbehind.
 - Seshi ignores the `excluded` and `names_only` lists. To keep a repository out, use an [exclude rule](uploads.md#your-organizations-capture-rules).

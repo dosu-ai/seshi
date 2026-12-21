@@ -109,13 +109,12 @@ The [README](../README.md) has a short tour and the [supported agents](../README
 
 | Resource | Description |
 |---|---|
-| [Architecture diagram](architecture.svg) | End-to-end diagram covering laptop capture, the server pipeline, bucket storage, and readers. |
-| [Docker Compose kit](../deploy/compose/README.md) | Production Docker Compose setup with local volumes or object storage and automatic HTTPS via Caddy. |
-| [Docker Sandboxes kit](../deploy/sandbox/README.md) | Capture Claude Code and Codex running in `sbx` sandboxes, with examples and a guided demo. |
-| [OpenAPI specification](../spec/openapi.yaml) | Complete HTTP API schema, route by route. |
-| [Storage layout specification](../spec/layout.md) | Bucket object layout and invariants for direct readers. |
-| [Security policy](../SECURITY.md) | Security model, boundaries, and vulnerability reporting. |
-| [Contributing](../CONTRIBUTING.md) | Repository layout, test suites, golden files, and commit conventions. |
-| [Design decisions](seshi/design-decisions.html) | Architectural decision log referenced by ID (for example, `B1.5`). |
-| [Build log](seshi/build/README.md) | Branch-by-branch implementation notes. |
-| [Brand guidelines](../brand/README.md) | Threadling glyph, lockups, expression poses, and color tokens. |
+| [Architecture diagram](architecture.svg) | How a session gets from a laptop, through the server, to your bucket and the people who read it. |
+| [Docker Compose kit](../deploy/compose/README.md) | Files to run a server on one machine, with HTTPS and an optional bundled bucket. |
+| [Docker Sandboxes kit](../deploy/sandbox/README.md) | Capture Claude Code and Codex when they run in `sbx` sandboxes, with examples and a demo. |
+| [OpenAPI specification](../spec/openapi.yaml) | Every route of the HTTP API, in a file that tools can read. |
+| [Storage layout](../spec/layout.md) | The objects in your bucket, for tools that read them directly. |
+| [Security policy](../SECURITY.md) | What Seshi protects, what it doesn't, and how to report a vulnerability. |
+| [Contributing](../CONTRIBUTING.md) | How the repository is laid out, and how to test and send a change. |
+| [Design decisions](seshi/design-decisions.html) | Why Seshi works the way it does. The code refers to these by ID, such as `X5.10`. |
+| [Brand guidelines](../brand/README.md) | Seshi's logo, mascot, and colors. |

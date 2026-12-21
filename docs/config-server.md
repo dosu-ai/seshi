@@ -1,6 +1,6 @@
 # Server settings
 
-This page lists the server settings that don't have a page of their own. They cover its address, who can sign in, what it accepts, and how long it keeps records. For the bucket, sources, search, model review and capture rules, see [Find a setting](config.md#find-a-setting).
+This page lists the server settings that don't have a page of their own. They cover its address, who can sign in, what it accepts, and how long it keeps records. For the bucket, sources, search, model review, and capture rules, see [Find a setting](config.md#find-a-setting).
 
 A server that people sign in to with their identity provider needs little more than this:
 
@@ -31,7 +31,7 @@ A change here needs a restart.
 | --- | --- | --- |
 | `listen` | `":7200"` | `host:port`, `:port` for every interface, or a port. For IPv6, `[::1]:7200`. Flag: `--listen` |
 | `roles` | `["api", "worker"]` | What this process does. `api` serves requests, and `worker` runs the background jobs. Flag: `--roles` |
-| `instance_id` | The host name | This server's name in health records. Letters, digits, `_` and `-`, up to 64 characters |
+| `instance_id` | The host name | This server's name in health records. Letters, digits, `_`, and `-`, up to 64 characters |
 | `shutdown_grace` | `"5s"` | How long requests get to finish when you stop the server, up to `10m` |
 | `watch_config` | `false` | [Reload](config.md#reloading) by itself when a config file changes. Off by default, so a half-saved file isn't loaded |
 | `runtime_config` | `"file"` | `"store"` also reads [settings from the bucket](config-shared.md) |
@@ -72,7 +72,7 @@ You can sign people in through an identity provider or through GitHub, but not b
 | `owner` | `"login"` | Take owner IDs from the GitHub username, or use `"id"` for the numeric ID, which survives a rename |
 | `url` | `"https://github.com"` | Your GitHub Enterprise Server address. Must use `https` |
 
-### Tokens, admins and signing keys
+### Tokens, admins, and signing keys
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ Seshi skips a session until it holds a real exchange. The uploader sends it agai
 | Key | Default | Description |
 | --- | --- | --- |
 | `enabled` | `true` | `false` stores every session |
-| `min_chars` | `500` | The fewest characters of text, tool input and tool output |
+| `min_chars` | `500` | The fewest characters of text, tool input, and tool output |
 | `require_user` | `true` | Needs a message from the user. `false` has no effect yet |
 | `require_reply` | `true` | Needs a reply or a tool call. `false` has no effect yet |
 

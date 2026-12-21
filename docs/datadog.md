@@ -7,7 +7,7 @@ If your team already sends coding sessions to Datadog with [Datadog Trajectory](
 
 ## What it imports
 
-- **Trajectory sessions,** with prompts, replies, tool calls, and the model, tokens and duration of each request.
+- **Trajectory sessions,** with prompts, replies, tool calls, and the model, tokens, and duration of each request.
 - **Sessions from other apps** in LLM Observability, if their spans have a `session_id` tag.
 
 What you get depends on Trajectory's capture level. At `minimal`, it sends Datadog no conversation text, so there is nothing for Seshi to store. Use `standard` or `full`.
@@ -79,7 +79,7 @@ GET /v1/sessions/datadog-llmobs/<session id>?owner=svc:datadog-prod
 | `overlap` | `"10m"` | How much each run reads again, to catch spans that Datadog indexed late |
 | `page_size` | `500` | Spans in one request, up to 5,000 |
 
-Every source also takes `enabled`, `visibility`, `filter` and `labels`. See [Sources](config-sources.md).
+Every source also takes `enabled`, `visibility`, `filter`, and `labels`. See [Sources](config-sources.md).
 
 ## What is stored
 
@@ -98,7 +98,7 @@ Seshi runs your [redaction rules](redaction.md) on each span as it arrives, and 
 | The output of a turn | A reply, if no agent message holds it |
 | A tool span | A tool call and its result, with duration and whether it failed |
 | A compaction span | A note that the history was compacted |
-| LLM spans | Model, provider, times, tokens, stop reason, parameters and error |
+| LLM spans | Model, provider, times, tokens, stop reason, parameters, and error |
 | `trajectory.user_email`, `git.email`, `trajectory.user`, `github.username` | Who ran it |
 | `project_dir` | The project |
 

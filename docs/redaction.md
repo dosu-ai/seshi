@@ -8,16 +8,16 @@ Seshi runs redaction rules on every session before it stores it. This page expla
 | Page | What it covers |
 | --- | --- |
 | Redaction (this page) | What is removed, what isn't, and how to test and apply rules |
-| [Redaction rules](redaction-rules.md) | Write rules for your own secrets, files and commands |
+| [Redaction rules](redaction-rules.md) | Write rules for your own secrets, files, and commands |
 | [Model review](model-review.md) | Have a language model look for what rules can't match |
 
 ## What the rules remove
 
 | In the session | What Seshi stores instead |
 | --- | --- |
-| Keys and tokens with a known format, such as those from AWS, GitHub, GitLab, Stripe, Slack, npm, Anthropic, OpenAI and Google | `[redacted:github-token]`, `[redacted:stripe-key]` and so on |
-| A long value assigned to a name like `API_KEY`, `DB_PASSWORD` or `access_token` | `[redacted:credential]` |
-| A password, secret or token named in a sentence and written in quotes | `[redacted:quoted-secret]` |
+| Keys and tokens with a known format, such as those from AWS, GitHub, GitLab, Stripe, Slack, npm, Anthropic, OpenAI, and Google | `[redacted:github-token]`, `[redacted:stripe-key]`, and so on |
+| A long value assigned to a name like `API_KEY`, `DB_PASSWORD`, or `access_token` | `[redacted:credential]` |
+| A password, secret, or token named in a sentence and written in quotes | `[redacted:quoted-secret]` |
 | Private key blocks, JSON Web Tokens, and the token after `Bearer` or `Basic` | `[redacted:private-key]`, `[redacted:jwt]`, `[redacted:bearer-token]` |
 | The password in a URL such as `postgres://app:…@db/prod` | `[redacted:url-credentials]` |
 | Random strings that look like a key no other rule names | `[redacted:prefixed-token]`, `[redacted:entropy]` |
@@ -31,9 +31,9 @@ The built-in rules are in [builtin.toml](../packages/ts/redact/packs/builtin.tom
 <details>
 <summary>Files and commands whose results are withheld</summary>
 
-**Files:** `.env` and `.env.*` (except `.example`, `.sample`, `.template` and `.dist`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`, `*.jks`, SSH private keys such as `id_rsa` and `id_ed25519`, `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, `.git-credentials`, `.dockercfg`, `.docker/config.json`, `.aws/credentials`, Azure and Google Cloud credential files, `.kube/config`, `*.tfvars`, `*.tfstate`, `secrets.yml`, `secrets.yaml`, `.vault-token`, and Seshi's own credential files.
+**Files:** `.env` and `.env.*` (except `.example`, `.sample`, `.template`, and `.dist`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`, `*.jks`, SSH private keys such as `id_rsa` and `id_ed25519`, `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, `.git-credentials`, `.dockercfg`, `.docker/config.json`, `.aws/credentials`, Azure and Google Cloud credential files, `.kube/config`, `*.tfvars`, `*.tfstate`, `secrets.yml`, `secrets.yaml`, `.vault-token`, and Seshi's own credential files.
 
-**Commands:** `printenv`, `env`, `set` and `export -p` on their own, and the commands that print secrets in `gh`, `glab`, `git credential`, `aws`, `gcloud`, `az`, `kubectl`, `vault`, `op`, `security`, `doppler`, `heroku`, `fly`, `sops`, `ansible-vault` and `pass`.
+**Commands:** `printenv`, `env`, `set`, and `export -p` on their own, and the commands that print secrets in `gh`, `glab`, `git credential`, `aws`, `gcloud`, `az`, `kubectl`, `vault`, `op`, `security`, `doppler`, `heroku`, `fly`, `sops`, `ansible-vault`, and `pass`.
 
 Seshi recognizes a file by the path in the call, by a word in a shell command such as `cat .env`, or by a patch header. A sentence that mentions `.env` withholds nothing.
 
@@ -53,10 +53,10 @@ These are results from the built-in rules:
 
 Expect these to get through:
 
-- **Short secrets.** An assigned value needs 16 characters, or 8 for an access, refresh or ID token.
+- **Short secrets.** An assigned value needs 16 characters, or 8 for an access, refresh, or ID token.
 - **Secrets in plain sentences,** unless they are in quotes or have a known format.
-- **Hex strings, file paths and lowercase words** that aren't assigned to a name like `api_key`. They look the same as hashes and ordinary code.
-- **Names, email addresses, phone numbers, customer records and private topics.** No built-in rule looks for them.
+- **Hex strings, file paths, and lowercase words** that aren't assigned to a name like `api_key`. They look the same as hashes and ordinary code.
+- **Names, email addresses, phone numbers, customer records, and private topics.** No built-in rule looks for them.
 - **Your source code.** Seshi stores what the agent read and wrote.
 - **A secrets file or command that isn't on the list.** A key with a known format in its output is still removed.
 
@@ -64,7 +64,7 @@ The rules also don't read the fields that identify a session or structure it. Th
 
 If that is too much to store, you have four stronger options:
 
-- [Write rules](redaction-rules.md) for your own key formats, files and commands.
+- [Write rules](redaction-rules.md) for your own key formats, files, and commands.
 - Turn on [model review](model-review.md), which reads the text for private details. It can miss things too, and it sends sessions to a model provider.
 - [Store sessions without their tool calls](capture-rules.md#store-sessions-without-their-tool-calls) in repositories you choose.
 - [Exclude a repository](uploads.md#your-organizations-capture-rules), so its sessions are never stored.
@@ -127,7 +127,7 @@ To judge what the rules miss, add `--print` and read the redacted session. That 
 | `--config <file>` | Adds the packs in a server config. Without this or `--set`, only the built-in rules and `--pack` files run |
 | `--agent <format>` | Names the transcript's format, if Seshi doesn't detect it |
 | `--text` | Reads the file as plain text and reports line numbers |
-| `--field <field>` | With plain text, treats it as `text`, `tool_input` or `tool_output` |
+| `--field <field>` | With plain text, treats it as `text`, `tool_input`, or `tool_output` |
 | `--print` | Writes the redacted output to stdout, and the report to stderr |
 | `--json` | Prints one JSON document, which also lists every rule |
 

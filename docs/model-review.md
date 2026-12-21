@@ -77,7 +77,7 @@ Know these limits before you rely on review:
 
 ### After a drop
 
-Later parts of the session are reviewed and stored as usual. If the first upload was dropped, the stored session begins after it, and Seshi keeps only the position, size and hash of the missing part.
+Later parts of the session are reviewed and stored as usual. If the first upload was dropped, the stored session begins after it, and Seshi keeps only the position, size, and hash of the missing part.
 
 > [!WARNING]
 > A dropped beginning is gone from Seshi for good. Sending the session again leaves it out, even if you change the policy, and even if it was dropped because the provider was down. If you would rather store such sessions with the redaction rules alone, set `on_failure = "skip"`.
@@ -91,9 +91,9 @@ Your agent's own log on the laptop isn't touched.
 | Who calls the provider | The server | Each laptop |
 | Whose key | The one your policy names, on the server | The one on that laptop |
 
-**Seshi sends** the text of the records it is judging, with their roles, field names and tool names, after the redaction rules have run. It also sends the policy's instructions, which include your `drop_when` cases and categories. The decision model gets every record. The redactor gets only the parts marked `redact`.
+**Seshi sends** the text of the records it is judging, with their roles, field names, and tool names, after the redaction rules have run. It also sends the policy's instructions, which include your `drop_when` cases and categories. The decision model gets every record. The redactor gets only the parts marked `redact`.
 
-**Seshi doesn't send** the raw transcript, IDs, timestamps, the owner, labels, or the session's working directory, branch and project. Any of those can still appear inside a message or a command, and then it is sent with that text.
+**Seshi doesn't send** the raw transcript, IDs, timestamps, the owner, labels, or the session's working directory, branch, and project. Any of those can still appear inside a message or a command, and then it is sent with that text.
 
 Each key goes only to the endpoint configured for it. Seshi refuses redirects, turns off request logging in the providers' libraries, and never records the body of a provider's error.
 
@@ -140,9 +140,9 @@ With `drop`, an outage at your provider costs you sessions. With `skip`, it lets
 Drop is for sessions whose subject is private, whatever words they use. By default, Seshi drops:
 
 - Layoffs, terminations, performance reviews, and other HR matters about a named person
-- Salaries, compensation or payroll for named people
-- Personal matters unrelated to work, such as taxes, health or housing
-- Board, fundraising or acquisition material
+- Salaries, compensation, or payroll for named people
+- Personal matters unrelated to work, such as taxes, health, or housing
+- Board, fundraising, or acquisition material
 
 Everything else is redacted instead. A query result full of customer records loses the customer data, and the session stays.
 
@@ -166,7 +166,7 @@ You can't combine `drop_when` with your own decision `prompt`.
 
 ## Choose what is redacted
 
-The redactor looks for three categories by default, `secret`, `personal` and `customer-data`. Your own list replaces them:
+The redactor looks for three categories by default, `secret`, `personal`, and `customer-data`. Your own list replaces them:
 
 ```toml
 [review.policies.redactor]

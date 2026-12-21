@@ -7,7 +7,7 @@ Seshi can import the work your Cursor Cloud Agents do. A Seshi server asks Curso
 
 ## What it imports
 
-- **Each prompt, reply and tool call,** with the agent's thinking and the result of each call. After an edit, that includes the whole file.
+- **Each prompt, reply, and tool call,** with the agent's thinking and the result of each call. After an edit, that includes the whole file.
 - **Tokens and cost,** as one total for each run. The cost is Cursor's own figure before any usage your plan includes, so it can be more than your bill. Cursor doesn't say which model a run used.
 - **The repository and branch.** Cursor doesn't report a commit.
 
@@ -15,7 +15,7 @@ A follow-up prompt adds to the same session, even days later. Steps from subagen
 
 Cursor's API leaves some things out:
 
-- **Files the agent read.** You get the path, the size and the number of lines, not the contents.
+- **Files the agent read.** You get the path, the size, and the number of lines, not the contents.
 - **The start of long shell output.** Cursor keeps about the last 5,000 characters.
 - **Runs that are still going.** Seshi imports a run when it ends, and holds back the agent's later runs until then.
 
@@ -56,7 +56,7 @@ seshi sync status cursor-alice --config seshi.toml
 
 `stored` counts imported runs, and `excluded` counts agents that your exclude list kept out. An admin who is signed in to the server can run this from any machine, without `--config`.
 
-Sessions belong to the source's service account, `svc:cursor-alice`. With a person's key, the session also records that person's name, email and Cursor ID. With a service account's key, it names no person.
+Sessions belong to the source's service account, `svc:cursor-alice`. With a person's key, the session also records that person's name, email, and Cursor ID. With a service account's key, it names no person.
 
 ## Settings
 
@@ -69,7 +69,7 @@ Sessions belong to the source's service account, `svc:cursor-alice`. With a pers
 | `usage` | `true` | Also reads tokens and cost, with one more request for each run |
 | `api_url` | `https://api.cursor.com` | Another address for the API. It must use `https`, except on `localhost` |
 
-Every source also takes `enabled`, `visibility`, `filter` and `labels`. See [Sources](config-sources.md).
+Every source also takes `enabled`, `visibility`, `filter`, and `labels`. See [Sources](config-sources.md).
 
 Seshi opens at most 20 runs a minute and 600 an hour for each source, to stay inside Cursor's limits. A large backlog takes several checks. Raising `max_streams` makes each check longer, not faster.
 
@@ -84,7 +84,7 @@ If an agent works in a repository on your organization's [exclude list](config-c
 
 ## The org's tool-call redaction list
 
-If an agent works in a repository on the [tool-call redaction list](config-capture.md#store-sessions-without-tool-calls-captureredact_tool_calls), Seshi stores its session with every tool call's input and output replaced by `[redacted:tool-call]`. It keeps the prompts, replies and thinking, the names and order of the tools, whether each call failed, and numbers in the input, such as a timeout.
+If an agent works in a repository on the [tool-call redaction list](config-capture.md#store-sessions-without-tool-calls-captureredact_tool_calls), Seshi stores its session with every tool call's input and output replaced by `[redacted:tool-call]`. It keeps the prompts, replies, and thinking, the names and order of the tools, whether each call failed, and numbers in the input, such as a timeout.
 
 A change to the list applies to runs imported after it. Runs you already have stay as they are. If a repository is on both lists, it is excluded.
 

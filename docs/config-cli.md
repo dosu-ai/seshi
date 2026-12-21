@@ -1,6 +1,6 @@
 # CLI config
 
-The `seshi` command and its capture hooks read `~/.config/seshi/config.toml`. You rarely need to write it yourself. `seshi login`, `seshi init --serverless` and `seshi capture off` change it for you and keep the rest of the file.
+The `seshi` command and its capture hooks read `~/.config/seshi/config.toml`. You rarely need to write it yourself. `seshi login`, `seshi init --serverless`, and `seshi capture off` change it for you and keep the rest of the file.
 
 ```toml
 server = "https://seshi.acme.internal"
@@ -27,7 +27,7 @@ If `XDG_CONFIG_HOME` is set, the file is `$XDG_CONFIG_HOME/seshi/config.toml`. O
 | --- | --- | --- |
 | `server` | None | Your team's Seshi server |
 | `user` | Your git email, then your system username | The username to send with the shared organization key |
-| `theme` | `"auto"` | Terminal colors: `"auto"`, `"dark"` or `"light"` |
+| `theme` | `"auto"` | Terminal colors: `"auto"`, `"dark"`, or `"light"` |
 | `keychain` | `false` | `true` keeps credentials in your system's keychain. See [Where your credentials are kept](#where-your-credentials-are-kept) |
 | `capture.enabled` | `true` | Capture sessions on this machine |
 | `capture.paths` | `[]` | Turn capture on or off by folder. Each entry has a `path` and `capture = true` or `false` |
@@ -77,7 +77,7 @@ If a label is set in more than one place, Seshi uses the first of these:
 
 If the variable that a label names isn't set, Seshi uses the next place.
 
-- **Names** start with a lowercase letter or digit, and can contain lowercase letters, digits, `.`, `_` and `-`, up to 64 characters.
+- **Names** start with a lowercase letter or digit, and can contain lowercase letters, digits, `.`, `_`, and `-`, up to 64 characters.
 - **Values** have 1 to 512 characters. The server redacts them like the rest of the session.
 - **A session** has at most 32 labels.
 
@@ -112,7 +112,7 @@ By default, your credentials are in `credentials.json`, beside `config.toml`. Th
 keychain = true
 ```
 
-Seshi then saves new credentials in the macOS Keychain, Windows Credential Manager or Linux Secret Service, under the name `seshi`. If the keychain can't store one, Seshi uses the file.
+Seshi then saves new credentials in the macOS Keychain, Windows Credential Manager, or Linux Secret Service, under the name `seshi`. If the keychain can't store one, Seshi uses the file.
 
 Credentials that are already in the file stay there. Sign in again to save new ones in the keychain. On macOS, you may have to allow access again after each upgrade.
 
@@ -169,7 +169,7 @@ Set `server` or `[serverless]`, not both.
 
 Your machine does the server's work, so it uses the server's settings. It starts with the defaults, then applies `config/seshi.toml` from the bucket, the file in `serverless.config`, variables, and `--set`. Later ones win.
 
-It ignores `[server]`, `[auth]`, `[secrets]`, `[worker]` and `[[sources]]` everywhere. In the bucket's file, it also ignores `[store]`, `search.path`, `search.backend`, `[search.lance]`, `search.sql.members` and `[search.sql.storage]`.
+It ignores `[server]`, `[auth]`, `[secrets]`, `[worker]`, and `[[sources]]` everywhere. In the bucket's file, it also ignores `[store]`, `search.path`, `search.backend`, `[search.lance]`, `search.sql.members`, and `[search.sql.storage]`.
 
 </details>
 

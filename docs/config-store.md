@@ -10,7 +10,7 @@ region = "us-east-2"   # No keys: Seshi uses the role of the host it runs on
 
 | Provider | `store.url` | Sign in with |
 | --- | --- | --- |
-| [Amazon S3](#amazon-s3-s3) | `s3://bucket/prefix` | An ECS, EKS or EC2 role, or an access key |
+| [Amazon S3](#amazon-s3-s3) | `s3://bucket/prefix` | An ECS, EKS, or EC2 role, or an access key |
 | [Cloudflare R2](#cloudflare-r2-and-other-s3-compatible-stores) | `r2://bucket/prefix` | An access key |
 | [S3-compatible store](#cloudflare-r2-and-other-s3-compatible-stores) | `s3://bucket/prefix`, with `endpoint` | An access key |
 | [Azure Blob Storage](#azure-blob-storage-az) | `az://container/prefix` | AKS workload identity, an account key, or a SAS token |
@@ -30,7 +30,7 @@ A change to `[store]` needs a restart.
 
 ### Permissions
 
-This policy is enough to store sessions under `s3://acme-seshi/prod`. Attach it to the EC2 instance profile, ECS task role or EKS Pod Identity role that the server runs as:
+This policy is enough to store sessions under `s3://acme-seshi/prod`. Attach it to the EC2 instance profile, ECS task role, or EKS Pod Identity role that the server runs as:
 
 ```json
 {
@@ -102,10 +102,10 @@ secret_access_key = { env = "R2_SECRET_ACCESS_KEY" }
 
 R2 needs an `account_id` or an `endpoint`. Without `store.credentials`, Seshi reads `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`, then the `S3_` and `AWS_` pairs above.
 
-For MinIO, RustFS and similar stores, use `s3://` and set `endpoint` to the store's URL.
+For MinIO, RustFS, and similar stores, use `s3://` and set `endpoint` to the store's URL.
 
 > [!IMPORTANT]
-> The store must support conditional writes, which means it honors `If-None-Match` and `If-Match` on uploads. Without them, two writers can overwrite each other's sessions. Google Cloud's S3-compatible API doesn't support them. Backblaze B2, DigitalOcean Spaces and Wasabi don't say in their S3 documentation whether they do. `seshi doctor --config` doesn't test for this, so check your store before you rely on it.
+> The store must support conditional writes, which means it honors `If-None-Match` and `If-Match` on uploads. Without them, two writers can overwrite each other's sessions. Google Cloud's S3-compatible API doesn't support them. Backblaze B2, DigitalOcean Spaces, and Wasabi don't say in their S3 documentation whether they do. `seshi doctor --config` doesn't test for this, so check your store before you rely on it.
 
 ## Azure Blob Storage (`az://`)
 
@@ -123,10 +123,10 @@ Seshi uses the first of these that is set:
 3. The account key in `AZURE_STORAGE_CONNECTION_STRING`.
 4. `AZURE_STORAGE_SAS_TOKEN`.
 5. The SAS in `AZURE_STORAGE_CONNECTION_STRING`.
-6. AKS workload identity: `AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID` and `AZURE_TENANT_ID`, with `AZURE_AUTHORITY_HOST` for sovereign clouds.
+6. AKS workload identity: `AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID`, and `AZURE_TENANT_ID`, with `AZURE_AUTHORITY_HOST` for sovereign clouds.
 
 - **For workload identity,** give the managed identity the **Storage Blob Data Contributor** role on the container. Seshi renews its token.
-- **A SAS token** needs read, add, create, write, delete and list permissions on the container (`sp=racwdl`). Seshi can't renew it, so uploads fail once it expires.
+- **A SAS token** needs read, add, create, write, delete, and list permissions on the container (`sp=racwdl`). Seshi can't renew it, so uploads fail once it expires.
 - **A connection string** also supplies the account name and endpoint if you didn't set them. Seshi ignores it if it names a different account. `UseDevelopmentStorage=true` connects to Azurite, Azure's local emulator.
 
 ## Google Cloud Storage (`gs://`)
@@ -143,7 +143,7 @@ Give the service account the **Storage Object User** role (`roles/storage.object
 2. `STORAGE_EMULATOR_HOST`, which connects to a local emulator without credentials.
 3. The file named by `GOOGLE_APPLICATION_CREDENTIALS`.
 4. Your own sign-in, from `gcloud auth application-default login`.
-5. The service account of the host: GKE Workload Identity, Cloud Run or Compute Engine.
+5. The service account of the host: GKE Workload Identity, Cloud Run, or Compute Engine.
 
 Seshi renews the tokens it gets. It can't use Workload Identity Federation (`external_account` credentials) or impersonate another service account for `[store]`.
 
@@ -157,7 +157,7 @@ On Azure and Google Cloud, Seshi reads each trace back after it writes it, which
 | Key | Default | Description |
 | --- | --- | --- |
 | `url` | Required | The bucket and prefix, as in the table at the top |
-| `credentials` | None | Keys for the provider: `access_key_id`, `secret_access_key` and `session_token` for `s3://` and `r2://`, `account_key` or `sas_token` for `az://`, `service_account_key` for `gs://`. All are [secrets](config.md#keep-secrets-out-of-the-file) |
+| `credentials` | None | Keys for the provider: `access_key_id`, `secret_access_key`, and `session_token` for `s3://` and `r2://`, `account_key` or `sas_token` for `az://`, `service_account_key` for `gs://`. All are [secrets](config.md#keep-secrets-out-of-the-file) |
 | `region` | `S3_REGION`, `AWS_REGION`, `AWS_DEFAULT_REGION`, then `us-east-1` | The bucket's AWS region. With none of these, R2 uses `auto` |
 | `endpoint` | The provider's own | Another address for the store. See below |
 | `account_id` | `R2_ACCOUNT_ID` | Your Cloudflare account ID, for `r2://` |

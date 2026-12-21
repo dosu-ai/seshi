@@ -32,7 +32,8 @@ of `bun run check`, the type check and the tests run in CI.
 ## The repository
 
 A Bun workspace, laid out as in the design decisions (X3,
-[`docs/seshi/design-decisions.html`](docs/seshi/design-decisions.html)):
+[`docs/seshi/design-decisions.html`](docs/seshi/design-decisions.html)). The
+[build log](docs/seshi/build/README.md) has the notes from each part as it was built.
 
 | Path | What |
 |---|---|

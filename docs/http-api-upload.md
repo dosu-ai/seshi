@@ -64,7 +64,7 @@ You can also send one JSON object with the log in a `transcript` string, as `app
 | `filtered` | `200` | The session is too short to keep, and nothing was stored. Send the whole log again when it has grown |
 | `dropped` | `200` | [Model review](model-review.md) dropped this part. Carry on from `bytes_total` |
 
-The filter looks only at a session's first upload. It keeps a session that has a user message, a reply or a tool call, and at least 500 characters. That counts text, tool arguments, and tool results. You can change this in [`[filter]`](config-server.md#which-sessions-are-too-short-to-store-filter).
+The filter looks only at a session's first upload. It keeps a session that has a user message, a reply, or a tool call, and at least 500 characters. That counts text, tool arguments, and tool results. You can change this in [`[filter]`](config-server.md#which-sessions-are-too-short-to-store-filter).
 
 If a request fails halfway, send it again. The server remembers the last 16 uploads of each session, and gives the same answer to the same upload. To choose the key it goes by, send an `Idempotency-Key` header.
 

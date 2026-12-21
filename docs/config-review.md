@@ -31,7 +31,7 @@ Model review sends each session to a language model before it is stored, and dro
 
 ## Policies (`[[review.policies]]`)
 
-A policy has two steps. The `decision` model says `allow`, `redact` or `drop` for each part of a session. For `redact`, the `redactor` model finds the text to remove. Seshi uses the first policy that matches a session.
+A policy has two steps. The `decision` model says `allow`, `redact`, or `drop` for each part of a session. For `redact`, the `redactor` model finds the text to remove. Seshi uses the first policy that matches a session.
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -69,7 +69,7 @@ Both steps take these settings:
 | `prompt`, `prompt_file` | Built in | Your own prompt, as text or as a file. Set one at most |
 | `timeout` | `"60s"` | How long one call may take. `"10s"` for a decision model, or `"30s"` with `long_context` |
 | `max_tokens` | `4096`, or `16000` for the redactor | The longest answer. An error for a decision model, which writes no text |
-| `effort` | The model's | `"low"`, `"medium"`, `"high"`, `"xhigh"` or `"max"`. For `anthropic` only |
+| `effort` | The model's | `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. For `anthropic` only |
 | `max_input_tokens` | `100000` | The most tokens in one call, at least `10000`. For `anthropic` only. Seshi splits a part that is over |
 
 - **Write the full path in `prompt_file`.** Seshi reads the file at startup and on every reload.
@@ -106,7 +106,7 @@ TOML can't add to a `redactor = { … }` written on one line, so write the redac
 
 ### What the redactor takes from the decision step
 
-If the redactor has no `provider`, or the same one as the decision step, it also uses the decision step's `model`, `base_url`, `effort`, `timeout` and `max_input_tokens`. It uses the same `api_key` only if the address is the same, so a key never goes to an address you didn't pair it with.
+If the redactor has no `provider`, or the same one as the decision step, it also uses the decision step's `model`, `base_url`, `effort`, `timeout`, and `max_input_tokens`. It uses the same `api_key` only if the address is the same, so a key never goes to an address you didn't pair it with.
 
 With another provider, the redactor takes nothing, so give it a key of its own. A decision model can't be a redactor. If you use one for `decision`, name the redactor's provider.
 

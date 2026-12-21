@@ -7,8 +7,8 @@ Seshi can receive conversations as OpenTelemetry data and store each one as a se
 | Sender | What you get |
 | --- | --- |
 | [Claude Console](#set-up-claude-console) | Messages API requests and Managed Agents sessions |
-| [Claude Code](#set-up-claude-code) | Prompts, replies, tool calls and usage. Tool output needs beta traces |
-| [Devin CLI](#set-up-devin-cli) | Prompts, replies, reasoning, tool calls and their output, for local sessions |
+| [Claude Code](#set-up-claude-code) | Prompts, replies, tool calls, and usage. Tool output needs beta traces |
+| [Devin CLI](#set-up-devin-cli) | Prompts, replies, reasoning, tool calls, and their output, for local sessions |
 | [Other apps](#set-up-another-app) | Conversations recorded with OpenTelemetry's `gen_ai.*` conventions |
 
 - **It needs the conversation's text.** Seshi refuses a batch that holds only metadata, such as timings and token counts.
@@ -66,7 +66,7 @@ In the Claude Console, open your organization's OpenTelemetry settings and add a
 | Workspaces | The workspaces to import |
 
 > [!NOTE]
-> If your agreement with Anthropic restricts how data is handled, as HIPAA, FERPA and K-12 agreements do, the Console sends only metadata whatever the content mode. Seshi can't import those sessions.
+> If your agreement with Anthropic restricts how data is handled, as HIPAA, FERPA, and K-12 agreements do, the Console sends only metadata whatever the content mode. Seshi can't import those sessions.
 
 ## Set up Claude Code
 
@@ -105,12 +105,12 @@ export OTEL_LOG_TOOL_CONTENT=1
 | `claude_code.api_response_body` | Each reply with its complete tool calls |
 | `claude_code.tool_result` | Each tool call, with input cut at about 4 KB, duration, and whether it failed |
 | `claude_code.tool` spans | What the tool returned |
-| `claude_code.api_request`, `claude_code.llm_request` | Model, tokens, cost, duration and stop reason of each request |
+| `claude_code.api_request`, `claude_code.llm_request` | Model, tokens, cost, duration, and stop reason of each request |
 | `organization.id`, `user.account_uuid`, `user.email` | Who ran the session. It doesn't change who owns it in Seshi |
 
 If two of these describe the same event, Seshi stores it once and keeps the fuller one. Replies and tool calls from subagents are part of the main session.
 
-Seshi doesn't keep request bodies (`api_request_body`), system prompts or extended thinking.
+Seshi doesn't keep request bodies (`api_request_body`), system prompts, or extended thinking.
 
 </details>
 
@@ -160,7 +160,7 @@ GET /v1/sessions/otlp-genai/<session id>?owner=svc:console-prod
 | --- | --- | --- |
 | `quiet_period` | `"10m"` | How long a session must be quiet before Seshi publishes it |
 
-Every source also takes `enabled`, `visibility`, `filter` and `labels`. See [Sources](config-sources.md).
+Every source also takes `enabled`, `visibility`, `filter`, and `labels`. See [Sources](config-sources.md).
 
 ### Batch size
 
@@ -192,9 +192,9 @@ The exception is a Claude Code or Devin session that never sends any text. Seshi
 | --- | --- |
 | `gen_ai.system_instructions` | A system message, each time it changes |
 | `gen_ai.input.messages` | Prompts and tool results |
-| `gen_ai.output.messages` | Replies, reasoning, tool calls and tool results |
+| `gen_ai.output.messages` | Replies, reasoning, tool calls, and tool results |
 | Tool spans | The duration of the call, and whether it failed |
-| Model request spans | Model, provider, times, tokens, stop reason, parameters and error |
+| Model request spans | Model, provider, times, tokens, stop reason, parameters, and error |
 | `anthropic.session.outcome_evaluation` | The grader's explanation |
 | `anthropic.content.truncated` | A mark that the messages can be missing their end |
 | `anthropic.organization.id`, `anthropic.workspace.id`, `user.id` | Who ran it |
@@ -207,7 +207,7 @@ Seshi counts each request's tokens once. It doesn't count the tokens that compac
 
 | What you see | What to do |
 | --- | --- |
-| `401` | The token is unknown, revoked or expired. Create a new one |
+| `401` | The token is unknown, revoked, or expired. Create a new one |
 | `403 … is not an otlp source in [[sources]]` | The token's `--service` name must match the `id` of an `otlp` source |
 | `403 … is disabled` | The source has `enabled = false` |
 | `404` in Claude Console | The endpoint ends in `/v1/traces`. Use `https://seshi.example.com/otlp` |

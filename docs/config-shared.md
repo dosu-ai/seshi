@@ -22,7 +22,7 @@ exclude = ["acme/payroll"]
 
 [Reload](config.md#reloading) the server to apply it. Seshi reads the files in name order and adds their entries after those in the main file.
 
-- **A drop-in can only add** to `[[sources]]`, `redaction.packs`, `capture.exclude` and `capture.redact_tool_calls`. Anything else in it is an error.
+- **A drop-in can only add** to `[[sources]]`, `redaction.packs`, `capture.exclude`, and `capture.redact_tool_calls`. Anything else in it is an error.
 - **Every source needs its own `id`** across all the files.
 - **Seshi skips** files whose names start with `.` or don't end in `.toml`. Write to a name like that first, then rename the file, so Seshi never reads half of it.
 
@@ -72,14 +72,14 @@ Seshi checks each change before it writes it. A bad one gets `422 invalid`, with
 | One source | `PUT /v1/admin/sources/<id>` |
 | One review key | `PUT /v1/admin/review/keys/<name>` |
 
-`DELETE` removes a file, a source or a key. Seshi refuses with `409 in_use` if a setting still needs it. Everything else, such as `[store]`, `[auth]` and `[limits]`, comes only from the server's own files, variables and flags.
+`DELETE` removes a file, a source, or a key. Seshi refuses with `409 in_use` if a setting still needs it. Everything else, such as `[store]`, `[auth]`, and `[limits]`, comes only from the server's own files, variables, and flags.
 
 You can also edit the settings as files. `seshi admin config pull` writes them to a folder, and `seshi admin config push` checks them and writes them back. These commands use the bucket's own keys instead of the API. If someone changed the settings after your pull, `push` exits with code `6`, and you pull again.
 
 ### What wins
 
-- **A server's own files, variables and flags win.** If one of them sets a value, the API refuses to change it, with `409 locked`. `GET /v1/admin/config` lists these under `locked`.
-- **Three lists add up.** `redaction.packs`, `capture.exclude` and `capture.redact_tool_calls` hold the entries from your files and then those from the bucket. Nobody can remove your files' entries through the API. If a variable or a flag sets the list, the bucket's entries don't count.
+- **A server's own files, variables, and flags win.** If one of them sets a value, the API refuses to change it, with `409 locked`. `GET /v1/admin/config` lists these under `locked`.
+- **Three lists add up.** `redaction.packs`, `capture.exclude`, and `capture.redact_tool_calls` hold the entries from your files and then those from the bucket. Nobody can remove your files' entries through the API. If a variable or a flag sets the list, the bucket's entries don't count.
 - **Review policies don't add up.** If your files have any, Seshi ignores the ones in the bucket.
 - **A source in your files wins** over one in the bucket with the same `id`. The API refuses to change it, with `409 file_owned`.
 
@@ -109,7 +109,7 @@ curl -X PUT https://seshi.acme.internal/v1/admin/review/keys/anthropic-prod \
   -d '{"value": "sk-ant-…"}'
 ```
 
-A policy then names it with `api_key = { stored = "anthropic-prod" }`. Save the key first, because Seshi refuses a policy whose key doesn't exist. Names use lowercase letters, digits and dashes.
+A policy then names it with `api_key = { stored = "anthropic-prod" }`. Save the key first, because Seshi refuses a policy whose key doesn't exist. Names use lowercase letters, digits, and dashes.
 
 Laptops in serverless mode can't read these keys. They use their own, from `seshi review key set <provider>`.
 

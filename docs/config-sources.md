@@ -47,7 +47,7 @@ Sessions from a source belong to its service account, `svc:<id>`. The server's [
 | `type` | Required | One of the types above |
 | `enabled` | `true` | `false` keeps the settings and stops the source |
 | `visibility` | [`default_visibility`](config-server.md#who-can-read-new-sessions-default_visibility) | `"org"` or `"owner"`, for the sessions it stores |
-| `filter` | The server's [`[filter]`](config-server.md#which-sessions-are-too-short-to-store-filter) | `enabled`, `min_chars`, `require_user` and `require_reply`, for this source only |
+| `filter` | The server's [`[filter]`](config-server.md#which-sessions-are-too-short-to-store-filter) | `enabled`, `min_chars`, `require_user`, and `require_reply`, for this source only |
 | `labels` | None | Up to 32 [labels](config-cli.md#label-your-sessions) to put on every session. They win over labels in the data |
 
 Keep the `id` when you edit a source. Seshi records how far it has read under that name, so a new `id` starts again from the beginning.
@@ -99,8 +99,8 @@ Seshi compares `include` and `path` with the part of the key after the URL and `
 `path` is a template such as `"{username}/{session}.jsonl"`:
 
 - `{session}` names the session. Without it, the whole key is the name.
-- `{format}`, `{project}` and `{branch}` set those fields.
-- `{email}`, `{name}`, `{username}`, `{git_email}` and `{git_name}` record who the session is from. They never change who owns it.
+- `{format}`, `{project}`, and `{branch}` set those fields.
+- `{email}`, `{name}`, `{username}`, `{git_email}`, and `{git_name}` record who the session is from. They never change who owns it.
 - `*` matches within one folder level, and `**` matches any number of levels.
 
 Use each name once, and don't start with `/`. Seshi skips keys that don't match.
