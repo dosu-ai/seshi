@@ -257,15 +257,20 @@ function validateLeafContainer(
   }
 }
 
-const LIST_BUCKET_RESULT =
-  /^\s*(?:<\?xml[^>]*\?>\s*)?(?:<ListBucketResult(?:\s[^>]*)?\/>|<ListBucketResult(?:\s[^>]*)?>[\s\S]*<\/ListBucketResult>)\s*$/;
-
-/** `xml` when it is a whole ListObjectsV2 answer (a cut-off one too is refused); throws `StoreError` otherwise, so a 200 from
- * something else (a proxy's HTML page, say) is never read as an empty listing. */
+/** `xml` when it is a well-formed ListObjectsV2 answer; throws `StoreError` otherwise, so a
+ * 200 from something else (a proxy's HTML page, say) or a cut-off or broken answer is never
+ * read as fewer keys than the bucket holds. */
 function listBucketXml(xml: string, prefix: string): string {
-  if (!LIST_BUCKET_RESULT.test(xml)) {
+  const label = prefix || "/";
+  let root: XmlElement;
+  try {
+    root = parseStrictXml(xml, label);
+  } catch (err) {
+    throw new StoreError(`invalid ListObjectsV2 response for ${label}: not well-formed XML`, err);
+  }
+  if (root.tag !== "ListBucketResult") {
     throw new StoreError(
-      `invalid ListObjectsV2 response for ${prefix || "/"}: not a whole <ListBucketResult>`,
+      `invalid ListObjectsV2 response for ${label}: root element <${root.tag}>, not <ListBucketResult>`,
     );
   }
   return xml;

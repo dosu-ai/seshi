@@ -95,7 +95,7 @@ describe("S3Store over fetch", () => {
     expect(url.searchParams.get("max-keys")).toBe("2");
   });
 
-  it("takes an empty ListBucketResult as no keys, and refuses a 200 that is not a whole one", async () => {
+  it("takes an empty ListBucketResult as no keys, and refuses a 200 that is not a well-formed one", async () => {
     const answer = {
       body: `<?xml version="1.0" encoding="UTF-8"?>
 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated></ListBucketResult>`,
@@ -109,9 +109,10 @@ describe("S3Store over fetch", () => {
       "<!doctype html><html><body>Sign in</body></html>",
       "<ListBucketResult>",
       '<?xml version="1.0"?><ListBucketResult><Contents><Key>p/owners/a/1.json</Key>',
+      "<ListBucketResult><Contents><Key>p/owners/a/1.json</Key></ListBucketResult>",
     ]) {
       answer.body = body;
-      await expect(store.list("owners/a/")).rejects.toThrow(/not a whole <ListBucketResult>/);
+      await expect(store.list("owners/a/")).rejects.toThrow(/invalid ListObjectsV2 response/);
     }
   });
 
@@ -901,7 +902,7 @@ describe("S3Store object versions", () => {
     for (const [s, why] of [
       [slow, /SlowDown/],
       [offline, /fetch failed/],
-      [html, /not a whole <ListBucketResult>/],
+      [html, /invalid ListObjectsV2 response/],
     ] as const) {
       for (const [operation, read] of [
         ["read", () => s.get("owners/c/x.json")],
