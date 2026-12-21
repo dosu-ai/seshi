@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { isScope, SCOPES } from "@seshi/auth";
 import type { Scope, TokenInfo, TokenKind, TokenRequest } from "@seshi/client";
 import { LAST_TIME, parseDuration, parseTime } from "@seshi/config";
 import { type Account, openAccount } from "../account/account";
@@ -17,14 +18,6 @@ const USAGE = `usage: seshi tokens ls [--owner <id>] [--kind <kind>] [--all]
        (each also takes --server <url> and --json)`;
 
 const KINDS: readonly TokenKind[] = ["org", "admin", "device", "service", "invite"];
-const SCOPES: readonly Scope[] = [
-  "sessions:write",
-  "sessions:read",
-  "sessions:delete",
-  "search",
-  "sources:admin",
-  "tokens:admin",
-];
 
 const OPTIONS = {
   server: { type: "string" },
@@ -107,10 +100,10 @@ async function create(
   values: Values,
   style: Style,
 ) {
+  const scopes: Scope[] = [];
   for (const s of values.scope ?? []) {
-    if (!(SCOPES as readonly string[]).includes(s)) {
-      throw new UsageError(`a scope is one of ${SCOPES.join(", ")}`);
-    }
+    if (!isScope(s)) throw new UsageError(`a scope is one of ${SCOPES.join(", ")}`);
+    scopes.push(s);
   }
   if (
     values.visibility !== undefined &&
@@ -123,7 +116,7 @@ async function create(
     kind,
     ...(values.owner ? { owner: values.owner } : {}),
     ...(values.service ? { service: values.service } : {}),
-    ...(values.scope?.length ? { scopes: values.scope as Scope[] } : {}),
+    ...(scopes.length > 0 ? { scopes } : {}),
     ...(values.visibility ? { visibility: values.visibility as "org" | "owner" } : {}),
     ...(values.expires !== undefined ? { expires_at: expiresAt(values.expires, new Date()) } : {}),
     ...(values.label ? { label: values.label } : {}),
