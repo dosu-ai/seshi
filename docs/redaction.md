@@ -168,7 +168,7 @@ If the command stops, or exits with `8` because a session changed or failed, run
 | `--json` | Prints the summary as JSON |
 
 > [!CAUTION]
-> The old text can outlive the rewrite. If your bucket keeps old object versions, as it does with Seshi's Helm and OpenTofu setups, it stays there until those versions expire. A [LanceDB search index](search.md#a-shared-index-lancedb) also keeps it on disk for up to a day, unless you run `seshi search --scrub`. If a real secret leaked, change it.
+> The old text can outlive the rewrite. If your bucket keeps old object versions, as it does with Seshi's Helm and OpenTofu setups, it stays there until those versions expire. A [LanceDB search index](search-lancedb.md) also keeps it on disk for up to a day, unless you run `seshi search --scrub`. If a real secret leaked, change it.
 
 ### Clear leftovers from an interrupted rewrite
 

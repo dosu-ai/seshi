@@ -97,7 +97,7 @@ an export to ATIF without sending it.
 | `share [--session [<id>]] [--agent <a>]`, `share <format> <id> [--owner]` | Set a session (and its subagents) to `org` visibility ([Sharing a session](capture-rules.md#share-a-session)). Exits `4` if not yet uploaded. |
 | `unshare [--session [<id>]] [--agent <a>]`, `unshare <format> <id> [--owner]` | Revert a session to `owner`-only visibility. |
 | `search <words…> [filters] [--include-private] [--json]` | Run full-text search across accessible sessions ([Search and SQL](search.md)). Use `--status`, `--rebuild [--wait]`, or `--scrub` to manage the index. |
-| `sql "<statement>" [--include-private] [--json]`, `sql --schema` | Execute a read-only SQL `SELECT` query against session views ([SQL](search.md#sql)). Serverless `--include-private` requires `search.scope = "all"`. |
+| `sql "<statement>" [--include-private] [--json]`, `sql --schema` | Execute a read-only SQL `SELECT` query against session views ([SQL](sql.md)). Serverless `--include-private` requires `search.scope = "all"`. |
 | `mcp [--server <url>] [--token <t> [--user <name>]] [--tools …] [--include-private]` | Run the read-only MCP server over stdio ([MCP server](agents.md)). |
 | `normalize [--agent <format>] [<file> \| -]` | Convert a transcript to canonical, redacted JSONL records (`--json` includes extracted `llm_calls`). |
 

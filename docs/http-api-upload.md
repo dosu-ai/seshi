@@ -80,7 +80,7 @@ Agents add to the end of their logs, so you can send only the new part. Set `off
 
 - **Send whole lines.** The part has to end with a newline.
 - **Send the whole log until something is stored.** After `filtered`, start again from `0`.
-- **Only line-based logs work this way.** For a [format](formats.md#supported-input-formats) that is one document, send the whole file each time.
+- **Only line-based logs work this way.** For a [format](formats.md#formats-you-can-upload) that is one document, send the whole file each time.
 
 If `offset` is wrong, the server stores nothing and says where to carry on:
 
@@ -137,7 +137,7 @@ Only `format`, `session_id`, and the log are required.
 
 | Field | What it is |
 | --- | --- |
-| `format` | The [log's format](formats.md#supported-input-formats), such as `claude-code` |
+| `format` | The [log's format](formats.md#formats-you-can-upload), such as `claude-code` |
 | `session_id` | Your ID for the session. Together with the owner and format, it identifies the session for good |
 | `transcript` | The log, if you send one JSON object |
 | `encoding` | `jsonl` by default, or `json` for a single document |
@@ -161,7 +161,7 @@ The server leaves out a `repo`, `commit`, or `path_in_repo` that isn't in the ri
 
 ## Labels
 
-Labels are up to 32 key and value pairs that you can [search by](search.md#search-flags).
+Labels are up to 32 key and value pairs that you can [search by](search.md#narrow-a-search).
 
 - Keys have up to 64 lowercase letters, digits, dots, underscores, and hyphens, and start with a letter or digit.
 - Values have 1 to 512 characters.

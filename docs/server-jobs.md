@@ -45,9 +45,9 @@ If you have signed in to the server as an admin, you don't need its config. Run 
 | `heartbeat` | 1 minute (`worker.heartbeat_interval`) | Records that the worker is alive, for `seshi workers status` |
 | `retention` | 6 hours | Deletes old records of drops, failures, and source health, as set in [`[records]`](config-server.md#how-long-to-keep-operational-records-records). It never deletes sessions |
 | `sweep` | Daily, and at startup | Deletes [trace files that no session uses](redaction.md#clear-leftovers-from-an-interrupted-rewrite), left by interrupted writes |
-| `search-index` | 15 seconds (`search.interval`) | Adds new sessions to the [search index](search.md#how-the-index-works) |
+| `search-index` | 15 seconds (`search.interval`) | Adds new sessions to the [search index](search-index.md) |
 
-`search-index` depends on your search backend. With SQLite, the default, every API instance runs it for its own index. With [LanceDB](search.md#a-shared-index-lancedb), only the worker runs it.
+`search-index` depends on your search backend. With SQLite, the default, every API instance runs it for its own index. With [LanceDB](search-lancedb.md), only the worker runs it.
 
 - **A job that fails** runs again after 5 seconds, and waits twice as long after each failure, up to its normal interval.
 - **A job with more to do** carries on after 1 second (`worker.more_delay`).

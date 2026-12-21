@@ -674,7 +674,7 @@ podDisruptionBudget:
 
 ### A shared search index
 
-With `search.backend: lance` ([search.md](https://github.com/dosu-ai/seshi/blob/main/docs/search.md#a-shared-index-lancedb)),
+With `search.backend: lance` ([search-lancedb.md](https://github.com/dosu-ai/seshi/blob/main/docs/search-lancedb.md)),
 seshi keeps one index in the bucket, under `search/<deployment>/`, reached with the store's
 keys. The worker pod writes it and every API pod reads it, so a new API pod answers search at
 once instead of building its own copy. While at most `search.lance.scan_rows` rows are
@@ -730,7 +730,7 @@ config:
   0.5 s (GCS) to 2.7 s (S3) at the median. Compactions took 20 to 97 seconds, longer as the
   index grew. The worker had indexed every session 3.5 to 6 minutes after the uploads stopped,
   and 10 minutes after, lookups of 636 and 716 random sessions found every one.
-  [seshi search documentation](https://github.com/dosu-ai/seshi/blob/main/docs/search.md#a-shared-index-lancedb).
+  [seshi search documentation](https://github.com/dosu-ai/seshi/blob/main/docs/search-lancedb.md).
 - **Prefix search** (`word*`) reads an index of every word's prefixes. From seshi 0.44.0,
   `config.search.lance.prefix: false` leaves it out: on 1M records that cut compaction time by
   44% and the worker's peak memory by 22%. `word*` then answers `400 bad_query`, while words,

@@ -7,7 +7,7 @@ Search works without any settings. Each server builds its own SQLite index from 
 backend = "lance"     # One index in the bucket, for all your servers
 ```
 
-A change to any setting here needs a restart. [Search](search.md) explains how the index works. Check the result with:
+A change to any setting here needs a restart. [How the search index works](search-index.md) explains the rest. Check the result with:
 
 ```sh
 seshi search --status --config seshi.toml
@@ -40,7 +40,7 @@ A change to `events` or `max_chars` makes Seshi build the index again.
 
 ## A shared index (`[search.lance]`)
 
-With `backend = "lance"`, the worker writes one LanceDB index to your bucket, and every server reads it. This needs the server build of Seshi, which is the `ghcr.io/dosu-ai/seshi` image or a `seshi-server-linux-…` archive. [A shared index](search.md#a-shared-index-lancedb) covers the setup.
+With `backend = "lance"`, the worker writes one LanceDB index to your bucket, and every server reads it. This needs the server build of Seshi, which is the `ghcr.io/dosu-ai/seshi` image or a `seshi-server-linux-…` archive. [A shared index](search-lancedb.md) covers the setup.
 
 These defaults suit most deployments:
 
@@ -89,7 +89,7 @@ With the defaults, a small upload is found at once. During a large one, searches
 
 ## SQL queries (`[search.sql]`)
 
-`seshi sql` and `POST /v1/sql` run one read-only query at a time over your sessions. Admins can use it, and so can service tokens with the `sql` scope. [SQL](search.md#sql) explains the views and the setup.
+`seshi sql` and `POST /v1/sql` run one read-only query at a time over your sessions. Admins can use it, and so can service tokens with the `sql` scope. [SQL](sql.md) explains the views and the setup.
 
 | Key | Default | Description |
 | --- | --- | --- |

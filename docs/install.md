@@ -29,7 +29,7 @@ Each archive contains `seshi` (`seshi.exe` on Windows) and `LICENSE`. The x64 bi
 
 ### Server build for LanceDB search
 
-Servers using object-storage search indexing (`search.backend = "lance"`, see [Shared index (LanceDB)](search.md#a-shared-index-lancedb)) require the **server build**, which bundles LanceDB's native library:
+Servers using object-storage search indexing (`search.backend = "lance"`, see [Shared index (LanceDB)](search-lancedb.md)) require the **server build**, which bundles LanceDB's native library:
 
 - Use the container image (`ghcr.io/dosu-ai/seshi`), or
 - Download `seshi-server-linux-x64.tar.gz` (~340 MB unpacked) or `seshi-server-linux-arm64.tar.gz` (~550 MB unpacked), compared to ~120 MB for the standard binary.

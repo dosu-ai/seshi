@@ -96,9 +96,9 @@ Change entries and search results also give an `owner` and an `archive_id`. With
 
 | Endpoint | What it does |
 | --- | --- |
-| `GET /v1/search` | [Searches the text](search.md#searching) of sessions |
+| `GET /v1/search` | [Searches the text](search.md#find-a-session) of sessions |
 | `GET /v1/search/sessions` | Lists sessions by filter instead of text, newest first. Covers the last 7 days unless you set `since` |
-| `POST /v1/sql` | Runs one read-only [SQL](search.md#sql) `SELECT`. Needs the `sql` scope |
+| `POST /v1/sql` | Runs one read-only [SQL](sql.md) `SELECT`. Needs the `sql` scope |
 | `GET /v1/sql/schema` | The tables and columns you can query |
 
 Without the `search` scope, a search covers only your own sessions.
