@@ -335,12 +335,20 @@ With the default SQLite backend, each API instance maintains its own local SQLit
 - **Change-feed processing (`search-index`):**
   - `published`: Indexes only new traces for continuations.
   - `replace: true` (including `seshi redact backfill`'s `reason: "redacted"`): Drops existing indexed rows for the session and re-indexes from the named trace.
-  - `tombstone`: Removes the session from the index.
+  - `tombstone`: Removes the session from the index, and its text from the index's files ([Deleted text](#deleted-text-sqlite)).
   - `visibility_changed`: Updates stored visibility.
   - Indexing is idempotent against current session metadata, safely tolerating duplicate, out-of-order, or missing entries. Entries written before their metadata pointer updates are retried on subsequent passes for up to the 5-minute lag window.
   - OTLP and polled span sessions (`otlp-genai`, `datadog-llmobs` under `svc:<source-id>`) are indexed after the assembler publishes them; raw `spans/` objects are never read. Sessions dropped by model review never enter the change feed.
   - After catching up, the indexer sleeps for `search.interval` before polling again; the owner list refreshes every minute. Large uploads can extend pass duration beyond `search.interval`.
 - **Freshness and secret-query hints:** `seshi search` prints `Index caught up <time>` below results once caught up. If the local machine uploaded a session to the same target after that timestamp within the last 10 minutes, the CLI notes that the new session may not be searchable yet (subject to clock skew between client and server). Queries that look like secrets (AWS access keys, tokens, JWTs, private keys) return zero results with a hint explaining that built-in redaction strips secrets before storage.
+
+### Deleted text (SQLite)
+
+Search stops returning a deleted, retracted, or redacted session's text as soon as the index applies the change. The pass that applies it also clears that text from the index file and its write-ahead log (`-wal`) before it ends. Clearing rewrites the full-text index in short steps, and searches keep running in between. It takes about 0.25 s for a 50 MB index and grows with the index.
+
+- **Another process is using the file:** The log is cleared on the first pass that finds the file free.
+- **Text replaced for another reason,** such as an agent rewriting its own transcript, leaves search results and the stored rows right away. Its words can stay in the full-text index until the next deletion or rebuild.
+- **Files written by Seshi 0.63 or earlier** can still hold text deleted before the upgrade. Seshi empties and rebuilds them the first time it opens them. It can't reach copies made earlier, such as disk snapshots or backups, so delete those yourself if they matter.
 
 ### Concurrency and throughput
 
@@ -417,7 +425,7 @@ To keep searches fast under heavy ingest, `search.lance.scan_rows` caps when que
 
 - **Initial build and rebuilds:** Initial builds return `503 index_building` (after `search.ready_wait`), matching SQLite. Subsequent rebuilds via `seshi search --rebuild` (with server config) record a request and return immediately; the worker builds a new generation **alongside the live generation**, keeping searches online until cutover. Pass `--wait` to follow progress until switchover (times out if idle for 15 minutes with no running worker). Adding roles to `search.events` or changing `search.max_chars` rebuilds online; removing roles disables the old generation immediately so excluded roles are not served. Schema upgrades (`stale schema` in `seshi search --status`) build alongside, but return `503 index_building` until ready because the new binary cannot read the old schema.
 - **Scrubbing deleted text:**
-  - Deleted, retracted, and redacted sessions vanish from search results at the next commit, but their raw text remains in Lance data files until the worker rewrites the tables. Rewrites run at most every `search.lance.scrub` (`24h`), plus 15 minutes for in-flight readers (weaker than SQLite, which removes text immediately).
+  - Deleted, retracted, and redacted sessions vanish from search results at the next commit, but their raw text remains in Lance data files until the worker rewrites the tables. Rewrites run at most every `search.lance.scrub` (`24h`), plus 15 minutes for in-flight readers (later than SQLite, which clears it [in the same pass](#deleted-text-sqlite)).
   - Run `seshi search --scrub` to trigger an immediate scrub on the next pass.
   - Failed or interrupted scrubs discard their partial copy and retry with exponential backoff (1 h, 2 h, 4 h, … up to 24 h) while indexing and optimization continue normally.
   - Until a scrub succeeds, `seshi search --status` and `seshi doctor --config` warn that deleted text remains on disk, and job status tracks `scrub_failures` (graceful shutdown is not counted as a failure).
