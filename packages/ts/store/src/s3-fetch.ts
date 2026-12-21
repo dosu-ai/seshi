@@ -257,6 +257,25 @@ function validateLeafContainer(
   }
 }
 
+/** `xml` when it is a well-formed ListObjectsV2 answer; throws `StoreError` otherwise, so a
+ * 200 from something else (a proxy's HTML page, say) or a cut-off or broken answer is never
+ * read as fewer keys than the bucket holds. */
+function listBucketXml(xml: string, prefix: string): string {
+  const label = prefix || "/";
+  let root: XmlElement;
+  try {
+    root = parseStrictXml(xml, label);
+  } catch (err) {
+    throw new StoreError(`invalid ListObjectsV2 response for ${label}: not well-formed XML`, err);
+  }
+  if (root.tag !== "ListBucketResult") {
+    throw new StoreError(
+      `invalid ListObjectsV2 response for ${label}: root element <${root.tag}>, not <ListBucketResult>`,
+    );
+  }
+  return xml;
+}
+
 function parseListVersionsXml(xml: string, label: string): VersionListing {
   const root = parseStrictXml(xml, label);
   if (root.tag !== "ListVersionsResult") {
@@ -585,7 +604,7 @@ export class FetchS3Client {
     });
     const response = await this.send("GET", url);
     if (!response.ok) return FetchS3Client.fail("LIST", options.prefix, response);
-    const xml = await response.text();
+    const xml = listBucketXml(await response.text(), options.prefix);
     const keys = xmlBlocks(xml, "Contents").flatMap((c) => xmlValues(c, "Key"));
     return { keys, truncated: xmlValues(xml, "IsTruncated")[0] === "true" };
   }
@@ -605,7 +624,7 @@ export class FetchS3Client {
     });
     const response = await this.send("GET", url);
     if (!response.ok) return FetchS3Client.fail("LIST", options.prefix, response);
-    const xml = await response.text();
+    const xml = listBucketXml(await response.text(), options.prefix);
     const objects: ListedObject[] = [];
     for (const contents of xmlBlocks(xml, "Contents")) {
       const key = xmlValues(contents, "Key")[0];

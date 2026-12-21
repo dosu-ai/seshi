@@ -4,8 +4,16 @@ import { EXIT } from "../cli/exit";
 import { Refused } from "../cli/failures";
 
 /** The message a request the bucket refused becomes (F11.4): the bucket's permissions are the
- * only roles, so it says which kind of key the request takes. */
+ * only roles, so it says which kind of key the request takes. A refusal whose missing-object
+ * check failed also says so, and why. */
 export function refusedMessage(denied: AccessDenied, owner?: string): string {
+  const message = refusalText(denied, owner);
+  return denied.unsettled === undefined
+    ? message
+    : `${message} (or the object is missing: checking which failed: ${denied.unsettled})`;
+}
+
+function refusalText(denied: AccessDenied, owner?: string): string {
   const { key, operation, provider } = denied;
   if (operation === "list_versions") {
     if (provider === "aws-s3") {
