@@ -78,7 +78,14 @@ puts a chip in the prompt footer, beside the mode labels:
   off, paused, excluded by a rule), with anything that needs action after a separator
   (`Session Capture ◉ · 3 queued`, `· sign in`). It asks `seshi statusline --json`, so it says
   what the hooks will do, at the start of the session, after each turn and every 30 seconds.
-- Clicking it turns capture off or on for this session: `seshi capture off|on --session <id>`,
+- While it says `sign in`, clicking it signs you in and leaves capture as it is, paused or not: it
+  runs `seshi login` against the server in your CLI config, opens the sign-in page in the browser,
+  and shows the page and any code to enter in a line above the prompt. The chip says
+  `signing in…` until you finish; another click opens the same page again. If the sign-in fails or
+  runs out, the line says why and the chip says `sign in` again. Where no browser opens (a remote
+  or headless session), use the link. A server that takes only the org key needs `seshi login` in
+  a terminal. To pause while signed out, use `/session-capture off`.
+- Otherwise, clicking it turns capture off or on for this session: `seshi capture off|on --session <id>`,
   as the `/session-capture` skill does. Turning it off retracts what was uploaded (F9.7). A line above the
   prompt says what happened for five seconds.
 - `/session-capture` flips it; `/session-capture on`, `off` and `status` set it or say why it is

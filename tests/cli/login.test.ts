@@ -4,6 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { capturePaths, updateState } from "@seshi/capture";
 import { HttpSeshi } from "@seshi/client";
 import { credentialFor } from "seshi/account";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -96,6 +97,46 @@ describe("signing in through the IdP (X5.7)", () => {
       identity: { owner: "alice@acme.com", kind: "person", owner_basis: "verified" },
       login: { mode: "oidc", stored_in: "memory" },
     });
+  });
+
+  it("says the page and code as the desktop chip reads them", async () => {
+    // integrations/claude-code/plugin/hooks/register.tsx (pageOf) reads these lines off stderr.
+    const device = await machine.seshi(["login", "--server", server.url]);
+    expect(`${device.err}\n`).toMatch(
+      /^To sign in, open \S+ and enter the code .+\n(?: +or open \S+\n)?Waiting/m,
+    );
+    idp.device = false;
+    const browser = await machine.seshi(["login"], { terminal: fakeTerminal() });
+    expect(`${browser.err}\n`).toMatch(/If it does not open, visit:\n +\S+\n/);
+  });
+
+  it("sends what waited for the sign-in: the status line stops asking, the uploader starts", async () => {
+    // Nothing waits: a sign-in starts no uploader.
+    expect((await machine.seshi(["login", "--server", server.url])).code).toBe(0);
+    expect(machine.spawned).toEqual([]);
+
+    const paths = capturePaths({
+      env: machine.env,
+      home: machine.dir,
+      platform: process.platform,
+    });
+    await updateState(paths, (state) => {
+      state.problems = { sign_in: { message: "not signed in", at: "2026-12-01T00:00:00.000Z" } };
+    });
+    const problems = async () =>
+      JSON.parse((await machine.seshi(["statusline", "--json"], { stdin: "{}" })).out).problems;
+    expect(await problems()).toEqual(["sign in"]);
+
+    // A refused sign-in leaves the hold.
+    idp.claims = { email: "eve@acme.com", email_verified: false };
+    expect((await machine.seshi(["login"])).code).not.toBe(0);
+    expect(await problems()).toEqual(["sign in"]);
+    expect(machine.spawned).toEqual([]);
+
+    idp.claims = { email: "alice@acme.com", email_verified: true };
+    expect((await machine.seshi(["login"])).code).toBe(0);
+    expect(await problems()).toEqual([]);
+    expect(machine.spawned).toEqual([{ words: ["daemon"], self: true }]);
   });
 
   it("signs in again on the same machine, replacing its device token", async () => {

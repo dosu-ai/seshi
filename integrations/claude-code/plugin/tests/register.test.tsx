@@ -40,7 +40,19 @@ type World = {
   problems: string[];
   missing?: boolean;
   calls: string[][];
+  /** The `seshi login` runs, and how the test's person ends the one under way. */
+  logins?: number;
+  finish?: (exitCode: number, said?: string) => void;
+  /** What `seshi login` says first; the device flow's prompt when left out. */
+  prompt?: string[];
 };
+
+const PAGE = "https://idp.test/activate";
+/** As `seshi login` writes it to stderr, in pieces that end anywhere. */
+const DEVICE = [
+  `To sign in, open ${PAGE} and enter the co`,
+  "de WDJB-MJHT\nWaiting for you to sign in…\n",
+];
 
 /** The engine and seshi beneath the plugin, and a clock the test moves. */
 function seshi(on: On, world: World) {
@@ -53,6 +65,27 @@ function seshi(on: On, world: World) {
   on("session.id", () => ({ value: SESSION }));
   on("command.register", () => ({ value: { command: "session-capture" } }));
   on("session.start", (_, e) => ({ cwd: e.cwd }));
+  on("session.machine", () => ({
+    value: {
+      sysname: "Darwin",
+      release: "24",
+      machine: "arm64",
+      packageManagers: [],
+      runtimes: [],
+    },
+  }));
+  on("process.spawn", async function* (_, e) {
+    world.calls.push([...e.argv]);
+    if (world.missing) throw new Error("spawn seshi ENOENT");
+    world.logins = (world.logins ?? 0) + 1;
+    const ended = new Promise<{ exitCode: number; said?: string }>((resolve) => {
+      world.finish = (exitCode, said) => resolve({ exitCode, ...(said ? { said } : {}) });
+    });
+    for (const text of world.prompt ?? DEVICE) yield { stream: "stderr", text };
+    const { exitCode, said } = await ended;
+    if (said) yield { stream: "stderr", text: said };
+    return { value: { code: exitCode, signal: null } };
+  });
   on("process.run", (_, e) => {
     const argv = [...e.argv];
     world.calls.push(argv);
@@ -232,5 +265,172 @@ test("the chip asks seshi again every half minute", async ($, on) => {
   await clock.advance(30_000);
   const ui = await $.ui.mount({ ...CHIP, surface: "desktop" });
   expect((await ui.find({ key: "session-capture" }))?.text).toBe("Session Capture ⏸ · sign in");
+  await ui.unmount();
+});
+
+/** Until the sign-in a click started in the background has got as far as `done`. */
+async function until(done: () => boolean | Promise<boolean>): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (await done()) return;
+    await Promise.resolve();
+  }
+  throw new Error("the sign-in did not get there");
+}
+
+/** The chip on `surface`, and what it and the line above the prompt say now. */
+async function footer($: Engine, surface: (typeof SURFACES)[number]) {
+  const chip = await $.ui.mount({ ...CHIP, surface });
+  return {
+    click: () => chip.press({ key: "session-capture" }),
+    label: async () => (await chip.find({ key: "session-capture" }))?.text,
+    band: async () => {
+      const band = await $.ui.mount({ ...BAND, surface });
+      const link = await band.find({ type: "Link" });
+      const texts = await band.findAll({ type: "Text" });
+      await band.unmount();
+      // The mount draws the engine's own row too ("plan mode").
+      const ours = texts.map((t) => t.text).filter((text) => text !== "plan mode");
+      return { href: link?.props.href, text: ours.join(" ") };
+    },
+    unmount: () => chip.unmount(),
+  };
+}
+
+const toggles = (world: World) => world.calls.filter((c) => c[1] === "capture");
+const opened = (world: World) => world.calls.filter((c) => c[0] === "open");
+
+test("signed out, a click signs in, opens the page once, and never pauses capture", async ($, on) => {
+  const world: World = { capturing: true, sent: true, problems: [], calls: [] };
+  const clock = seshi(on, world);
+  await start($);
+  for (const surface of SURFACES) {
+    Object.assign(world, {
+      capturing: true,
+      problems: ["sign in", "1 queued"],
+      calls: [],
+      logins: 0,
+    });
+    await clock.advance(30_000);
+    const ui = await footer($, surface);
+    expect(await ui.label()).toBe("Session Capture ◉ · sign in · 1 queued");
+
+    await ui.click();
+    await until(() => opened(world).length === 1);
+    expect(world.calls).toContainEqual(["seshi", "login"]);
+    expect(opened(world)).toEqual([["open", PAGE]]);
+    expect(await ui.label()).toBe("Session Capture ◉ · signing in… · 1 queued");
+    expect(await ui.band()).toEqual({
+      href: PAGE,
+      text: "To sign in, open and enter the code WDJB-MJHT",
+    });
+
+    // Clicking again opens the same page: one sign-in runs.
+    await ui.click();
+    await ui.click();
+    expect(opened(world)).toHaveLength(3);
+    expect(world.logins).toBe(1);
+
+    world.problems = [];
+    world.finish?.(0);
+    await until(async () => (await ui.label()) === "Session Capture ◉");
+    expect(await ui.band()).toEqual({ href: undefined, text: "Session Capture: signed in" });
+    expect(toggles(world)).toEqual([]);
+
+    // Signed in, a click pauses again.
+    await ui.click();
+    expect(await ui.label()).toBe("Session Capture ⏸");
+    expect(toggles(world)).toHaveLength(1);
+    await ui.unmount();
+  }
+});
+
+test("a sign-in that fails says why, and the chip can be clicked again", async ($, on) => {
+  const world: World = { capturing: true, sent: true, problems: ["sign in"], calls: [] };
+  const clock = seshi(on, world);
+  await start($);
+  const ui = await footer($, "desktop");
+  await ui.click();
+  await until(() => opened(world).length === 1);
+  world.finish?.(5, "seshi: the sign-in code expired; run seshi login again\n");
+  await until(async () => (await ui.label()) === "Session Capture ◉ · sign in");
+  expect((await ui.band()).text).toBe(
+    "Session Capture: not signed in: the sign-in code expired; run seshi login again",
+  );
+
+  // The next one's page and code replace why the last failed.
+  await ui.click();
+  await until(() => opened(world).length === 2);
+  expect(await ui.band()).toEqual({
+    href: PAGE,
+    text: "To sign in, open and enter the code WDJB-MJHT",
+  });
+  expect(world.logins).toBe(2);
+  expect(toggles(world)).toEqual([]);
+  world.finish?.(5);
+  await until(async () => (await ui.band()).text.endsWith("seshi login stopped"));
+  await clock.advance(20_000);
+  expect((await ui.band()).text).toBe("");
+  await ui.unmount();
+});
+
+test("a server the chip cannot sign in to says what to run", async ($, on) => {
+  const world: World = {
+    capturing: true,
+    sent: true,
+    problems: ["sign in"],
+    prompt: [],
+    calls: [],
+  };
+  seshi(on, world);
+  await start($);
+  const ui = await footer($, "desktop");
+  await ui.click();
+  await until(() => world.logins === 1);
+  world.finish?.(2, "seshi: which server? seshi login --server <url>\nusage: seshi login …\n");
+  await until(async () => (await ui.label()) === "Session Capture ◉ · sign in");
+  expect((await ui.band()).text).toBe(
+    "Session Capture: not signed in: which server? seshi login --server <url>",
+  );
+  expect(opened(world)).toEqual([]);
+
+  world.missing = true;
+  await ui.click();
+  await until(async () => (await ui.band()).text.endsWith("seshi login could not run"));
+  expect(toggles(world)).toEqual([]);
+  await ui.unmount();
+});
+
+test("an IdP without a device flow gets its browser page opened, with no code", async ($, on) => {
+  const page = "https://idp.test/authorize?client_id=seshi&state=1";
+  const world: World = {
+    capturing: true,
+    sent: true,
+    problems: ["sign in"],
+    prompt: [`Opening your browser to sign in. If it does not open, visit:\n  ${page}\n`],
+    calls: [],
+  };
+  seshi(on, world);
+  await start($);
+  const ui = await footer($, "desktop");
+  await ui.click();
+  await until(() => opened(world).length === 1);
+  expect(opened(world)).toEqual([["open", page]]);
+  expect(await ui.band()).toEqual({ href: page, text: "To sign in, open" });
+  world.finish?.(0);
+  await ui.unmount();
+});
+
+test("paused and signed out, a click signs in and leaves the pause; the command still pauses", async ($, on) => {
+  const world: World = { capturing: false, sent: true, problems: ["sign in"], calls: [] };
+  seshi(on, world);
+  await start($);
+  const ui = await footer($, "desktop");
+  await ui.click();
+  await until(() => opened(world).length === 1);
+  expect(await ui.label()).toBe("Session Capture ⏸ · signing in…");
+  expect(toggles(world)).toEqual([]);
+  expect((await typed($, "on")).text).toBe("Session Capture is now ON.");
+  expect((await typed($, "off")).text).toContain("Session Capture is now OFF.");
+  world.finish?.(0);
   await ui.unmount();
 });

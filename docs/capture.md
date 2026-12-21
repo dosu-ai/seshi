@@ -432,7 +432,7 @@ A normal turn shows just `Session Capture ◉`. The status line (including `sesh
   - **TUI slash command:** Submitting `/session-capture [off|on|status|share|unshare]` in the 1.x TUI clears the prompt, shows a toast, and sends nothing to the model. OpenCode 2.x handles `/session-capture` identically as a native slash command with toasts.
   - **Fallback command routing:** Other arguments, and invocations without the TUI plugin (`opencode run --command session-capture`, the web UI, or the home screen before a session exists), route to the command file. In both 1.x and 2.x, Seshi's server plugin executes the command first and replaces the prompt with the result plus a request for a one-line acknowledgement so the model's reply is minimal.
   - **Paused 1.x sessions:** Once Seshi reports that a 1.x session is not captured (at start or via `/session-capture`), the server plugin stops reading turns until the status line reports capture is active again (`/session-capture on` or `seshi capture on --session`).
-- **Claude desktop app (Code tab):** Displays a clickable status chip in the prompt footer (plus `/session-capture [on|off|status]`). Requires installing the Claude Code plugin (`/plugin install seshi --marketplace dosu-ai/seshi`), not just `seshi capture install`; see [The desktop chip](../integrations/claude-code/plugin/README.md#the-desktop-chip).
+- **Claude desktop app (Code tab):** Displays a clickable status chip in the prompt footer (plus `/session-capture [on|off|status]`). Clicking it toggles capture, or signs you in while it says `sign in`. Requires installing the Claude Code plugin (`/plugin install seshi --marketplace dosu-ai/seshi`), not just `seshi capture install`; see [The desktop chip](../integrations/claude-code/plugin/README.md#the-desktop-chip).
 
 ### The Grok Build status bar
 
@@ -499,7 +499,7 @@ Certain conditions pause all uploads until resolved. Sessions remain safely queu
 
 | Status keyword | Cause | Resolution |
 | --- | --- | --- |
-| `sign in` | Missing or rejected server credentials | Run `seshi login --server <url>` |
+| `sign in` | Missing or rejected server credentials | Run `seshi login --server <url>`, or click the chip in the Claude desktop app. Uploads resume as soon as you are signed in |
 | `needs review key` | Serverless mode: `review.required = true`, and no API key is configured for a policy's provider. Nothing uploads unreviewed | Run `seshi review key set <provider>`, or export the policy's environment variable (e.g., `ANTHROPIC_API_KEY`) where the uploader runs (note: `--service` uploaders do not inherit shell variables), then run `seshi doctor` |
 | `needs update` | Serverless mode: bucket requires a newer Seshi version (`seshi admin layout --min-version`) | Upgrade Seshi ([Installation](install.md)) |
 | `bad shared settings` | Serverless mode: shared settings in `config/` fail validation and no prior valid cached copy exists (uploading would bypass team redaction and review) | Run `seshi doctor` to see the error. Have an admin fix `config/` (`seshi admin config pull`, edit, `push`), upgrade Seshi, or fix local `serverless.config`; re-validation runs automatically after each change |

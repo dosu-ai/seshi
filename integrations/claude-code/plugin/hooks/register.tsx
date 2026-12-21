@@ -7,15 +7,21 @@ const LABEL = "Session Capture";
 const CAPTURING = "◉";
 const NOT_CAPTURING = "⏸";
 const BANNER_MS = 5_000;
+const SIGN_IN_FAILED_MS = 20_000;
 const REFRESH_MS = 30_000;
+/** The problem `seshi statusline` names while uploads wait for a sign-in. */
+const SIGN_IN = "sign in";
 const USAGE = "Usage: /session-capture [on|off|status]";
 const CAPTURE_SHAPE: CaptureShape = "capture-1";
 
 const capture = atom({ plugin: "seshi", key: "capture" } as const, null, { shape: CAPTURE_SHAPE });
 const banner = atom({ plugin: "seshi", key: "banner" } as const, null);
+const signInPage = atom({ plugin: "seshi", key: "signIn" } as const, null);
 
 let hide: { cancel(): void } | undefined;
 let tick: { cancel(): void } | undefined;
+/** Whether this module's `seshi login` runs: a reload ends the child and starts this over. */
+let signingIn = false;
 
 type Ran = { exitCode: number; stdout: string; stderr: string };
 
@@ -92,10 +98,10 @@ async function refresh($: EngineInterface, program: string): Promise<Capture> {
   return next;
 }
 
-async function flash($: EngineInterface, text: string): Promise<void> {
+async function flash($: EngineInterface, text: string, ms = BANNER_MS): Promise<void> {
   await update($, banner, () => text);
   hide?.cancel();
-  hide = $.clock.after(BANNER_MS, () => {
+  hide = $.clock.after(ms, () => {
     void update($, banner, () => null);
   });
 }
@@ -151,6 +157,70 @@ async function setCapture(
   return [`${LABEL} is now ON.`, ...more].join(" ");
 }
 
+/** The page `seshi login` asks the person to open, once its prompt is whole. */
+function pageOf(said: string): { url: string; code?: string } | undefined {
+  const device =
+    /^To sign in, open (\S+) and enter the code (.+)\n(?: +or open (\S+)\n)?Waiting/m.exec(said);
+  if (device?.[1] && device[2]) return { url: device[3] ?? device[1], code: device[2] };
+  const url = /If it does not open, visit:\n +(\S+)\n/.exec(said)?.[1];
+  return url ? { url } : undefined;
+}
+
+/** Open `url` in the browser of the machine the session runs on. Where there is none (a remote
+ * session, a headless one) nothing opens, and the line above the prompt links to it. */
+async function openPage($: EngineInterface, url: string): Promise<void> {
+  if (!/^https?:\/\//.test(url)) return;
+  try {
+    const { sysname } = await $.session.machine();
+    await $.process.run(
+      sysname === "Darwin"
+        ? ["open", url]
+        : sysname === "Windows_NT"
+          ? ["rundll32", "url.dll,FileProtocolHandler", url]
+          : // In the background: xdg-open can last as long as the browser it starts.
+            ["sh", "-c", 'xdg-open "$1" >/dev/null 2>&1 &', "sh", url],
+    );
+  } catch {}
+}
+
+/** Run `seshi login` to its end. Why it failed, or undefined once signed in. */
+async function login($: EngineInterface, program: string): Promise<string | undefined> {
+  let said = "";
+  let prompted = false;
+  try {
+    const child = $.process.spawn({ argv: [program, "login"] });
+    for await (const { stream, text } of child) {
+      if (stream !== "stderr") continue;
+      said += text;
+      const page = prompted ? undefined : pageOf(said);
+      if (!page) continue;
+      prompted = true;
+      await update($, signInPage, () => page);
+      void openPage($, page.url);
+    }
+    if ((await child.result).code === 0) return undefined;
+  } catch {
+    return "seshi login could not run";
+  }
+  return /^seshi: (?!warning)(.+)$/m.exec(said)?.[1] ?? "seshi login stopped";
+}
+
+async function signIn($: EngineInterface, program: string): Promise<void> {
+  signingIn = true;
+  try {
+    await update($, signInPage, () => ({}));
+    // Why the last one failed would cover this one's page and code.
+    await update($, banner, () => null);
+    const failed = await login($, program);
+    await refresh($, program);
+    if (failed === undefined) await flash($, `${LABEL}: signed in`);
+    else await flash($, `${LABEL}: not signed in: ${failed}`, SIGN_IN_FAILED_MS);
+  } finally {
+    signingIn = false;
+    await update($, signInPage, () => null);
+  }
+}
+
 function describe(now: Capture): string {
   const state = now.capturing ? "ON" : "OFF";
   const why = now.reason ? `: ${now.reason}` : "";
@@ -158,9 +228,12 @@ function describe(now: Capture): string {
   return `${LABEL} is ${state}${why}.${problems}`;
 }
 
-function chipLabel(now: Capture): string {
+function chipLabel(now: Capture, isSigningIn: boolean): string {
   const glyph = now.capturing ? CAPTURING : NOT_CAPTURING;
-  return [`${LABEL} ${glyph}`, ...now.problems].join(" · ");
+  const problems = isSigningIn
+    ? ["signing in…", ...now.problems.filter((p) => p !== SIGN_IN)]
+    : now.problems;
+  return [`${LABEL} ${glyph}`, ...problems].join(" · ");
 }
 
 function startTicking($: EngineInterface, program: string): void {
@@ -170,8 +243,20 @@ function startTicking($: EngineInterface, program: string): void {
   });
 }
 
-async function toggle($: EngineInterface, program: string): Promise<void> {
+/** A click does what the chip says needs doing: it signs in while uploads wait for that (paused
+ * or not), opens the page again while a sign-in runs, and else turns capture off or on. */
+async function press($: EngineInterface, program: string): Promise<void> {
   const now = (await read($, capture)) ?? (await refresh($, program));
+  if (signingIn) {
+    const url = (await read($, signInPage))?.url;
+    if (url) await openPage($, url);
+    return;
+  }
+  if (now.problems.includes(SIGN_IN)) {
+    // Not awaited: a sign-in lasts as long as the person takes.
+    void signIn($, program);
+    return;
+  }
   await setCapture($, program, now.capturing ? "off" : "on");
 }
 
@@ -183,6 +268,8 @@ export const register: Register = (on, options) => {
 
   on("session.start", async ($, e, next) => {
     const started = await next(e);
+    // What a sign-in left when a reload ended it.
+    if (!signingIn) await update($, signInPage, () => null);
     await $.command.register({
       name: "session-capture",
       description: "Turn Session Capture off or on for this session, or show its state",
@@ -209,6 +296,7 @@ export const register: Register = (on, options) => {
 
   on("ui.render", { component: "SessionMode" }, async ($, e, next) => {
     const now = await read($, capture);
+    const isSigningIn = (await read($, signInPage)) !== null;
     const engine = await next(e);
     if (now === null) return engine;
     const { Box, Button } = $.ui.resolve(e);
@@ -216,10 +304,10 @@ export const register: Register = (on, options) => {
       <Box key="seshi-session-mode" flexDirection="row" gap={1}>
         <Button
           key="session-capture"
-          label={chipLabel(now)}
+          label={chipLabel(now, isSigningIn)}
           plain
           dimColor
-          onPress={() => toggle($, program)}
+          onPress={() => press($, program)}
         />
         {engine}
       </Box>
@@ -228,8 +316,18 @@ export const register: Register = (on, options) => {
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     const text = await read($, banner);
-    if (text === null || e.props.hasSurvey) return next(e);
-    const { Box, Text } = $.ui.resolve(e);
+    const page = await read($, signInPage);
+    if ((text === null && !page?.url) || e.props.hasSurvey) return next(e);
+    const { Box, Link, Text } = $.ui.resolve(e);
+    if (text === null && page?.url) {
+      return (
+        <Box key="seshi-sign-in" flexDirection="row" gap={1}>
+          <Text dimColor>To sign in, open</Text>
+          <Link href={page.url} {...(page.code ? {} : { label: "this page" })} />
+          {page.code ? <Text>{`and enter the code ${page.code}`}</Text> : null}
+        </Box>
+      );
+    }
     return (
       <Box key="seshi-banner">
         <Text dimColor>{text}</Text>
