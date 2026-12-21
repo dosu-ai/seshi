@@ -147,25 +147,32 @@ export class S3Store implements Store {
    * `s3:ListBucket` grant does not cover that key: no grant at all, or one whose `s3:prefix`
    * patterns the key does not match (F11; checked on AWS, docs/serverless.md). A listing of
    * exactly that key tells the two apart: when the listing is allowed and finds nothing, the
-   * object is missing; otherwise the 403 stands. */
-  private async missing(key: string): Promise<boolean> {
+   * object is missing (null); otherwise the 403 stands. A listing that fails another way (a
+   * timeout, a 5xx) settles nothing: the refusal still stands, so callers that hold on one
+   * still hold, and its message says the check failed and why. */
+  private async missingOrDenied(
+    operation: "read" | "stat",
+    key: string,
+    err: unknown,
+  ): Promise<null> {
     const full = this.keyOf(key);
+    let unsettled: string | undefined;
     try {
       const listed = await this.client.list({ prefix: full, maxKeys: 1 });
-      return !listed.keys.includes(full);
-    } catch {
-      return false;
+      if (!listed.keys.includes(full)) return null;
+    } catch (listErr) {
+      if (!denied(listErr)) {
+        unsettled = listErr instanceof Error ? listErr.message : String(listErr);
+      }
     }
+    throw new AccessDenied(operation, key, err, this.provider, unsettled);
   }
 
   async get(key: string): Promise<StoredObject | null> {
     try {
       return await this.client.get(this.keyOf(key));
     } catch (err) {
-      if (denied(err)) {
-        if (await this.missing(key)) return null;
-        throw new AccessDenied("read", key, err, this.provider);
-      }
+      if (denied(err)) return this.missingOrDenied("read", key, err);
       throw storeFailure(`read ${key}`, err);
     }
   }
@@ -199,10 +206,7 @@ export class S3Store implements Store {
     try {
       return await this.client.head(this.keyOf(key));
     } catch (err) {
-      if (denied(err)) {
-        if (await this.missing(key)) return null;
-        throw new AccessDenied("stat", key, err, this.provider);
-      }
+      if (denied(err)) return this.missingOrDenied("stat", key, err);
       throw storeFailure(`stat ${key}`, err);
     }
   }
