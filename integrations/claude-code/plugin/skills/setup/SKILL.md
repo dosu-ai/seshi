@@ -288,7 +288,7 @@ test -s secrets/admin-init.json && echo "already saved" || ( umask 077; mkdir -p
   else code=$?; rm -f secrets/admin-init.json.new; exit $code; fi )
 ```
 
-For Docker Compose, replace the `seshi admin init …` command in that script with `docker compose exec -T seshi seshi admin init --json`.
+For Docker Compose, replace the `seshi admin init …` command in that script with `docker compose exec -T seshi seshi admin init --json`. On Kubernetes, use `kubectl -n <namespace> exec deploy/<name> -- seshi admin init --json --set store.url=<the chart's store.url>`.
 
 Exit code `6` means that the server already has credentials. Stop and ask the person if they have them. Two options replace lost ones. Both need a clear yes, and a new file name in the script, so that you don't lose what is in the old file:
 

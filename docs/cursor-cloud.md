@@ -24,7 +24,7 @@ Cursor's API leaves some things out:
 - A Seshi [server](server.md) with a worker. Serverless mode has no sources.
 - A Cursor API key, from the **API Keys** page of the dashboard. It can be a person's key or a [service account's](https://docs.grok.com/build/agents-window/account/enterprise/service-accounts).
 
-[Cursor's API reference](https://docs.grok.com/build/agents-window/cloud-agent/api/endpoints) says a key lists the agents of the account it belongs to. So a person's key imports that person's agents, and not their team's. To import a team, add one source for each person. We haven't confirmed this with every kind of key. If two keys can see the same agent, it is stored twice, once under each source.
+[Cursor's API reference](https://docs.grok.com/build/agents-window/cloud-agent/api/endpoints) says a key lists the agents of the account it belongs to. So a person's key imports that person's agents, and not their team's. A service account's key imports only the agents that account started. Team Admin keys don't work with this API. To import a team, add one source for each person. We haven't confirmed this with every kind of key. If two keys can see the same agent, it is stored twice, once under each source.
 
 ## Set it up
 

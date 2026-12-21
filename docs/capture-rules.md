@@ -83,6 +83,8 @@ To upload a paused session after all, including what you wrote during the pause,
 seshi capture on --session <id>
 ```
 
+That session then keeps uploading, even if you run `seshi capture pause` again before the pause ends. To stop it, run `seshi capture resume` first, and then pause.
+
 ## Take a session back
 
 Turning capture off for a session also deletes its stored copy. Seshi calls this a retraction.
@@ -91,7 +93,7 @@ Turning capture off for a session also deletes its stored copy. Seshi calls this
 seshi capture off --session <id>
 ```
 
-When Seshi first captures a session, it creates a random secret on your machine and uploads only the secret's hash. To retract, it sends the secret. The server deletes the session's text and leaves a marker, called a tombstone, with its ID, dates, project, branch, and your Git name and email.
+When Seshi first captures a session, it creates a random secret on your machine and uploads only the secret's hash. To retract, it sends the secret. The server deletes the session's text and leaves a marker, called a tombstone. The marker keeps the session's details, including its ID, dates, project, repository, branch, labels, and models, and your Git name, email, and agent account ID.
 
 - **If you are offline,** the retraction waits in the queue and goes out later. It can't be canceled.
 - **If you turn capture back on,** the session uploads again from the start, under a new ID that ends in `~1`.
@@ -124,7 +126,7 @@ By default, everyone on your team's server can read new sessions. To narrow that
 A private session can still be read by your server's admins, and by service tokens that read for the whole organization.
 
 > [!WARNING]
-> Privacy depends on how people sign in. If your server has no identity provider, anyone with the organization key can state your username and read your private sessions. In [serverless mode](serverless.md), anyone whose key can read the bucket can read them, and Seshi's commands only hide them.
+> Privacy depends on how people sign in. Until your admin turns the organization key off, anyone who has it can state your username and read your private sessions, even if people can also sign in with an identity provider. In [serverless mode](serverless.md), anyone whose key can read the bucket can read them, and Seshi's commands only hide them.
 
 ## Share a session
 
@@ -136,7 +138,7 @@ seshi unshare                        # Make it private
 seshi share claude-code <id>         # One of your stored sessions, by name
 ```
 
-Sharing covers the session's subagents too. In an agent, use `/session-capture share` and `/session-capture unshare`.
+Both commands change the session's subagents too, unless you name the session as `<format> <id>`. Then only that one changes, so after `seshi unshare claude-code <id>`, your team can still read its shared subagents until you unshare each of them. In an agent, use `/session-capture share` and `/session-capture unshare`.
 
 A session must be uploaded before you can share it. If it isn't yet, or capture is off, `seshi share` says so and changes nothing. You don't have to sign in again, because Seshi uses the uploader's token. That token can upload, share, and read your own sessions. If your server has no identity provider, it can also read sessions shared with your team.
 

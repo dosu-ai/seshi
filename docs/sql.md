@@ -157,16 +157,20 @@ The time period and your access are part of the tables themselves, so no query c
 | You are | You can query |
 | --- | --- |
 | An admin | Every session |
-| A service token created with `--scope sql` | Every session, or one person's view with [`as`](#ask-on-behalf-of-a-member) |
+| A service token with the `sql` scope | Every session, or one person's view with [`as`](#ask-on-behalf-of-a-member) |
 | A member who signed in | Your sessions and `org` ones, if the server [lets members run SQL](sql-lancedb.md#let-members-run-sql) |
 | Using the org key | Nothing. The org key never gets SQL. |
 | In serverless mode | What [your own index](serverless-laptops.md#search) holds. Other people's private sessions need `scope = "all"` and `--include-private`. |
 
-Create a token for a dashboard or a report:
+To create a token for a dashboard or a report, call the API with an admin token:
 
 ```sh
-seshi tokens create service --service reports --scope search --scope sql
+curl -X POST https://seshi.acme.com/v1/tokens \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"kind":"service","service":"reports","scopes":["search","sql"]}'
 ```
+
+The answer shows the token once. In Seshi 0.63.0, `seshi tokens create` doesn't accept `--scope sql`.
 
 SQL follows the index's latest update. Search also checks each result against the bucket, and SQL can't. After you make a session private or delete it, SQL can return it until the index catches up, which usually takes under a minute.
 
@@ -201,4 +205,4 @@ The answer holds `columns`, `rows`, `truncated`, `truncated_by` (`rows` or `byte
 | 503 `index_unavailable` | The index is still being built. | `7` |
 | 500 `internal` | A worker failed. Try again. | `7`, or `1` when the query ran on your machine |
 
-`seshi sql` exits with `3` when no server or bucket is set up, or search is off. Members, and services that send `as`, get a general message for `sql_runtime`, `sql_memory`, and `internal`, because a database's own error text can quote rows. The server's log has the detail for `internal`.
+`seshi sql` exits with `3` when no server or bucket is set up, or the server's search is off. With `--config`, it exits with `9` if that config turns search off. Members, and services that send `as`, get a general message for `sql_runtime`, `sql_memory`, and `internal`, because a database's own error text can quote rows. The server's log has the detail for `internal`.

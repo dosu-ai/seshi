@@ -134,7 +134,7 @@ amp threads export "$id" | bun run seshi local --instance amp exec -- bun script
 
 | Option | What it does |
 | --- | --- |
-| `--stdin --replace` | Accepts a thread whose history you edited, and replaces the stored copy |
+| `--stdin --replace` | Accepts a thread whose history you edited, and replaces the stored copy. If the thread got shorter, also delete its entry from `state/seshi/amp-sync.json` in the sandbox's folder while no sync is running. Until you do, each sync counts it as `conflict` |
 | `--stdin --rebuild` | Updates token counts that arrived late, when the text is the same |
 
 With `--ids` or `--stdin`, a `filtered` or `dropped` thread also makes the command exit with `1`.

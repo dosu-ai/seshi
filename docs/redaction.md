@@ -24,7 +24,7 @@ Seshi runs redaction rules on every session before it stores it. This page expla
 | The result of a tool call that reads or writes a secrets file, such as `.env` | `[redacted:sensitive-file]` |
 | The result of a command that prints secrets, such as `gh auth token` | `[redacted:secret-output]` |
 
-For a file or command that holds secrets, Seshi keeps the call itself, so you can see that the agent read `.env`, and withholds the result. If the call writes the file, the contents in the call are withheld too. A result that arrives in a later upload is still withheld.
+For a file or command that holds secrets, Seshi keeps the call itself, so you can see that the agent read `.env`, and withholds the result. If a tool writes the file, the contents in the call are withheld too. Seshi keeps every line that names the file, though, so it keeps all of a command such as `echo KEY=value > .env`, and only the other rules check it. A result that arrives in a later upload is still withheld.
 
 The built-in rules are in [builtin.toml](../packages/ts/redact/packs/builtin.toml), with a description of each one.
 

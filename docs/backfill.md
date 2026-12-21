@@ -4,10 +4,12 @@
 
 ```sh
 seshi upload --since 30d --dry-run     # Count the sessions, repositories, and dates
-seshi upload --since 30d --private     # Send them, visible only to you
+seshi upload --since 30d --private     # Send them, visible only to you and admins
 ```
 
 Without `--private`, everyone on your team's server can read what you send, unless your team stores new sessions as private. You can [share](capture-rules.md#share-a-session) a private session later. [Keep sessions private](capture-rules.md#keep-sessions-private) says who can still read one.
+
+`--private` applies only to sessions that aren't stored yet. If your team can already read a session, its new turns go up with the same access. Run `seshi unshare` on it to make it private.
 
 ## Choose what to send
 
@@ -26,13 +28,13 @@ Without `--private`, everyone on your team's server can read what you send, unle
 ## What to expect
 
 - **Order and speed.** Sessions go one at a time, most recently active first. A server with nothing else to do takes about a minute for 1,000 of them. Seshi prints its progress and a line for each session at the end.
-- **Stopping.** Press `Ctrl-C` once to stop after the sessions being sent. Seshi forgets the rest, and the command exits with code `130`. A second `Ctrl-C` quits at once, and the background uploader then sends what is queued.
+- **Stopping.** Press `Ctrl-C` once to stop after the sessions being sent. Seshi forgets the rest, and the command exits with code `130` if it left any out. A second `Ctrl-C` quits at once, and the background uploader then sends what is queued.
 - **A running uploader.** If one is running, `seshi upload` hands the work to it and waits up to two minutes.
 - **A busy server.** If the server answers `429 ingest_busy`, for example while your whole team uploads its history, `seshi upload` waits and carries on. If the server stays busy for 30 minutes, the background uploader takes over the rest.
 
 ### Sessions it skips
 
-If a rule stops a session that only `seshi upload` has seen, Seshi remembers that. Turning capture on for its folder later doesn't send it, so run `seshi upload` again. If an exclude list stopped it, run `seshi capture resend --session <id>`.
+If a rule stops a session that only `seshi upload` has seen, Seshi remembers that. Turning capture on for its folder later doesn't send it, so run `seshi upload` again. If an exclude list stopped it, run `seshi capture resend --session <id>`. For a session that is only in OpenCode's database, that lifts the exclusion but sends nothing, so run `seshi upload --all --agent opencode` next.
 
 This doesn't cover sessions that ran after you installed capture. Seshi [uploads those](capture-rules.md) when you turn capture back on.
 

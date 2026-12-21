@@ -48,6 +48,8 @@ Seshi keeps prompts, replies, the names of tools, and whether each call worked. 
 
 Laptops do this before they upload. The server does it for Cursor Cloud, Devin Cloud, and laptops with an older Seshi. If a place is on both lists, `exclude` wins and nothing is stored.
 
+A new entry applies to uploads from then on. It doesn't remove tool calls from sessions that are already stored, and neither does `seshi redact backfill`.
+
 An agent can still quote a file in its reply, and that text is stored. For some agents, Seshi can't remove tool calls, so it uploads nothing. [Store sessions without their tool calls](capture-rules.md#store-sessions-without-their-tool-calls) lists what is kept for each agent.
 
 ## Write an entry
@@ -68,7 +70,7 @@ Both lists take the same entries, and so do `capture.exclude` and `capture.redac
 - **An entry is a folder** if it starts with `/`, `~`, a drive such as `C:\`, or `\\server`. Anything else is a repository.
 - **A repository matches by its git remotes.** One match is enough. You can also paste a remote's URL.
 - **Empty entries,** and entries that start with `#`, are skipped.
-- **An entry that could never match is an error.** Seshi refuses a URL with a password in it, a repository name with a space, and control characters. The message hides the password. On reload, the list you had stays in effect.
+- **An entry that could never match is an error.** Seshi refuses a URL with a password in it, a repository name with a space, and control characters. The message hides the password. On reload, the list you had stays in effect. The exception is `capture.redact_tool_calls` in the CLI config, which Seshi doesn't check.
 
 <details>
 <summary>How Seshi matches remotes, links, and worktrees</summary>

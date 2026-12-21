@@ -28,7 +28,7 @@ Let your coding agent look through your team's past sessions while it works. `se
 
 3. Start a new session and ask about past work, for example "What did we change in the widget repo this week?"
 
-Your agent sees what you can see: your own sessions, and the ones your teammates share with the organization. It can't change or delete anything. What the tools return goes to your agent's model, like any file it reads.
+Your agent sees what you can see: your own sessions, and the ones your teammates share with the organization. If you are signed in as an admin, that is every session on the server, private ones included. It can't change or delete anything. What the tools return goes to your agent's model, like any file it reads.
 
 If you are signed out or the server can't be reached, `seshi mcp` still starts. Each tool call then returns an error that tells the agent how to fix the connection.
 
@@ -60,15 +60,11 @@ Put these after `seshi mcp` in your client's config.
 | `--user <name>` | Names you when the token is the org key. |
 | `--include-private` | In serverless mode, lets the tools read other people's private sessions. `search` and `sql` also need [`scope = "all"`](serverless-laptops.md#include-private-sessions). |
 
-For a CI job that needs SQL, create a service token. It can read every session on the server, so keep it as safe as an admin's.
-
-```sh
-seshi tokens create service --service reports --scope search --scope sql
-```
+For a CI job that needs SQL, [create a service token](sql.md#who-can-run-sql). It can read every session on the server, so keep it as safe as an admin's.
 
 ## Tool reference
 
-Each answer starts with the time, whose sessions you see, the period, and the age of the index:
+Each answer starts with the time and whose sessions you see. Every tool but `read_session` adds the period and the age of the index:
 
 ```text
 now 2026-12-21T21:48:35Z · as … (member: own + org) · window 2026-12-14T21:48:35Z → now · index updated 9 s ago

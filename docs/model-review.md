@@ -52,7 +52,7 @@ Add any of these to a policy. Seshi uses the first policy that matches, so put n
 | --- | --- |
 | `sources` | [Source](config-sources.md) IDs. `upload` means uploads from laptops |
 | `agents` | Session formats, such as `claude-code` |
-| `repos` | The session's project name, with `*` as a wildcard. A session without a project matches only a policy that leaves `repos` out |
+| `repos` | The session's project name, with `*` as a wildcard, such as `payroll` or `pay*`. Not `acme/payroll`, which never matches. A session without a project matches only a policy that leaves `repos` out |
 
 A session that matches no policy isn't reviewed, and nothing records that it wasn't.
 
@@ -66,7 +66,7 @@ Review runs after the redaction rules and the [session filter](config-server.md#
 | `redact` | The session, with each piece of text the redactor found replaced by `[redacted:<category>]`. A whole tool result can be withheld |
 | `drop` | Nothing from this upload, except a record that it was dropped |
 
-The redactor points at exact text, and Seshi removes it. The model never rewrites your session. It can remove too much or too little, but it can't add or change words.
+The redactor points at exact text, and Seshi removes it. The model never rewrites your session. It can remove too much or too little, but it can't add or change words. It can't remove a piece of text shorter than four characters, unless it withholds the whole tool result.
 
 Know these limits before you rely on review:
 

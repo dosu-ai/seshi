@@ -162,6 +162,6 @@ Stop the sandbox first. Then:
 | `seshi local rm` | Deletes the whole sandbox |
 | `seshi local down --rm` | Stops a background sandbox and deletes it |
 
-`reset` and `rm` ask you to confirm. In a script, or with `--json`, add `--yes`.
+`reset` and `rm` ask you to confirm. In a script, or with `--json`, add `--yes`. `down --rm` doesn't ask.
 
 Seshi refuses to delete a folder that your real configuration points at, or one that doesn't look like a sandbox.

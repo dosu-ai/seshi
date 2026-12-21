@@ -65,6 +65,8 @@ If you pin the action to a commit or a branch, set `version` too. Otherwise the 
 
 The action uploads sessions that started after it did and that worked only inside the job's folder. That keeps out sessions from earlier jobs, and anyone else's on a shared runner. A session that recorded no folder is left out, which includes [Grok Build CLI sessions](#where-each-agent-keeps-sessions).
 
+Everyone in your organization can read these sessions, unless your server stores new ones as private. To limit them to admins and to service tokens that read, add `visibility = "owner"` to the `ci` source.
+
 ### Runners
 
 The action works on Linux and macOS runners. On Windows it warns and uploads nothing. A self-hosted runner has to be v2.327.1 or later, or the step fails, because the action runs on Node 24.

@@ -70,4 +70,4 @@ There are no counts for:
 - Subagents.
 - Versions of Grok Build whose `stop` hook doesn't report tokens.
 
-If part of a turn is uploaded before the turn ends, its usage goes up with the rest.
+If part of a turn is uploaded before the turn ends, its usage goes up with the rest of the turn. If the whole turn was already uploaded, Seshi doesn't store its usage.

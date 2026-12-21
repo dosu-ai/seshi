@@ -55,6 +55,9 @@ If you already have Seshi, run `seshi join '<link>'`. Opening the link in a brow
 | `--no-backfill` | Doesn't ask about past sessions |
 | `--browser`, `--device` | Picks how to sign in through an identity provider |
 
+> [!NOTE]
+> In Seshi 0.63.0, an invite doesn't work on a server that uses GitHub sign-in. The server answers `400 sign_in_needed`. Run `seshi login --server <address>` and then `seshi capture install` instead.
+
 An invite works once. It expires 7 days after it was made, unless the admin chose another time. Until you use it, treat the link like a password.
 
 ## Ways to sign in

@@ -6,6 +6,7 @@ export const moved: Record<string, Record<string, string>> = {
   "capture": {
     "installing": "capture#set-up-capture",
     "supported-agents": "capture-agents",
+    "not-yet": "capture-agents",
     "pi-opencode-and-amp-extensions": "capture-agents",
     "how-opencode-sessions-are-read": "capture-agents#opencode",
     "sweeping-opencodes-database": "capture-agents#opencode",

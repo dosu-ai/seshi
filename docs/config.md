@@ -96,8 +96,8 @@ You can also call `POST /v1/admin/reload` with a token that has the `sources:adm
 
 - **If anything is wrong, nothing changes.** The server keeps its running settings and logs the errors. The API answers `422 reload_rejected`.
 - **Settings that need a restart wait for one.** Seshi applies the rest and lists the waiting ones in `restart_required`.
-- **Sources keep their place.** New ones start, removed ones stop, and changed ones restart. A source you remove and add back continues where it stopped. To read older data again, use `seshi reprocess --source <id>`.
-- **New redaction rules and review prompts apply to new uploads.** For sessions that are already stored, run `seshi redact backfill`.
+- **Sources keep their place.** New ones start, removed ones stop, and changed ones restart. A source you remove and add back continues where it stopped. To read older data again, use [`seshi reprocess`](cli-admin.md#seshi-reprocess).
+- **New redaction rules and review prompts apply to new uploads.** To apply new redaction rules to sessions that are already stored, run `seshi redact backfill`. It doesn't run model review, so a new prompt doesn't change them.
 - **A server started without a config file has nothing to reload.** The API answers `409 not_reloadable`, unless its settings are kept in the bucket.
 
 `GET /v1/admin/reload` returns the last result. Its `generation` starts at `1` and goes up each time a reload changes something, so a script that writes the config can wait for it.

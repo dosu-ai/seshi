@@ -92,7 +92,7 @@ They win over labels in the data itself, and follow the same [rules](http-api-up
 | `seshi sync failed <id>` | Sessions that couldn't be stored, and why |
 | `seshi sync dropped <id>` | Sessions that model review dropped, and why |
 | `seshi sync run <id>` | Reads the source once, now |
-| `seshi reprocess --source <id> [--since <time>]` | Goes back, so that the source reads its sessions again. Add `--dry-run` to see where it would go back to, or `--run` to read at once |
+| `seshi reprocess --source <id> [--since <time>]` | Goes back, so that the source reads its sessions again. Without `--since`, it goes back to the start. Add `--dry-run` to see where it would go back to, or `--run` to read at once |
 
 None of them prints session text. The first three also work from your own machine with `--server <url>`. The last two need the server's config.
 

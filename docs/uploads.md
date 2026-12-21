@@ -80,9 +80,9 @@ The session itself still contains full paths, such as the folder it ran in and t
 
 ### Secrets are removed before upload
 
-Before it sends anything, the uploader runs the built-in [redaction rules](redaction.md) and your team's own. A secret becomes `[redacted:<rule>]`. If a tool call reads a sensitive file, such as `.env` or a private key, Seshi keeps the call and withholds its result. The server then redacts everything again, whatever the laptop did.
+Before it sends anything, the uploader runs the built-in [redaction rules](redaction.md) and your team's own. A secret that a rule matches becomes `[redacted:<rule>]`. The rules [can miss some](redaction.md#what-the-rules-can-miss), such as a short password. If a tool call reads a sensitive file, such as `.env` or a private key, Seshi keeps the call and withholds its result. The server then redacts everything again, whatever the laptop did.
 
-The uploader downloads your team's rules once each time it starts. If it can't, it uses the last copy. If it has no copy, uploads wait until it can.
+The uploader downloads your team's rules once each time it starts. If it can't, it uses the last copy, and if it has no copy, uploads wait until it can. If the server is too old to have rules to download, or this Seshi can't read them, only the built-in rules run on your machine.
 
 ### Your organization's capture rules
 

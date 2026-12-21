@@ -20,8 +20,12 @@ const sections = Object.fromEntries(
 <div class="seshi-page-header">
   {Object.keys(sections).length > 0 && (
     <script is:inline define:vars={{ sections }}>
-      const target = sections[location.hash.slice(1)];
-      if (target) location.replace(target);
+      const follow = () => {
+        const old = location.hash.slice(1);
+        if (Object.hasOwn(sections, old)) location.replace(sections[old]);
+      };
+      follow();
+      addEventListener("hashchange", follow);
     </script>
   )}
   <h1 id="_top" data-page-title>{entry.data.title}</h1>
