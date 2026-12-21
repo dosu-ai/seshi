@@ -18,7 +18,7 @@ hooks have signed in keeps it, and a session above several clones is judged by e
 
 ## How to get to it (user POV)
 
-- An Owner pastes the managed-settings JSON from `docs/capture.md` and sets up the cloud
+- An Owner pastes the managed-settings JSON from `docs/claude-code-cloud.md` and sets up the cloud
   environment's allowed domain and network secret; then any cloud session at claude.ai/code.
 - In the session: `seshi capture status`, `cat ~/.local/state/seshi/cloud-setup.log`,
   `/session-capture off`.

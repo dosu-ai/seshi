@@ -374,7 +374,7 @@ class Shipped(Request):
 class Upload(Request):
     """`POST /v1/sessions`' body: a session to store, whole (`offset` 0) or as a chunk from where
     the last answer's `bytes_total` ended. The server's rules for whole uploads, chunks,
-    continuations, forks and resends are in docs/server.md."""
+    continuations, forks and resends are in docs/http-api-upload.md."""
 
     format: Format | str
     """The format the session is filed under: one of `Format`, or one a newer server knows (the

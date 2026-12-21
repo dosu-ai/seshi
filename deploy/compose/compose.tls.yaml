@@ -5,7 +5,7 @@
 # certificate from Caddy's own CA instead, for trying it out.
 #
 # Caddy's reverse proxy sets no response timeout and no body limit by default, which meets
-# docs/server.md's 120 s rule. seshi itself publishes no host port here, whatever KIT_BIND_ADDRESS
+# docs/server-deploy.md's 120 s rule. seshi itself publishes no host port here, whatever KIT_BIND_ADDRESS
 # says, so plain HTTP never bypasses Caddy (`docker compose exec seshi …` still works). That
 # takes `!reset`, Compose 2.18 or later: an older Compose ignores it without an error and leaves
 # seshi published, so check that `docker compose port seshi 7200` prints nothing.

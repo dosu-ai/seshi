@@ -1,66 +1,71 @@
+# tests/api/openapi.test.ts holds the server to this document, and tests/api/http-backend.test.ts
+# holds the TypeScript client's HTTP and store backends to the same results. The IDs in
+# parentheses, such as (X5.10), are design decisions (docs/seshi/design-decisions.html); the docs
+# site leaves them out.
 openapi: 3.1.0
 info:
-  title: seshi
+  title: Seshi HTTP API
   version: "1"
-  summary: Coding-agent sessions as a durable, redacted, content-addressed archive.
+  summary: Read, search, upload, and manage coding-agent sessions on a Seshi server.
   description: |
-    The HTTP contract of a seshi server, and of the `http` backend in every SDK.
+    The HTTP API of a Seshi server. The client libraries for TypeScript and Python use it too.
 
-    A client posts the transcript of a coding-agent session, whole or in chunks as it grows.
-    The server turns it into an envelope and runs it through one pipeline, in memory: it
-    normalizes it, redacts it, decides whether it is worth a trace and how much of it is new,
-    and writes only the trace, in seshi's one canonical format (`seshi/trace/1`), in the
-    layout of `layout.md` beside this file. The transcript itself is never stored. Stored objects (trace, metadata, change entry) are defined by
-    the JSON Schemas in `schemas/`, which these components reference. A reader can read the
-    bucket, or ask for a trace rendered as Letta, OTLP or ATIF (`GET …/trace?format=`).
+    **How a session is stored.** A client sends the transcript of a coding-agent session, whole or in
+    parts as it grows. The server normalizes it, redacts it, and decides whether to keep it and how
+    much of it is new, all in memory. It then writes only the trace, in Seshi's own format
+    (`seshi/trace/1`), and never the transcript. The [storage layout](https://github.com/dosu-ai/seshi/blob/main/spec/layout.md)
+    describes the objects in the bucket, and the JSON Schemas in `spec/schemas/` define them.
+    You can read the bucket directly, or ask for a trace as Letta, OTLP, or ATIF with
+    `GET …/trace?render=`.
 
-    Every request but `/healthz`, `/readyz`, `/join`, `/v1/auth/config`, `/v1/auth/exchange` and
-    `/v1/auth/invites/redeem` carries
-    `Authorization: Bearer <token>` (X5): the org key with the caller's username in
-    `X-Seshi-User`, a session, device, admin or service token, or a static token from config.
-    The credential names the caller's owner ID and carries scopes (`sessions:write`,
-    `sessions:read`, `sessions:delete`, `search`, `sources:admin`, `tokens:admin`, `sql`). A caller
-    writes only its own sessions; it reads its own and those whose visibility is `org`, or
-    everything as an admin or a service reader. Reads take `?owner=` to read another owner's
-    sessions; a session the caller may not read answers `404`. Request bodies may be sent
-    `Content-Encoding: gzip`.
+    **Sign in.** Send `Authorization: Bearer <token>` with every request except `/healthz`, `/readyz`,
+    `/join`, `/v1/auth/config`, `/v1/auth/exchange`, and `/v1/auth/invites/redeem` (X5). The token can
+    be the org key with your username in `X-Seshi-User`, a session, device, admin, or service token, or
+    a static token from the server's config.
 
-    The TypeScript SDK's `HttpSeshi` maps the error responses back to the errors its store
-    backend throws: `409 offset_mismatch` to `OffsetMismatch`, `409 conflict` to
-    `SessionConflict`, `403 forbidden` to `Forbidden`, `422` to `SessionRejected`, `502` to
-    `StoreError`; everything else is a `ServerError`. A server implementing this
-    document and the SDK over a store must agree on every result; `tests/api/http-backend.test.ts`
-    holds them to it, and `tests/api/openapi.test.ts` holds the server to this document.
+    **What a token can do.** A token names its owner and carries scopes: `sessions:write`,
+    `sessions:read`, `sessions:delete`, `search`, `sources:admin`, `tokens:admin`, and `sql`. You write
+    only your own sessions. You read your own and those with `org` visibility, and an admin or a service
+    that reads can read everything. To read another owner's sessions, add `?owner=`. A session you may
+    not read answers `404`.
+
+    **Compression.** You can send a request body with `Content-Encoding: gzip`.
+
+    **Errors in the TypeScript client.** `HttpSeshi` turns error responses into the errors that its
+    store backend throws: `409 offset_mismatch` is `OffsetMismatch`, `409 conflict` is
+    `SessionConflict`, `403 forbidden` is `Forbidden`, `422` is `SessionRejected`, and `502` is
+    `StoreError`. Everything else is a `ServerError`.
   license:
     name: MIT
     identifier: MIT
 
 servers:
   - url: http://localhost:7200
-    description: A local server (`bun start`).
+    description: A server on your own machine.
 
 security:
   - bearer: []
 
 tags:
-  - name: health
-  - name: auth
-  - name: identity
-  - name: sessions
-  - name: changes
-  - name: tokens
-  - name: admin
-  - name: redaction
-  - name: capture
-  - name: otlp
-  - name: search
-  - name: sql
+  - name: Health
+  - name: Sign-in
+  - name: Identity
+  - name: Sessions
+  - name: Sessions by archive ID
+  - name: Change feed
+  - name: Tokens
+  - name: Admin
+  - name: Redaction rules
+  - name: Capture rules
+  - name: OpenTelemetry
+  - name: Search
+  - name: SQL
 
 paths:
   /healthz:
     get:
-      tags: [health]
-      summary: Liveness.
+      tags: [Health]
+      summary: Check that the server is up
       operationId: health
       security: []
       responses:
@@ -80,8 +85,8 @@ paths:
 
   /readyz:
     get:
-      tags: [health]
-      summary: Readiness.
+      tags: [Health]
+      summary: Check that the server can take requests
       operationId: ready
       security: []
       responses:
@@ -120,12 +125,13 @@ paths:
 
   /v1/auth/config:
     get:
-      tags: [auth]
-      summary: Which ways in the server takes.
+      tags: [Sign-in]
+      summary: Get the ways to sign in
       operationId: authConfig
       description: |
-        Lets `seshi login --server <url>` pick its flow (X5.7): the org key, sign-in through
-        the IdP (device flow or PKCE against `oidc.issuer` with `oidc.client_id`), or both.
+        `seshi login --server <url>` reads this to choose how to sign in (X5.7): with the org key,
+        through the identity provider (the device flow, or PKCE against `oidc.issuer` with
+        `oidc.client_id`), or either one.
       security: []
       responses:
         "200":
@@ -136,20 +142,27 @@ paths:
 
   /v1/auth/exchange:
     post:
-      tags: [auth]
-      summary: Exchange an IdP ID token, or a GitHub token, for seshi tokens.
+      tags: [Sign-in]
+      summary: Exchange a sign-in for Seshi tokens
       operationId: exchange
       description: |
-        With `auth.oidc`, takes `id_token` and checks it against the IdP's published keys:
-        signature, issuer, audience (`auth.oidc.audience`, else the client id), expiry,
-        `nonce` when either side has one (X5.2), and with `hosted_domains` the `hd` claim
-        (Google Workspace). With `auth.github`, takes `github_token` and asks GitHub whose it is,
-        that they are an active member of one of `orgs`, and, with the app's client secret,
-        that the token was issued to the server's app. Answers a session token (one hour) and,
-        when the request names a `machine`, a device token for it (90 days); a device token
-        earlier issued for that machine is revoked. The owner ID is the ID token's
-        `owner_claim`, or the GitHub login lowercased (or user id) (X5.8); the role is admin for
-        members of `admin_group` or `admin_team`, or emails on `admins` (X5.3).
+        Trade an ID token from your identity provider, or a GitHub token, for Seshi's own tokens.
+
+        - With `auth.oidc`, send `id_token`. The server checks it against the provider's published
+          keys: the signature, the issuer, the audience (`auth.oidc.audience`, or the client ID
+          without one), the expiry, and `nonce` when either side has one (X5.2). With
+          `hosted_domains`, it also checks the `hd` claim from Google Workspace.
+        - With `auth.github`, send `github_token`. The server asks GitHub whose token it is, and
+          whether that person is an active member of one of `orgs`. With the app's client secret, it
+          also checks that the token was issued to the server's own app.
+
+        The answer holds a session token that lasts one hour. If the request names a `machine`, it
+        also holds a device token for that machine that lasts 90 days, and the server revokes the
+        device token it issued for that machine before.
+
+        The owner ID is the ID token's `owner_claim`, or the GitHub login in lowercase (or the user
+        ID) (X5.8). Members of `admin_group` or `admin_team`, and emails on `admins`, get the admin
+        role (X5.3).
       security: []
       requestBody:
         required: true
@@ -176,17 +189,22 @@ paths:
 
   /v1/auth/invites/redeem:
     post:
-      tags: [auth]
-      summary: Use up an invite and sign in on one machine.
+      tags: [Sign-in]
+      summary: Redeem an invite
       operationId: redeemInvite
       description: |
-        An invite (`POST /v1/tokens {kind: invite}`) is single-use and expires (7 days unless
-        the admin says otherwise, at most 30); it is never a credential itself. On a server
-        without an IdP the invite names its owner, and the answer is a device token for them
-        that uploads, reads and searches and does not expire (revoke it to take it back). On a
-        server with an IdP the request carries the same sign-in as `/v1/auth/exchange`, the
-        answer is the same, and an invite that names an owner or an email takes only that
-        person; the wrong person does not use it up. Two redemptions at once: one wins.
+        Use up an invite and sign in on one machine. An admin creates an invite with `POST
+        /v1/tokens {kind: invite}`. It works once and expires after 7 days, or after the time the
+        admin chose, up to 30 days. An invite is never a credential itself.
+
+        - **Without an identity provider,** the invite names its owner. The answer is a device token
+          for that person, which uploads, reads, and searches. It doesn't expire, so revoke it to
+          take it back.
+        - **With an identity provider,** the request carries the same sign-in as
+          `/v1/auth/exchange`, and the answer is the same. An invite that names an owner or an email
+          accepts only that person. If someone else tries it, the invite isn't used up.
+
+        If two requests redeem the same invite at once, one of them succeeds.
       security: []
       requestBody:
         required: true
@@ -213,13 +231,13 @@ paths:
 
   /join:
     get:
-      tags: [auth]
-      summary: The page an invite link opens.
+      tags: [Sign-in]
+      summary: Open an invite link
       operationId: joinPage
       description: |
-        An invite link is `<server>/join#<invite>`. The invite is in the fragment, which a
-        browser never sends, so this page is the same for everyone: it shows the one command
-        that installs seshi and runs `seshi join` with the link.
+        An invite link looks like `<server>/join#<invite>`. A browser never sends the part after
+        `#`, so this page is the same for everyone. It shows the one command that installs Seshi and
+        runs `seshi join` with the link.
       security: []
       responses:
         "200":
@@ -230,12 +248,13 @@ paths:
 
   /v1/me:
     get:
-      tags: [identity]
-      summary: Who the credential is, and where sessions go.
+      tags: [Identity]
+      summary: Get the caller's identity
       operationId: me
       description: |
-        The caller's owner ID, credential kind, role, scopes and owner basis, and the bucket
-        the server writes, as a reader would need to know it. Never a secret.
+        Returns the caller's owner ID, the kind of credential, its role and scopes, and how the
+        server knows the owner. It also describes the bucket the server writes to, as a reader needs
+        to know it. It never returns a secret.
       responses:
         "200":
           description: The identity.
@@ -246,13 +265,13 @@ paths:
 
   /v1/owners:
     get:
-      tags: [identity]
-      summary: The owners the bucket holds sessions for.
+      tags: [Identity]
+      summary: List owners
       operationId: listOwners
       description: |
-        Owner IDs in key order (X5.8): people and service accounts (`svc:<source-id>`). There
-        is no stored list of people; this lists the bucket's owner folders. Needs
-        `sessions:read`.
+        Lists the owner IDs that have sessions in the bucket, in key order (X5.8). They are people
+        and service accounts (`svc:<source-id>`). Seshi keeps no separate list of people, so this
+        reads the owner folders in the bucket. Needs `sessions:read`.
       parameters:
         - name: after
           in: query
@@ -277,21 +296,22 @@ paths:
       - $ref: "#/components/parameters/owner_folder"
       - $ref: "#/components/parameters/archive_id"
     get:
-      tags: [sessions]
-      summary: The session's pointer, by owner and archive id.
+      tags: [Sessions by archive ID]
+      summary: Get a session by archive ID
       operationId: getSessionByArchive
       description: |
-        The session `GET /v1/sessions/{format}/{session_id}` answers, addressed as the store
-        files it: for a reader that holds the owner and archive id a change entry, a search
-        result or a listing names. The owner is that folder exactly, no aliases folded in, and
-        there is no default. `404` for a stub (F3.4: no trace yet, its first upload dropped by
-        model review), as for its trace, export and reviews, and for a session the caller may
-        not read.
+        Returns the same session as `GET /v1/sessions/{format}/{session_id}`, by the owner and
+        archive ID that a change entry, a search result, or a listing gives you. The owner is that
+        exact folder. Seshi doesn't apply owner aliases to it, and it has no default.
 
-        Any credential reads its own owner's sessions, being their owner, without
-        `sessions:read`: a device token reads the sessions it uploaded (X5.10). Another
-        owner's need `sessions:read`; a credential without it finds none of them, shared or
-        not, so they are `404` (never `403`), as for a session that is not there.
+        The answer is `404` for a session you may not read, and for one with no trace yet, because
+        model review dropped its first upload (F3.4). Its trace, export, and reviews answer the same
+        way.
+
+        Any credential can read its own owner's sessions without `sessions:read`, so a device token
+        reads the sessions it uploaded (X5.10). Another owner's sessions need `sessions:read`.
+        Without it, the answer is `404` and never `403`, shared or not, as for a session that
+        doesn't exist.
       responses:
         "200":
           description: The session's `metadata.json`.
@@ -308,17 +328,21 @@ paths:
       - $ref: "#/components/parameters/owner_folder"
       - $ref: "#/components/parameters/archive_id"
     get:
-      tags: [sessions]
-      summary: Part of the session's events, by owner and archive id.
+      tags: [Sessions by archive ID]
+      summary: Read a session's events by archive ID
       operationId: getEventsByArchive
       description: |
-        Part of the session's events, read from its stored traces (`read_session`). Events are
-        numbered by `seq`: their place in the session's current trace chain (its last whole
-        upload and the continuations after it), from 0 across its traces. A replace starts a
-        new chain, so `seq`s hold while the head does: every answer names it
-        (`session.head`), and `head` refuses a changed session. The session's header gives
-        its agent, repository, times, number of events, models and token totals. Read as the
-        trace routes are: anyone who may read the session.
+        Reads part of a session's events from its stored traces, as the `read_session` tool does.
+        Anyone who may read the session can call it.
+
+        Each event has a number, `seq`, that counts from 0 across the session's current traces: its
+        last whole upload and the parts that came after it. A replaced session starts again from 0,
+        so a `seq` holds only while the session's head stays the same. Every answer names the head
+        in `session.head`. Send it back as `head`, and the server refuses a session that has changed
+        since.
+
+        The header gives the session's agent, repository, times, number of events, models, and token
+        totals.
       parameters:
         - name: from
           in: query
@@ -403,8 +427,8 @@ paths:
       - $ref: "#/components/parameters/owner_folder"
       - $ref: "#/components/parameters/archive_id"
     get:
-      tags: [sessions]
-      summary: The session's trace, by owner and archive id.
+      tags: [Sessions by archive ID]
+      summary: Get a session's trace by archive ID
       operationId: getTraceByArchive
       parameters:
         - name: hash
@@ -449,13 +473,13 @@ paths:
       - $ref: "#/components/parameters/owner_folder"
       - $ref: "#/components/parameters/archive_id"
     get:
-      tags: [sessions]
-      summary: The session's trace as a download, by owner and archive id.
+      tags: [Sessions by archive ID]
+      summary: Download a session's trace by archive ID
       operationId: exportTraceByArchive
       description: |
-        The same trace `…/trace` answers, with `Content-Disposition: attachment` and a file
-        name naming the session's format, the session, the trace's hash and the render format
-        (`claude-code-sess1-0123456789ab.letta.json`).
+        Returns the same trace as `…/trace`, with `Content-Disposition: attachment`. The file name
+        gives the session's format, the session, the trace's hash, and the format it is rendered in,
+        such as `claude-code-sess1-0123456789ab.letta.json`.
       parameters:
         - name: hash
           in: query
@@ -503,18 +527,24 @@ paths:
       - $ref: "#/components/parameters/owner_folder"
       - $ref: "#/components/parameters/archive_id"
     get:
-      tags: [sessions]
-      summary: What model review decided for each stored write of the session (F3.8), by owner and archive id.
+      tags: [Sessions by archive ID]
+      summary: List a session's model reviews by archive ID
       operationId: sessionReviewsByArchive
       description: |
-        One entry per write that model review saw and that was stored, in order
-        (`review/<n>.json`). Admins get the whole audit record: the policy and its hash, both
-        models, the findings by record, field and category (never the text), and why review
-        was skipped. Anyone else who may read the session gets only `n`, `at`, `content_hash`
-        and `decision` (`allow`, `redact` or `skipped`). Writes no policy covered have no
-        entry. Envelopes review dropped left nothing in the session (a dropped first upload
-        only a stub, which is `404` here); they are drop records (`seshi sync dropped`). Its
-        own sessions' any credential reads; another owner's need `sessions:read` (X5.10).
+        Returns one entry for each write that model review checked and Seshi stored, in order
+        (F3.8). They are the `review/<n>.json` objects.
+
+        - **Admins** get the whole record: the policy and its hash, both models, the findings by
+          record, field, and category (never the text), and why a review was skipped.
+        - **Anyone else who may read the session** gets only `n`, `at`, `content_hash`, and
+          `decision` (`allow`, `redact`, or `skipped`).
+
+        A write that no policy covered has no entry. An upload that review dropped leaves nothing in
+        the session, so look for it in the drop records with `seshi sync dropped`. If review dropped
+        the first upload, this answers `404`.
+
+        Any credential can read this for its own sessions. Another owner's need `sessions:read`
+        (X5.10).
       responses:
         "200":
           description: The decisions, oldest first.
@@ -528,50 +558,60 @@ paths:
 
   /v1/sessions:
     post:
-      tags: [sessions]
-      summary: Store a session, whole or as a chunk.
+      tags: [Sessions]
+      summary: Upload a session
       operationId: ingest
       description: |
-        The transcript is normalized, redacted and judged in memory; only the trace is
-        written, never the transcript (X6.3).
+        Send a session's transcript, whole or in parts. The server normalizes, redacts, and reviews
+        it in memory, and then writes only the trace. It never writes the transcript (X6.3).
 
-        - The session's first trace is judged by the session filter: under 500 characters (the default `[filter] min_chars`) of
-          conversation, or no user turn, or nothing answering it, is `filtered`. Nothing is
-          stored, and the answer's `bytes_total` is 0: send the whole log again once it grows.
-        - Until the session has a trace, the server takes only the whole log (`offset` 0). A
-          chunk for a session without one is `409 offset_mismatch` with `expected: 0`.
-        - Model review dropping the session's first upload (`dropped`, or review failed with
-          `on_failure = "drop"`) leaves a stub (F3.4): no trace, only where the log ends and
-          its prefix hash. The answer's `bytes_total` is that offset, and the session is then
-          continued as one with a trace: the next chunk, or a whole log that extends it, is
-          reviewed on its own and stored as the session's first trace. The dropped part is
-          never reviewed or stored again; a whole log of nothing more answers `unchanged`.
-        - A chunk (`offset` > 0) is the log's bytes from where the session's log ends (the
-          `bytes_total` of the last answer), whole lines of a `jsonl` log. It is normalized on
-          its own, with the small state the session keeps (`normalized`, `withheld_calls`),
-          and written as a continuation of the head. It is never filtered. A chunk with no
-          records in it moves the log on (`unchanged`).
-        - A whole upload of a session that has a trace must extend it: its records start with
-          what is stored. Then only the tail is written (never filtered), or nothing when there
-          is no tail (`unchanged`). Otherwise it is `409 conflict`, unless it sets `replace`,
-          which only the session's original writer or an admin may (`403` for anyone else).
-          With the org key the stated username does not prove that (anyone holding the key can
-          state it, X5.12): the replace also carries the session's retraction secret in
-          `X-Seshi-Retract` (F9.7), which only the machine that uploaded it holds.
-        - `rebuild` builds the session again from the whole log and reviews it again, even
-          when the log only extends what is stored (X4.9): it replaces the session, with the
-          same permission as `replace`. The uploader sends it for sessions an older normalizer
-          built (`GET /v1/sessions/stale`) and for `seshi capture resend`. A rebuild or replace
-          of a session whose first envelopes review dropped leaves that dropped start out: it
-          is never reviewed or stored again (F3.4).
-        - Every upload has an idempotency key (the `Idempotency-Key` header, or
-          `idempotency_key`; by default the session, the offset and a digest of the
-          transcript, plus a fresh suffix for a `rebuild`). A resend with a key the session
-          recently applied gets the same answer.
+        **The first upload**
 
-        `201` when a trace was written, `200` otherwise. `422` is final for that upload; `409
-        offset_mismatch` says where to resume from; `502` is the bucket failing and is
-        retryable.
+        - The session filter checks a session's first trace. It is `filtered` if the conversation is
+          under 500 characters (the default `[filter] min_chars`), has no user turn, or has no
+          reply. The server stores nothing and answers `bytes_total: 0`, so send the whole log again
+          once it grows.
+        - Until the session has a trace, the server accepts only the whole log (`offset` 0). A part
+          for a session without one is `409 offset_mismatch` with `expected: 0`.
+        - If model review drops the first upload (`dropped`, or a failed review with `on_failure =
+          "drop"`), the session has no trace (F3.4). Seshi keeps only where the log ends and the
+          hash of what came before, and `bytes_total` gives that offset. Continue the session as if
+          it had a trace. The next part, or a whole log that extends it, is reviewed on its own and
+          stored as the first trace. The dropped part is never reviewed or stored again. A whole log
+          with nothing new answers `unchanged`.
+
+        **Later uploads**
+
+        - A part (`offset` above 0) starts where the session's log ends, which is the `bytes_total`
+          of the last answer. In a `jsonl` log, send whole lines. Seshi normalizes the part on its
+          own, with the small state the session keeps (`normalized`, `withheld_calls`), and adds it
+          to the session. It never filters a part. A part with no records in it moves the log on
+          (`unchanged`).
+        - A whole upload of a session that has a trace must extend it, so its records start with
+          what is stored. Seshi then writes only the new records, without filtering them, or nothing
+          if there are none (`unchanged`). Anything else is `409 conflict`, unless you set
+          `replace`.
+        - `replace` rewrites the session. Only its original writer or an admin may use it, and
+          anyone else gets `403`. With the org key, a username doesn't prove who is calling, because
+          anyone with the key can state it (X5.12). The request must then also carry the session's
+          retraction secret in `X-Seshi-Retract` (F9.7), which only the machine that uploaded the
+          session holds.
+        - `rebuild` builds the session again from the whole log and reviews it again, even if the
+          log only extends what is stored (X4.9). It needs the same permission as `replace`. Seshi's
+          uploader sends it for sessions that an older version built (`GET /v1/sessions/stale`) and
+          for `seshi capture resend`. A rebuild or a replace leaves out a start that review dropped,
+          and never reviews or stores it again (F3.4).
+
+        **Resending**
+
+        Every upload has an idempotency key, from the `Idempotency-Key` header or `idempotency_key`.
+        By default it is the session, the offset, and a digest of the transcript, with a new suffix
+        for each `rebuild`. If you send a key that the session applied recently, you get the same
+        answer.
+
+        The answer is `201` when the server wrote a trace, and `200` otherwise. `422` is final for
+        that upload. `409 offset_mismatch` says where to carry on from. `502` means the bucket
+        failed, so try again.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -677,19 +717,19 @@ paths:
         "502": { $ref: "#/components/responses/StorageError" }
 
     get:
-      tags: [sessions]
-      summary: List an owner's sessions.
+      tags: [Sessions]
+      summary: List sessions
       operationId: listSessions
       description: |
-        Every session's `metadata.json` under the owner (the caller's own by default, with
-        the old owner IDs `auth.owner_aliases` folds into it), paged by key, as far as the
-        caller may read them (X5.10). A full listing; a reader that wants an index builds its
-        own from the change feed. A stub (a session whose first upload model review dropped,
-        with no trace yet, F3.4) is not listed.
+        Returns the `metadata.json` of every session that one owner has and you may read (X5.10), in
+        pages, ordered by key. The owner is you by default, together with any old owner IDs that
+        `auth.owner_aliases` joins to yours. To keep an index of your own, follow the change feed
+        instead of listing again. A session with no trace yet, because model review dropped its
+        first upload (F3.4), isn't listed.
 
-        Any credential lists its own owner's sessions, being their owner: a device token, which
-        has no `sessions:read`, lists the sessions it uploaded, private ones too. Another
-        owner's need `sessions:read`: a credential without it naming another owner is `403`.
+        Any credential can list its own owner's sessions. A device token, which has no
+        `sessions:read`, lists the sessions it uploaded, private ones too. Another owner's sessions
+        need `sessions:read`, and a credential without it gets `403`.
       parameters:
         - $ref: "#/components/parameters/owner"
         - name: after
@@ -712,18 +752,20 @@ paths:
 
   /v1/sessions/stale:
     get:
-      tags: [sessions]
-      summary: List the caller's stale sessions.
+      tags: [Sessions]
+      summary: List sessions to rebuild
       operationId: staleSessions
       description: |
-        The caller's own sessions an older normalizer built (X4.9): each session's metadata
-        records the format version that built it (`normalizer.format_version`, the oldest of
-        its traces), and a session is stale when that is older than its format's current
-        version, or not recorded. The server keeps no raw logs, so it cannot rebuild them: the
-        uploader that sent them sends each again whole with `rebuild`. Needs `sessions:write`
-        (what the uploader's credential holds); lists only the session ids of the caller's own
-        sessions. Paged by key like `GET /v1/sessions`, so a page can hold no session and still
-        be `truncated`.
+        Lists your own sessions that an older version of Seshi built (X4.9). Each session's metadata
+        records the format version that built it (`normalizer.format_version`, the oldest among its
+        traces). A session is stale when that version is older than its format's current one, or
+        isn't recorded.
+
+        The server keeps no raw logs, so it can't rebuild a session itself. The uploader that sent
+        it sends it again whole, with `rebuild`.
+
+        Needs `sessions:write`, which the uploader's credential holds. Pages are ordered by key, as
+        in `GET /v1/sessions`, so a page can be empty and still be `truncated`.
       parameters:
         - name: after
           in: query
@@ -750,17 +792,18 @@ paths:
       - $ref: "#/components/parameters/session_id"
       - $ref: "#/components/parameters/owner"
     get:
-      tags: [sessions]
-      summary: The session's pointer.
+      tags: [Sessions]
+      summary: Get a session
       operationId: getSession
       description: |
-        `404` for a stub (F3.4: no trace yet, its first upload dropped by model review), as for
-        its trace, export and reviews.
+        Returns the session's metadata. The answer is `404` for a session with no trace yet, because
+        model review dropped its first upload (F3.4). Its trace, export, and reviews answer the same
+        way.
 
-        Any credential reads its own owner's sessions, being their owner, without
-        `sessions:read`: a device token reads the sessions it uploaded (X5.10). Another
-        owner's need `sessions:read`; a credential without it finds none of them, shared or
-        not, so they are `404` (never `403`), as for a session that is not there.
+        Any credential can read its own owner's sessions without `sessions:read`, so a device token
+        reads the sessions it uploaded (X5.10). Another owner's sessions need `sessions:read`.
+        Without it, the answer is `404` and never `403`, shared or not, as for a session that
+        doesn't exist.
       responses:
         "200":
           description: The session's `metadata.json`.
@@ -771,21 +814,23 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "502": { $ref: "#/components/responses/StorageError" }
     patch:
-      tags: [sessions]
-      summary: Change who may read the session.
+      tags: [Sessions]
+      summary: Change who can read a session
       operationId: setVisibility
       description: |
-        The session's owner or an admin changes its visibility (X5.10), with a credential
-        that writes sessions or reads them: the owner's device token (`sessions:write`) shares
-        and unshares the owner's own sessions. A credential that cannot read finds only its
-        own owner's sessions here (404 for anyone else's), so it learns nothing of others';
-        its answer is that session's metadata, as for every caller. A service token that only
-        writes may not change visibility (403): its source's setting decides it. An org-key
-        caller cannot change a session whose owner was verified (X5.12). A change
-        appends a
-        `visibility_changed` entry to the change feed; setting what it already is writes
-        nothing. It works on a stub (F3.4) too, for its owner or an admin: the session's
-        first trace then has that visibility.
+        The session's owner or an admin can change its visibility (X5.10). The credential must be
+        able to write or read sessions, so the owner's device token (`sessions:write`) can share and
+        unshare the owner's sessions.
+
+        - A credential that can't read finds only its own owner's sessions here. Anyone else's are
+          `404`, so it learns nothing about them.
+        - A service token that only writes gets `403`, because its source's setting decides the
+          visibility.
+        - With the org key, you can't change a session whose owner signed in (X5.12).
+
+        A change adds a `visibility_changed` entry to the change feed. Setting the value it already
+        has writes nothing. It also works for a session with no trace yet, because model review
+        dropped its first upload (F3.4). The session's first trace then has that visibility.
       requestBody:
         required: true
         content:
@@ -812,23 +857,24 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "502": { $ref: "#/components/responses/StorageError" }
     delete:
-      tags: [sessions]
-      summary: Tombstone the session.
+      tags: [Sessions]
+      summary: Delete a session
       operationId: tombstone
       description: |
-        Remove the session's trace objects, mark its pointer `redacted`, and append a
-        tombstone to the change feed. Irreversible: a later upload of the same session is
-        refused with `422 redacted`. A reader that already copied the trace still has it.
-        Needs `sessions:delete` (X5.3): an admin token; the owner's session token issued in
-        the last 10 minutes; or a static token for its owner. The org key cannot delete. A
-        stub (F3.4) is tombstoned the same way, by its owner or an admin, and `removed` is 0.
+        Removes the session's traces, marks the session `redacted`, and adds a tombstone to the
+        change feed. You can't undo it, and a later upload of the same session is refused with `422
+        redacted`. A reader that already copied the trace still has it.
 
-        With `X-Seshi-Retract` it is a retraction instead (F9.7): the machine that uploaded the
-        session sends the retraction secret whose sha256 it sent as `retract_hash`, with its
-        normal upload credential (`sessions:write`: a device token, or the org key with its
-        username). It acts on the caller's own sessions only (`owner` is ignored; old owner ids
-        that `[auth.owner_aliases]` folds into the caller's count), and the tombstone's reason is
-        `retracted`. The server's `capture.allow_retract` turns it off.
+        Needs `sessions:delete` (X5.3), from an admin token, a session token that the owner got in
+        the last 10 minutes, or a static token for the owner. The org key can't delete. A session
+        with no trace yet (F3.4) is deleted the same way, and `removed` is 0.
+
+        **Take back a session.** With `X-Seshi-Retract`, the machine that uploaded a session can
+        remove it with its ordinary upload credential (F9.7), a device token or the org key with its
+        username. The header holds the retraction secret whose SHA-256 the upload sent as
+        `retract_hash`. This works only on your own sessions, including those under old owner IDs
+        that `[auth.owner_aliases]` joins to yours, and ignores `owner`. The tombstone's reason is
+        `retracted`. The server's `capture.allow_retract` can turn it off.
       parameters:
         - name: X-Seshi-Retract
           in: header
@@ -870,17 +916,21 @@ paths:
       - $ref: "#/components/parameters/session_id"
       - $ref: "#/components/parameters/owner"
     get:
-      tags: [sessions]
-      summary: Part of the session's events, numbered across its traces.
+      tags: [Sessions]
+      summary: Read a session's events
       operationId: getEvents
       description: |
-        Part of the session's events, read from its stored traces (`read_session`). Events are
-        numbered by `seq`: their place in the session's current trace chain (its last whole
-        upload and the continuations after it), from 0 across its traces. A replace starts a
-        new chain, so `seq`s hold while the head does: every answer names it
-        (`session.head`), and `head` refuses a changed session. The session's header gives
-        its agent, repository, times, number of events, models and token totals. Read as the
-        trace routes are: anyone who may read the session.
+        Reads part of a session's events from its stored traces, as the `read_session` tool does.
+        Anyone who may read the session can call it.
+
+        Each event has a number, `seq`, that counts from 0 across the session's current traces: its
+        last whole upload and the parts that came after it. A replaced session starts again from 0,
+        so a `seq` holds only while the session's head stays the same. Every answer names the head
+        in `session.head`. Send it back as `head`, and the server refuses a session that has changed
+        since.
+
+        The header gives the session's agent, repository, times, number of events, models, and token
+        totals.
       parameters:
         - name: from
           in: query
@@ -966,8 +1016,8 @@ paths:
       - $ref: "#/components/parameters/session_id"
       - $ref: "#/components/parameters/owner"
     get:
-      tags: [sessions]
-      summary: The session's trace.
+      tags: [Sessions]
+      summary: Get a session's trace
       operationId: getTrace
       parameters:
         - name: hash
@@ -1013,13 +1063,13 @@ paths:
       - $ref: "#/components/parameters/session_id"
       - $ref: "#/components/parameters/owner"
     get:
-      tags: [sessions]
-      summary: The session's trace as a download.
+      tags: [Sessions]
+      summary: Download a session's trace
       operationId: exportTrace
       description: |
-        The same trace `…/trace` answers, with `Content-Disposition: attachment` and a file
-        name naming the session's format, the session, the trace's hash and the render format
-        (`claude-code-sess1-0123456789ab.letta.json`).
+        Returns the same trace as `…/trace`, with `Content-Disposition: attachment`. The file name
+        gives the session's format, the session, the trace's hash, and the format it is rendered in,
+        such as `claude-code-sess1-0123456789ab.letta.json`.
       parameters:
         - name: hash
           in: query
@@ -1064,20 +1114,24 @@ paths:
 
   /v1/changes:
     get:
-      tags: [changes]
-      summary: An owner's change feed.
+      tags: [Change feed]
+      summary: Read an owner's change feed
       operationId: changes
       description: |
-        One entry per publish, tombstone or visibility change, in key order; keys are
-        time-stamped and unique, so the feed is a listing after a cursor. Stamps come from the
-        clocks of the machines that uploaded, so a consumer re-reads a lag window behind its
-        cursor and dedupes by key. An entry is written before the session changes, so it may
-        name a change not made yet, or one that failed: read the session for what it is now.
-        Another owner's feed shows the entries of sessions the caller may read now (X5.10), and
-        none of a stub's (F3.4). A stub's first trace is its first `published` entry.
+        Returns one entry for each publish, tombstone, or visibility change, in key order. Each key
+        is unique and holds a time, so you follow the feed by listing what comes after a cursor.
 
-        Any credential reads its own owner's feed; another owner's needs `sessions:read`, and a
-        credential without it naming another owner is `403` (X5.10).
+        - The times come from the clocks of the machines that uploaded. Read again from a few
+          minutes before your cursor, and drop the entries whose keys you have seen.
+        - Seshi writes an entry before it changes the session, so an entry can name a change that
+          hasn't happened yet, or one that failed. Read the session to see what it is now.
+
+        Another owner's feed shows only the sessions you may read now (X5.10). A session with no
+        trace yet, because model review dropped its first upload (F3.4), isn't in it. Its first
+        trace is its first `published` entry.
+
+        Any credential can read its own owner's feed. Another owner's needs `sessions:read`, and a
+        credential without it gets `403` (X5.10).
       parameters:
         - $ref: "#/components/parameters/owner"
         - name: after
@@ -1106,29 +1160,25 @@ paths:
 
   /v1/changes/all:
     get:
-      tags: [changes]
-      summary: Every owner's change feed, as one.
+      tags: [Change feed]
+      summary: Read everyone's change feed
       operationId: allChanges
       description: |
-        Every owner's entries in one feed with one cursor, for a reader that reads every
-        session: a service token or an admin. Any other caller is refused (`403`), never
-        served a filtered feed, so a session one may not read never shows up in it.
+        Returns every owner's entries in one feed with one cursor, for a service token or an admin
+        that reads every session. Any other caller gets `403`, never a filtered feed, so a session
+        that someone may not read never appears in one.
 
-        Entries are ordered by stamp, then owner, then key; each names its owner and its key.
-        The feed is read from this instance's search index, which keeps a copy of every
-        owner's feed (so `search.enabled` must be on). It serves only entries stamped no later
-        than `through`: a time up to which every owner's feed had been read, and no later than
-        when the indexer's owner list was taken. An owner that first writes later stamps its
-        entries after that time (up to the skew of its clock, which the lag window below
-        covers), so a cursor does not move past them. The cursor is
-        opaque but names a place in that order, not a row: it survives restarts, rebuilds and
-        a move to another instance.
+        Entries are ordered by time, then owner, then key, and each one names its owner and its key.
+        The feed comes from this instance's search index, so `search.enabled` must be on. It holds
+        only entries up to `through`, a time by which Seshi had read every owner's feed. An owner
+        who first writes later has later entries, apart from differences between clocks, so the
+        cursor doesn't move past them. The cursor is a place in that order, so it still works after
+        a restart, a rebuild, or a move to another instance.
 
-        The feed's contract is the per-owner one: stamps come from the clocks of the machines
-        that wrote, so a consumer re-reads a lag window (`since` a few minutes before the last
-        entry it processed) and dedupes by key. An entry is written before the session
-        changes, so it may name a change not made yet, or one that failed: read the session
-        for what it is now. `tombstone` and `visibility_changed` entries come through like
+        As with one owner's feed, the times come from the machines that wrote. Read again from a few
+        minutes before the last entry you processed, with `since`, and drop the entries whose keys
+        you have seen. Seshi writes an entry before it changes the session, so read the session to
+        see what it is now. The feed holds `tombstone` and `visibility_changed` entries as well as
         `published` ones.
       parameters:
         - name: after
@@ -1180,15 +1230,21 @@ paths:
 
   /v1/tokens:
     post:
-      tags: [tokens]
-      summary: Create a seshi token.
+      tags: [Tokens]
+      summary: Create a token
       operationId: createToken
       description: |
-        Needs `tokens:admin` (X5.9). `org`: an org key (with `auth.org_key.enabled`). `admin`
-        and `device`: a person's token (`owner`); a device token lasts 90 days unless
-        `expires_at` says otherwise. `service`: a service account `svc:<service>` that reads
-        (`["sessions:read", "search"]`, the default) or writes (`["sessions:write"]`, for a
-        configured source's id), never both. The token is shown once; only its hash is stored.
+        Creates one of these tokens (X5.9). Needs `tokens:admin`.
+
+        - `org` is an org key, with `auth.org_key.enabled`.
+        - `admin` and `device` belong to a person, named in `owner`. A device token lasts 90 days
+          unless you set `expires_at`.
+        - `service` is for a service account, `svc:<service>`. It reads (`["sessions:read",
+          "search"]`, the default) or writes (`["sessions:write"]`, for the ID of a configured
+          source), and never both.
+        - `invite` lets one person join, through `POST /v1/auth/invites/redeem`.
+
+        The answer shows the token once. Seshi stores only its hash.
       requestBody:
         required: true
         content:
@@ -1212,10 +1268,12 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "502": { $ref: "#/components/responses/StorageError" }
     get:
-      tags: [tokens]
-      summary: List token records.
+      tags: [Tokens]
+      summary: List tokens
       operationId: listTokens
-      description: Needs `tokens:admin`. Live tokens unless `all=true`; never a hash.
+      description: |
+        Lists the live tokens, or every token with `all=true`. It never returns a hash. Needs
+        `tokens:admin`.
       parameters:
         - name: owner
           in: query
@@ -1246,12 +1304,12 @@ paths:
 
   /v1/tokens/revoke:
     post:
-      tags: [tokens]
-      summary: Revoke every live token of an owner.
+      tags: [Tokens]
+      summary: Revoke an owner's tokens
       operationId: revokeOwnerTokens
       description: |
-        Offboarding (X5.11): every live token of `owner`, or only those of `kind`, is revoked
-        at once. The owner's sessions stay. Needs `tokens:admin`.
+        Revokes every live token that `owner` has, or only those of one `kind`, for example when
+        someone leaves (X5.11). The owner's sessions stay. Needs `tokens:admin`.
       requestBody:
         required: true
         content:
@@ -1286,12 +1344,12 @@ paths:
         required: true
         schema: { type: string }
     delete:
-      tags: [tokens]
-      summary: Revoke one token.
+      tags: [Tokens]
+      summary: Revoke a token
       operationId: revokeToken
       description: |
-        Marks the record revoked (If-Match). It stops working at once on this server and
-        within 30 seconds (the token cache) on any other. Needs `tokens:admin`.
+        Marks the token as revoked. It stops working at once on this server, and within 30 seconds
+        on any other, which is how long servers cache tokens. Needs `tokens:admin`.
       responses:
         "200":
           description: The record, revoked.
@@ -1313,16 +1371,19 @@ paths:
 
   /v1/admin/jobs:
     get:
-      tags: [admin]
-      summary: The worker, its jobs and every source (X7.5).
+      tags: [Admin]
+      summary: Get the worker's status
       operationId: adminJobs
       description: |
-        Whether the worker runs (from `worker/heartbeat.json`): `running`, `stopped` (its
-        heartbeat is older than three intervals), `never`, or `several` when a second worker
-        is running (X7.3). Each job's last run, last error and backlog (checkpoint age,
-        pending markers), and each source's checkpoint, drop and failure record counts and
-        source health over the last 7 days. Any instance answers, worker or not. Needs
-        `sources:admin` (admins).
+        Returns what the worker, its jobs, and every source are doing (X7.5). Any instance can
+        answer, worker or not. Needs `sources:admin`, which admins have.
+
+        - **The worker,** from `worker/heartbeat.json`, is `running`, `stopped` (its heartbeat is
+          older than three intervals), `never`, or `several` when a second worker is running (X7.3).
+        - **Each job** has its last run, its last error, and its backlog, such as the age of its
+          checkpoint and its pending markers.
+        - **Each source** has its checkpoint, its number of drop and failure records, and its health
+          over the last 7 days.
       responses:
         "200":
           description: The status, read now.
@@ -1335,18 +1396,21 @@ paths:
 
   /v1/redaction/rules:
     get:
-      tags: [redaction]
-      summary: The org's redaction rule packs, for redacting before upload (F2.4).
+      tags: [Redaction rules]
+      summary: Get the redaction rules
       operationId: redactionRules
       description: |
-        The operator's rule packs (`[redaction] packs`), as validated data, for a client that
-        applies them before a transcript leaves the machine. The built-in pack is not sent: the
-        client has its own, and compares `rule_set` with the hash of the rule set it builds to
-        tell whether its built-ins are the server's. The server redacts everything it receives
-        whatever the client did. Any signed-in caller, a write-only device token included; the
-        packs may describe what the org considers secret, so they are not public. The `ETag` is
-        the rule-set hash: sent back as `If-None-Match`, it gets 304 until the packs change
-        (they change when the server reloads or restarts with new packs, F1.5).
+        Returns the rule packs in `[redaction] packs`, so a client can apply them before a
+        transcript leaves the machine (F2.4). The server redacts everything it receives, whatever
+        the client did.
+
+        The built-in pack isn't sent, because the client has its own. To tell whether the two match,
+        the client compares `rule_set` with the hash of the rules it builds.
+
+        Any signed-in caller can read this, including a device token that only writes. The packs
+        aren't public, because they can describe what your organization considers secret. The `ETag`
+        is the hash of the rules. Send it back as `If-None-Match` to get `304` until the packs
+        change, which happens when the server reloads or restarts with new ones (F1.5).
       parameters:
         - name: If-None-Match
           in: header
@@ -1369,29 +1433,30 @@ paths:
 
   /v1/capture/rules:
     get:
-      tags: [capture]
-      summary: The org's capture rules, which laptops apply before upload.
+      tags: [Capture rules]
+      summary: Get the capture rules
       operationId: captureRules
       description: |
-        The org's exclude list (`[capture] exclude` in the server's config, every file's
-        entries, drop-ins in `seshi.d/` included), as written, with blank entries and `#`
-        comments left out and any credential in an entry masked
-        (`https://***@github.com/acme/app`), which names the same repository. A laptop's
-        uploader fetches it, keeps it with its `ETag`, and applies it together with its own
-        `capture.exclude`: a session in a listed repository or folder is never uploaded. Until a
-        laptop holds a copy from this server, its uploads to this server wait; a later fetch
-        that fails keeps the copy in use. The server applies the repository entries itself to
-        its own sources (a Cursor Cloud agent in a listed repository is never read). A reload
-        (`POST /v1/admin/reload`) changes the list at once. Any signed-in caller, a write-only
-        device token included. The `ETag` is a hash of the document: sent back as
-        `If-None-Match`, it gets 304 until the list changes. A server older than this route
-        answers 404: a laptop then applies only its own list.
+        Returns the lists of repositories and folders that your organization keeps out of Seshi, or
+        stores without tool calls.
 
-        With it, the org's tool-call redaction list (`[capture] redact_tool_calls`), the same
-        way: a laptop uploads a session in a listed repository or folder with every tool call's
-        input and output replaced by `[redacted:tool-call]`, and the server redacts the records
-        of its own sources' sessions and of any upload whose `repo` an entry names. A server
-        older than that list leaves it out.
+        - **`exclude`** holds the entries of `[capture] exclude` from every config file, including
+          drop-ins, without blank entries and `#` comments. A laptop applies it together with its
+          own `capture.exclude`, and never uploads a session from a place on either list. The server
+          applies the repository entries to its own sources, so it never reads a Cursor Cloud agent
+          that ran in a listed repository.
+        - **`redact_tool_calls`** holds `[capture] redact_tool_calls` in the same way. A laptop
+          replaces the input and output of every tool call with `[redacted:tool-call]`. The server
+          does this for its own sources, and for any upload whose `repo` is on the list. A server
+          older than this list leaves it out.
+
+        A laptop keeps its copy with the `ETag`. Until it has one from this server, its uploads to
+        this server wait. If a later request fails, it keeps the copy it has. A reload (`POST
+        /v1/admin/reload`) changes the lists at once.
+
+        Any signed-in caller can read this, including a device token that only writes. The `ETag` is
+        a hash of the document. Send it back as `If-None-Match` to get `304` until a list changes. A
+        server older than this route answers `404`, and a laptop then applies only its own lists.
       parameters:
         - name: If-None-Match
           in: header
@@ -1418,18 +1483,24 @@ paths:
       - $ref: "#/components/parameters/session_id"
       - $ref: "#/components/parameters/owner"
     get:
-      tags: [sessions]
-      summary: What model review decided for each stored write of the session (F3.8).
+      tags: [Sessions]
+      summary: List a session's model reviews
       operationId: sessionReviews
       description: |
-        One entry per write that model review saw and that was stored, in order
-        (`review/<n>.json`). Admins get the whole audit record: the policy and its hash, both
-        models, the findings by record, field and category (never the text), and why review
-        was skipped. Anyone else who may read the session gets only `n`, `at`, `content_hash`
-        and `decision` (`allow`, `redact` or `skipped`). Writes no policy covered have no
-        entry. Envelopes review dropped left nothing in the session (a dropped first upload
-        only a stub, which is `404` here); they are drop records (`seshi sync dropped`). Its
-        own sessions' any credential reads; another owner's need `sessions:read` (X5.10).
+        Returns one entry for each write that model review checked and Seshi stored, in order
+        (F3.8). They are the `review/<n>.json` objects.
+
+        - **Admins** get the whole record: the policy and its hash, both models, the findings by
+          record, field, and category (never the text), and why a review was skipped.
+        - **Anyone else who may read the session** gets only `n`, `at`, `content_hash`, and
+          `decision` (`allow`, `redact`, or `skipped`).
+
+        A write that no policy covered has no entry. An upload that review dropped leaves nothing in
+        the session, so look for it in the drop records with `seshi sync dropped`. If review dropped
+        the first upload, this answers `404`.
+
+        Any credential can read this for its own sessions. Another owner's need `sessions:read`
+        (X5.10).
       responses:
         "200":
           description: The decisions, oldest first.
@@ -1442,31 +1513,33 @@ paths:
 
   /otlp/v1/traces:
     post:
-      tags: [otlp]
-      summary: OTLP/HTTP trace ingest (F4).
+      tags: [OpenTelemetry]
+      summary: Receive OpenTelemetry traces
       operationId: otlpTraces
       description: |
-        Where an OTLP exporter, such as a Claude Console destination, sends spans: its endpoint
-        is `https://<seshi>/otlp` and it appends `/v1/traces` (OTLP's own version, outside
-        seshi's `/v1`, F4.1). The body is an `ExportTraceServiceRequest` as protobuf
-        (`application/x-protobuf`, what the Console sends) or in OTLP's JSON mapping
-        (`application/json`), optionally `Content-Encoding: gzip`; the answer is in the same
+        An OTLP/HTTP exporter, such as a destination in Claude Console, sends spans here. Give it
+        the endpoint `https://<seshi>/otlp`, and it adds `/v1/traces` itself (F4.1). The body is an
+        `ExportTraceServiceRequest` in protobuf (`application/x-protobuf`, which the Console sends)
+        or in OTLP's JSON (`application/json`), with or without gzip. The answer uses the same
         encoding.
 
-        The caller is the destination: a service token for an `otlp` source in `[[sources]]`
-        with scope `sessions:write` (`POST /v1/tokens {kind: service, service: <source id>,
-        scopes: [sessions:write]}`, F4.2). Its sessions belong to `svc:<source id>` and take
-        the source's visibility. Spans are grouped into sessions by `anthropic.session.id`,
-        else `gen_ai.conversation.id`, else the trace id (F4.3), normalized and redacted on
-        arrival into the span store, and answered once stored (X4.4); the session is
-        assembled and published once its spans have been quiet for the source's
-        `quiet_period`, or shortly after a final span (F4.4). A span sent twice is kept once.
+        **Credential.** Use a service token for an `otlp` source in `[[sources]]`, with the scope
+        `sessions:write`. Create it with `POST /v1/tokens {kind: service, service: <source id>,
+        scopes: [sessions:write]}` (F4.2). The sessions belong to `svc:<source id>` and take the
+        source's visibility.
 
-        A batch where no span carries prompt or response content (a destination in
-        "Metadata only" mode) is answered `200` with `partial_success` rejecting every span and
-        a message saying to switch the destination to full content; nothing is stored (F4.5).
-        Spans that cannot be read (no valid ids or start time) are rejected the same way while
-        the rest are stored. Errors are a `google.rpc.Status` (`code`, `message`).
+        **Sessions.** Seshi groups spans by `anthropic.session.id`, then by
+        `gen_ai.conversation.id`, then by the trace ID (F4.3). It normalizes and redacts them as
+        they arrive, and answers once they are stored (X4.4). It builds and publishes the session
+        after the spans have been quiet for the source's `quiet_period`, or shortly after a final
+        span (F4.4). It keeps a span that arrives twice only once.
+
+        **Rejected spans.** If no span in a batch has prompt or response content, as with a
+        destination set to "Metadata only", the answer is `200` with a `partial_success` that
+        rejects every span and says to switch the destination to full content. Seshi stores nothing
+        from that batch (F4.5). It rejects spans it can't read, without valid IDs or a start time,
+        in the same way and stores the rest. Errors are a `google.rpc.Status` with `code` and
+        `message`.
       security:
         - bearer: []
       requestBody:
@@ -1544,28 +1617,28 @@ paths:
 
   /otlp/v1/logs:
     post:
-      tags: [otlp]
-      summary: OTLP/HTTP log ingest, for Claude Code's events (F4).
+      tags: [OpenTelemetry]
+      summary: Receive OpenTelemetry logs
       operationId: otlpLogs
       description: |
-        Where an OTLP exporter sends log records, such as Claude Code's events
-        (`OTEL_LOGS_EXPORTER=otlp`): its endpoint is `https://<seshi>/otlp` and it appends
-        `/v1/logs`. The body is an `ExportLogsServiceRequest`, as protobuf or in OTLP's JSON
-        mapping, optionally gzipped; the answer is in the same encoding. Credential, source,
-        caps and busy answers are those of `POST /otlp/v1/traces`.
+        An OTLP exporter sends log records here, such as Claude Code's events with
+        `OTEL_LOGS_EXPORTER=otlp`. Give it the endpoint `https://<seshi>/otlp`, and it adds
+        `/v1/logs` itself. The body is an `ExportLogsServiceRequest` in protobuf or in OTLP's JSON,
+        with or without gzip. The answer uses the same encoding. The credential, the source, the
+        limits, and the answers from a busy server are the same as for `POST /otlp/v1/traces`.
 
-        Each log record is read as a span with no duration, named by its event name
-        (`eventName`, else a string body, else the `event.name` attribute), at its time, and then
-        takes the same road as spans: grouped into sessions (Claude Code's `session.id` for its
-        `claude_code.*` events), normalized, redacted and stored, and published once quiet. A
-        record joined to a trace becomes a child of that span, so Claude Code's events and its
-        traces are one session. A record sent twice is kept once.
+        Seshi reads each record as a span with no duration, at the record's time. Its name is the
+        event's name (`eventName`, then a string body, then the `event.name` attribute). From there
+        it is treated like any span: grouped into a session, normalized, redacted, stored, and
+        published once the session is quiet. Claude Code's `claude_code.*` events are grouped by
+        `session.id`. A record that belongs to a trace becomes a child of that span, so Claude
+        Code's events and traces make one session. Seshi keeps a record that arrives twice only
+        once.
 
-        A batch with no prompt or response content is refused as metadata-only (F4.5) when one
-        of its records says its content was withheld (Claude Code's `<REDACTED>` prompt or
-        reply); a batch of Claude Code events with no content otherwise (its API requests and
-        tool results, whose prompt came in an earlier batch) is taken. Records with no time are
-        rejected while the rest are stored.
+        Seshi refuses a batch with no prompt or response content if one of its records says the
+        content was withheld, such as Claude Code's `<REDACTED>` prompt or reply (F4.5). It accepts
+        other batches of Claude Code events with no content, such as API requests and tool results
+        whose prompt came in an earlier batch. It rejects records with no time and stores the rest.
       security:
         - bearer: []
       requestBody:
@@ -1634,16 +1707,15 @@ paths:
 
   /otlp/v1/metrics:
     post:
-      tags: [otlp]
-      summary: OTLP/HTTP metrics, acknowledged and dropped (F4).
+      tags: [OpenTelemetry]
+      summary: Acknowledge OpenTelemetry metrics
       operationId: otlpMetrics
       description: |
-        Answers an exporter that sends every signal to `https://<seshi>/otlp`, such as Claude
-        Code with `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_METRICS_EXPORTER=otlp`, so it neither
-        retries nor reports failures. The body is not read and nothing is stored: seshi keeps
-        sessions, and what Claude Code's counters count (tokens, cost, sessions, lines) its
-        events report per request. The credential and source are checked as for
-        `POST /otlp/v1/traces`.
+        Seshi accepts metrics and doesn't store them, so an exporter that sends every signal to
+        `https://<seshi>/otlp` doesn't retry or report failures. Claude Code does this with
+        `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_METRICS_EXPORTER=otlp`. Seshi doesn't read the body.
+        Claude Code's events already report what its counters count, such as tokens and cost, for
+        each request. The credential and source are checked as for `POST /otlp/v1/traces`.
       security:
         - bearer: []
       requestBody:
@@ -1679,34 +1751,34 @@ paths:
 
   /v1/search:
     get:
-      tags: [search]
-      summary: Keyword search over the sessions the caller may read (F10).
+      tags: [Search]
+      summary: Search sessions
       operationId: search
       description: |
-        Finds sessions by what was said and done in them: prompts, assistant text, and tool
-        calls (names and inputs, so file paths and commands) by default (`search.events`).
-        Each result is a session with its best matching records, each with the trace and
-        event it is in (`GET …/trace?hash=` holds it at `events[event_index]`) and a short
-        snippet with the matched words' offsets.
+        Finds sessions by what was said and done in them. By default that is prompts, the
+        assistant's text, and tool calls, with their names and inputs, so you can search for file
+        paths and commands (`search.events`). Each result is a session with its best matching
+        records. Each record names its trace and event, so you can find it at `events[event_index]`
+        in `GET …/trace?hash=`, and comes with a short snippet and the positions of the matched
+        words.
 
-        With the `search` scope, a member finds their own sessions and those visible to the
-        org; admins and services that read find everything (X5.10). Without it (a device token,
-        a service that only writes), a credential finds only its own owner's sessions: the
-        server sets `owner` to the credential's own, and `owner` naming anyone else is `403`.
-        The server adds that filter from the credential; no parameter widens it (F10.4), and
-        every result is checked against the session's current visibility before it is
-        returned.
+        **What you can find.** With the `search` scope, a member finds their own sessions and those
+        the organization can see. Admins and services that read find everything (X5.10). Without the
+        scope, a credential such as a device token finds only its own owner's sessions, and naming
+        anyone else in `owner` is `403`. The server applies this from the credential, and no
+        parameter widens it (F10.4). It also checks each result against the session's current
+        visibility before it returns it.
 
-        Every instance that serves search keeps its own index, built from the change feed
-        (F10.2, F10.3), so a session appears within the indexer's interval of being stored.
-        On a new or wiped instance a search waits for the index to catch up, up to
-        `search.ready_wait` (30 s by default, at most 1 minute), and is answered then. It is
-        answered `503 index_building` if the index has not caught up by its deadline, or at
-        once if 16 requests are already waiting.
+        **New sessions.** Each instance keeps its own index and builds it from the change feed
+        (F10.2, F10.3), so a session appears soon after it is stored. On a new or wiped instance, a
+        search waits for the index to catch up, for up to `search.ready_wait` (30 seconds by
+        default, at most 1 minute). The answer is `503 index_building` if the index isn't ready by
+        then, or at once if 16 requests are already waiting.
 
-        `q` takes words (all must appear in one record), `"a phrase"`, `word*` (a prefix), `a OR b`, and
-        `-word` or `NOT word` (excluded). Case and accents are ignored; punctuation separates
-        words, so `src/app.ts` matches those words in that order.
+        **The query.** `q` takes words, which must all appear in one record, `"a phrase"`, `word*`
+        for a prefix, `a OR b`, and `-word` or `NOT word` to leave something out. Case and accents
+        don't matter. Punctuation separates words, so `src/app.ts` matches those words in that
+        order.
       parameters:
         - name: q
           in: query
@@ -1835,16 +1907,18 @@ paths:
 
   /v1/search/sessions:
     get:
-      tags: [search]
-      summary: Sessions by who, where and when, with no search words (`list_sessions`).
+      tags: [Search]
+      summary: List recent sessions
       operationId: searchSessions
       description: |
-        The sessions the caller may read that overlap a window (the last 7 days by default),
-        newest first by `updated_at`, from the search index's sessions. Who may see what is as
-        for `GET /v1/search`, and each session is checked against its current metadata before
-        it is returned. A session overlaps the window when it started (its earliest event, or
-        its last update) at or before `until` and ended (its latest event, or its last update)
-        at or after `since`.
+        Lists the sessions you may read that overlap a period, newest first by `updated_at`, without
+        any search words. The period is the last 7 days by default. The `list_sessions` tool does
+        the same. What you can find is the same as for `GET /v1/search`, and the server checks each
+        session against its current metadata before it returns it.
+
+        A session overlaps the period if it started at or before `until` and ended at or after
+        `since`. It starts at its earliest event and ends at its latest, or at its last update if it
+        has no times.
       parameters:
         - name: owner
           in: query
@@ -1933,32 +2007,37 @@ paths:
 
   /v1/sql:
     post:
-      tags: [sql]
-      summary: One read-only SELECT over sessions, events and llm_calls.
+      tags: [SQL]
+      summary: Run a SQL query
       operationId: sql
       description: |
-        Runs one statement over three views of the search index: `sessions`, `events` and
-        `llm_calls` (`GET /v1/sql/schema` gives their columns), in a worker process. On a
-        SQLite index it runs in SQLite itself, in the SQLite dialect, over the index file; on a
-        LanceDB index it runs in DuckDB, in DuckDB's dialect, over the Lance tables, on the
-        `seshi-server-sql` build only. Needs the `sql` scope: admins have it and service tokens
-        can be given it; members do not get it (on SQLite, never).
+        Runs one read-only statement over three views of the search index, `sessions`, `events`, and
+        `llm_calls`. `GET /v1/sql/schema` gives their columns. Needs the `sql` scope, which admins
+        have and service tokens can be given. Members don't get it unless the server allows it, and
+        never on SQLite.
 
-        The views are built for each statement from the caller and the window, never from the
-        statement: sessions overlapping `[since, until)` (the last 30 days by default, at most
-        400), not removed, and for a member their own and the org's. The statement must be one
-        `SELECT` (set operations, CTEs, subqueries and `VALUES` too) that reads only the three
-        views and CTEs, calls only allowed functions and is at most 16 KiB; everything else is
-        refused before it runs, with where (`at`). A statement runs at most 15 s and returns at
-        most 1,000 rows and 1 MB of them (`truncated`, and which cut it in `truncated_by`).
+        - With a **SQLite index**, the query runs in SQLite, in SQLite's dialect.
+        - With a **LanceDB index**, it runs in DuckDB, in DuckDB's dialect, and needs the
+          `seshi-server-sql` build.
 
-        A service token may send `as`, an owner (resolved through `auth.owner_aliases`): the
-        views then hold what that owner may read, their own sessions and the org's, never
-        another owner's private ones, or with `own_only` their own only. The answer's `scope`
-        says `as`, `by` (the service) and `own_only`, and each owner `as` names has their own
-        `per_caller` allowance. Any other credential sending `as` is refused (403). `as` needs a
-        LanceDB index whose sql workers hold a read-only credential (`[search.sql.storage]`), or
-        a folder index; elsewhere it answers 501.
+        **What you can read.** Seshi builds the views for each query from the caller and the period,
+        never from the query. They hold the sessions that overlap `[since, until)` and weren't
+        removed. The period is the last 30 days by default and at most 400 days. A member sees their
+        own sessions and the organization's.
+
+        **Limits.** The query must be one `SELECT` of at most 16 KiB. Set operations, CTEs,
+        subqueries, and `VALUES` are fine. It can read only the three views and its own CTEs, and
+        call only allowed functions. Seshi refuses anything else before it runs, and `at` says where
+        the problem is. A query runs for at most 15 seconds and returns at most 1,000 rows and 1 MB.
+        If one of those cuts the answer, `truncated` is `true` and `truncated_by` says which.
+
+        **Query as someone else.** A service token can send `as` with an owner (through
+        `auth.owner_aliases`). The views then hold what that person may read, their own sessions and
+        the organization's, and never another owner's private ones. With `own_only`, they hold only
+        that person's own. The answer's `scope` gives `as`, `by` (the service), and `own_only`, and
+        each owner has their own `per_caller` allowance. Any other credential that sends `as` gets
+        `403`. This needs a LanceDB index whose SQL workers hold a read-only credential
+        (`[search.sql.storage]`), or an index in a folder. Elsewhere it answers `501`.
       requestBody:
         required: true
         content:
@@ -2037,14 +2116,15 @@ paths:
 
   /v1/sql/schema:
     get:
-      tags: [sql]
-      summary: What a sql statement may read here, in this server's dialect.
+      tags: [SQL]
+      summary: Get the SQL schema
       operationId: sqlSchema
       description: |
-        The dialect, a line on how to write it, the three views' DDL with each column's type
-        and comment, examples, the limits, and the scope and window a statement would be
-        answered under. Needs the `sql` scope; a client can call it to learn whether this
-        server answers `sql` for this credential. `as` and `own_only` are as for `POST /v1/sql`.
+        Returns what a query may read on this server: the dialect and a line on how to write it, the
+        three views with each column's type and comment, examples, the limits, and the scope and
+        period that a query would run with. Needs the `sql` scope, so a client can also call it to
+        learn whether this credential can run SQL here. `as` and `own_only` work as in `POST
+        /v1/sql`.
       parameters:
         - name: since
           in: query
@@ -2101,13 +2181,14 @@ paths:
 
   /v1/admin/sources:
     get:
-      tags: [admin]
-      summary: Every configured source and `upload` (X4.8, X6.4).
+      tags: [Admin]
+      summary: List sources
       operationId: adminSources
       description: |
-        Each source's checkpoint, drop and failure record counts, and source health summed
-        over the last `days` days. `seshi sync status` reads it from a machine without the
-        server's config. Needs `sources:admin` (admins).
+        Returns every configured source, and `upload`, with its checkpoint, its number of drop and
+        failure records, and its health over the last `days` days (X4.8, X6.4). `seshi sync status`
+        reads it from a machine that doesn't have the server's config. Needs `sources:admin`, which
+        admins have.
       parameters:
         - $ref: "#/components/parameters/days"
       responses:
@@ -2129,13 +2210,14 @@ paths:
 
   /v1/admin/sources/{id}:
     get:
-      tags: [admin]
-      summary: One source's checkpoint, record counts and health.
+      tags: [Admin]
+      summary: Get a source
       operationId: adminSource
       description: |
-        Needs `sources:admin`. `upload` is the source of hooks and `seshi upload`. `managed`
-        says where the source is set; a source stored in the bucket also gives its settings
-        (each secret as a `SecretView`) and its `ETag`, in the header and the body.
+        Returns one source's checkpoint, record counts, and health. `upload` is the source for hooks
+        and `seshi upload`. `managed` says where the source is set. A source stored in the bucket
+        also gives its settings, with each secret as a `SecretView`, and its `ETag`, in the header
+        and in the body. Needs `sources:admin`.
       parameters:
         - $ref: "#/components/parameters/source_id"
         - $ref: "#/components/parameters/days"
@@ -2159,18 +2241,25 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "502": { $ref: "#/components/responses/StorageError" }
     put:
-      tags: [admin]
-      summary: Store a source in the bucket (runtime_config = store).
+      tags: [Admin]
+      summary: Create or update a source
       operationId: putAdminSource
       description: |
-        The body is the source's settings as in `[[sources]]` (`id` may be left out). Secrets
-        sent as values are sealed under `secrets.key_id` and never returned; one left out
-        keeps its sealed value when the type stays the same; `{ env = … }` and `{ file = … }`
-        are refused, since they would read the server's own environment and files. The source is merged under the files
-        and checked as a reload would check it before it is written (422 with
-        `error.problems`), then applied here at once and on the other instances within
-        `server.config_poll`. A source in the server's files cannot be written here (409
-        `file_owned`). 201 when it was created. Needs `sources:admin`.
+        Stores a source in the bucket, on a server with `runtime_config = "store"`. The body holds
+        the settings as in `[[sources]]`, and `id` is optional. Needs `sources:admin`.
+
+        - **Secrets** that you send as values are sealed under `secrets.key_id` and never returned.
+          If you leave one out, it keeps its sealed value as long as the type stays the same. `{ env
+          = … }` and `{ file = … }` are refused, because they would read the server's own
+          environment and files.
+        - **Checks** come first. Seshi merges the source under the server's files and checks it as a
+          reload would. If something is wrong, the answer is `422` with `error.problems`, and
+          nothing is written.
+        - **The change applies** at once on this instance, and within `server.config_poll` on the
+          others.
+
+        You can't change a source that is set in the server's files (`409 file_owned`). The answer
+        is `201` for a new source.
       parameters:
         - $ref: "#/components/parameters/source_id"
         - $ref: "#/components/parameters/if_match"
@@ -2203,14 +2292,14 @@ paths:
         "422": { $ref: "#/components/responses/RuntimeInvalid" }
         "502": { $ref: "#/components/responses/StorageError" }
     delete:
-      tags: [admin]
-      summary: Remove a source stored in the bucket.
+      tags: [Admin]
+      summary: Delete a source
       operationId: deleteAdminSource
       description: |
-        Stops it here at once and on the other instances within `server.config_poll`. Its
-        sessions, checkpoint and records stay. Refused while a review policy names it (409
-        `in_use`), and for a source in the server's files (409 `file_owned`). Needs
-        `sources:admin`.
+        Removes a source that is stored in the bucket. It stops at once on this instance, and within
+        `server.config_poll` on the others. Its sessions, checkpoint, and records stay. Seshi
+        refuses while a review policy names the source (`409 in_use`), and for a source in the
+        server's files (`409 file_owned`). Needs `sources:admin`.
       parameters:
         - $ref: "#/components/parameters/source_id"
         - $ref: "#/components/parameters/if_match"
@@ -2240,15 +2329,18 @@ paths:
 
   /v1/admin/sources/{id}/{kind}:
     get:
-      tags: [admin]
-      summary: A source's failure or drop records, oldest first (X6.4).
+      tags: [Admin]
+      summary: List a source's failed or dropped sessions
       operationId: adminSourceRecords
       description: |
-        One record per envelope that was not stored: `failed` for a permanent pipeline
-        failure (X4.8), `dropped` for a model review drop (F3.4). Each says when, which
-        session and idempotency key, and why; never the content. A source no longer in
-        `[[sources]]` keeps its records until retention prunes them, so they can be read.
-        `seshi sync failed|dropped` reads it. Needs `sources:admin`.
+        Returns one record for each upload that wasn't stored, oldest first (X6.4): `failed` for a
+        permanent failure (X4.8), or `dropped` when model review dropped it (F3.4). Each record says
+        when it happened, which session and idempotency key it was, and why. It never holds the
+        content.
+
+        A source that is no longer in `[[sources]]` keeps its records until they expire, so you can
+        still read them. `seshi sync failed` and `seshi sync dropped` read this. Needs
+        `sources:admin`.
       parameters:
         - $ref: "#/components/parameters/source_id"
         - name: kind
@@ -2289,17 +2381,21 @@ paths:
 
   /v1/admin/config:
     get:
-      tags: [admin]
-      summary: The runtime config in the bucket, and which instances run it.
+      tags: [Admin]
+      summary: Get the shared config
       operationId: adminConfig
       description: |
-        With `server.runtime_config = store` (docs/config.md, "Runtime config in the bucket"):
-        the bucket's runtime config version, the one this instance runs, each live instance
-        and whether it runs the bucket's version, `config/seshi.toml` as stored (its `ETag` in
-        the header) and the other files under `config/`, the settings the server's files set
-        (locked against changes here), and the data policy now in effect. On a file-only
-        server, `runtime_config` is `file` and only `effective` is given. Needs
-        `sources:admin`.
+        With `server.runtime_config = "store"`, returns:
+
+        - the version of the config in the bucket, and the one this instance runs
+        - each live instance, and whether it runs the bucket's version
+        - `config/seshi.toml` as stored, with its `ETag` in the header, and the other files under
+          `config/`
+        - the settings that the server's own files set, which you can't change here
+        - the data policy in effect now
+
+        On a server that reads its config only from files, `runtime_config` is `file` and only
+        `effective` is given. Needs `sources:admin`.
       parameters:
         - name: wait
           in: query
@@ -2323,18 +2419,23 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "502": { $ref: "#/components/responses/StorageError" }
     patch:
-      tags: [admin]
-      summary: Change data-policy settings in the bucket's config/seshi.toml.
+      tags: [Admin]
+      summary: Change shared settings
       operationId: patchAdminConfig
       description: |
-        `set` maps dotted paths under the runtime sections (`default_visibility`, `filter`,
-        `redaction`, `review`, `records`, `capture`) to values; `unset` removes paths. A
-        setting the server's files set is locked (409 `locked`); a list adds to the files'
-        entries. The result is merged under the files and checked as a reload would check it
-        before it is written (422 with `error.problems`), then written with the condition
-        given and applied on this instance at once; the others apply it within
-        `server.config_poll`. Review keys must be `{ env = "NAME" }` references. The file is
-        rewritten, so comments in it are not kept. Needs `sources:admin`.
+        Changes data settings in the bucket's `config/seshi.toml`. `set` maps dotted paths to
+        values, and `unset` removes paths. The paths can be under `default_visibility`, `filter`,
+        `redaction`, `review`, `records`, and `capture`. Needs `sources:admin`.
+
+        - You can't change a setting that the server's files set (`409 locked`). A list adds to the
+          entries in the files.
+        - Seshi merges the result under the files and checks it as a reload would. If something is
+          wrong, the answer is `422` with `error.problems`, and nothing is written.
+        - The change applies at once on this instance, and within `server.config_poll` on the
+          others.
+        - Refer to a review key as `{ env = "NAME" }` or `{ stored = "<name>" }`. The key itself is
+          refused.
+        - Seshi rewrites the file, so it loses any comments.
       parameters:
         - $ref: "#/components/parameters/if_match"
         - $ref: "#/components/parameters/if_none_match"
@@ -2377,13 +2478,14 @@ paths:
         description: A file under `config/` (`packs/org.json`), percent-encoded; not `seshi.toml`.
         schema: { type: string, minLength: 1 }
     put:
-      tags: [admin]
-      summary: Write a file under config/ (a rule pack, a review prompt).
+      tags: [Admin]
+      summary: Upload a rule pack or prompt
       operationId: putAdminConfigFile
       description: |
-        The body is the file. A pack under `packs/` is compiled and its test strings run;
-        when `config/seshi.toml` names the file, the result is also checked as a reload would
-        check it. Both before it is written; then applied here at once. Needs `sources:admin`.
+        Writes a file under `config/`, such as a rule pack or a review prompt. The body is the file.
+        Before it writes anything, Seshi compiles a pack under `packs/` and runs its test strings.
+        If `config/seshi.toml` names the file, Seshi also checks the whole config as a reload would.
+        The change then applies at once on this instance. Needs `sources:admin`.
       parameters:
         - $ref: "#/components/parameters/if_match"
         - $ref: "#/components/parameters/if_none_match"
@@ -2407,12 +2509,13 @@ paths:
         "422": { $ref: "#/components/responses/RuntimeInvalid" }
         "502": { $ref: "#/components/responses/StorageError" }
     delete:
-      tags: [admin]
-      summary: Remove a file under config/.
+      tags: [Admin]
+      summary: Delete a rule pack or prompt
       operationId: deleteAdminConfigFile
       description: |
-        Refused (409 `in_use`, with `error.problems`) while the config needs it: the config
-        without it is checked as a reload would check it. Needs `sources:admin`.
+        Removes a file under `config/`. Seshi first checks the config without the file, as a reload
+        would, and refuses while the config still needs it (`409 in_use`, with `error.problems`).
+        Needs `sources:admin`.
       parameters:
         - $ref: "#/components/parameters/if_match"
       responses:
@@ -2434,13 +2537,14 @@ paths:
 
   /v1/admin/review/keys:
     get:
-      tags: [admin]
-      summary: The review keys stored in the bucket (runtime_config = store), never their values.
+      tags: [Admin]
+      summary: List review keys
       operationId: adminReviewKeys
       description: |
-        Each key a review policy can name with `api_key = { stored = "<name>" }`: its
-        fingerprint, the sealing key it was sealed with, when it was set, and the policies of
-        the running config that read it. Needs `sources:admin`.
+        Lists the provider keys stored in the bucket, never their values. A review policy names one
+        with `api_key = { stored = "<name>" }`. Each key gives its fingerprint, the key it was
+        sealed with, when it was set, and which policies in the running config read it. Needs
+        `sources:admin`.
       responses:
         "200":
           description: The stored keys, by name.
@@ -2459,16 +2563,19 @@ paths:
         description: Lowercase letters, digits and dashes, up to 63 characters.
         schema: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
     put:
-      tags: [admin]
-      summary: Store a review key in the bucket, sealed (runtime_config = store).
+      tags: [Admin]
+      summary: Create or replace a review key
       operationId: putAdminReviewKey
       description: |
-        A provider key for model review, for a server whose admin cannot set its environment:
-        a policy in the bucket's `config/seshi.toml` names it with
-        `api_key = { stored = "<name>" }`. The value is sealed under `secrets.key_id`, bound to
-        the name, and never returned. Replacing one is checked as a reload would check it, so
-        the policies that read it must still load (422 with `error.problems`). 201 when it was
-        created. Needs `sources:admin`.
+        Stores a provider key for model review in the bucket, for when an admin can't set the
+        server's environment. The server needs `runtime_config = "store"`. A policy in the bucket's
+        `config/seshi.toml` names the key with `api_key = { stored = "<name>" }`. Needs
+        `sources:admin`.
+
+        Seshi seals the value under `secrets.key_id`, ties it to the name, and never returns it.
+        When you replace a key, Seshi checks the config as a reload would, so the policies that read
+        the key must still load. If they don't, the answer is `422` with `error.problems`. The
+        answer is `201` for a new key.
       parameters:
         - $ref: "#/components/parameters/if_match"
         - $ref: "#/components/parameters/if_none_match"
@@ -2504,11 +2611,12 @@ paths:
         "422": { $ref: "#/components/responses/RuntimeInvalid" }
         "502": { $ref: "#/components/responses/StorageError" }
     delete:
-      tags: [admin]
-      summary: Remove a stored review key.
+      tags: [Admin]
+      summary: Delete a review key
       operationId: deleteAdminReviewKey
       description: |
-        Refused (409 `in_use`) while a review policy names it. Needs `sources:admin`.
+        Removes a stored review key. Seshi refuses while a review policy names it (`409 in_use`).
+        Needs `sources:admin`.
       parameters:
         - $ref: "#/components/parameters/if_match"
       responses:
@@ -2537,13 +2645,13 @@ paths:
 
   /v1/admin/secrets/reseal:
     post:
-      tags: [admin]
-      summary: Seal every stored source's secrets again with the current key.
+      tags: [Admin]
+      summary: Seal secrets with a new key
       operationId: resealSecrets
       description: |
-        After `secrets.key_id` names a new key: each stored source and review key sealed with
-        another key is rewritten (each with `If-Match`; one changed meanwhile is skipped and named in
-        `changed`). Run it, then remove the old key. Needs `sources:admin`.
+        After you point `secrets.key_id` at a new key, this seals every stored source's secrets and
+        every review key again with it. If one of them changes while this runs, Seshi skips it and
+        names it in `changed`. When this is done, remove the old key. Needs `sources:admin`.
       responses:
         "200":
           description: What was resealed.
@@ -2558,16 +2666,18 @@ paths:
 
   /v1/admin/reload:
     get:
-      tags: [admin]
-      summary: The running config's generation and hash, and the last reload (F1.5).
+      tags: [Admin]
+      summary: Get the running config's status
       operationId: adminReloadStatus
       description: |
-        Which config is running: its `generation` (1 at start-up, one more for each reload that
-        changed something), a hash of it (secrets hashed, never shown), the redaction rule
-        set's hash (the `ETag` of `GET /v1/redaction/rules`), when it was loaded, the settings
-        the files change that wait for a restart, and how the last reload went. A program that
-        writes the config (an admin UI) reads it to confirm a change took effect. Needs
-        `sources:admin` (admins).
+        Tells you which config the server is running and how the last reload went (F1.5), so a
+        program that writes the config can confirm that a change took effect. Needs `sources:admin`,
+        which admins have. The answer gives:
+
+        - `generation`, which starts at 1 and goes up with each reload that changes something
+        - a hash of the config, with secrets hashed and never shown
+        - the hash of the redaction rules, which is the `ETag` of `GET /v1/redaction/rules`
+        - when the config was loaded, and which changed settings wait for a restart
       responses:
         "200":
           description: The status, read now.
@@ -2577,20 +2687,25 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
     post:
-      tags: [admin]
-      summary: Read the config files again and apply them, all or nothing (F1.5).
+      tags: [Admin]
+      summary: Reload the config
       operationId: adminReload
       description: |
-        Does what `SIGHUP` does, and answers with the result. The config file, its drop-ins
-        (`seshi.d/*.toml`), the redaction packs and the review policies' prompt files are read
-        and checked, and the packs compiled, before anything changes; on any error the running config stays and the
-        answer is 422 with the reasons. Then sources are compared by id: an added one starts
-        polling, a removed one stops, a changed one restarts, an unchanged one keeps running.
-        Checkpoints are never reset. New writes redact with the new packs; a write already
-        going finishes with the packs it started with. Settings only a restart applies
-        (`[server]`, `[store]`, `[auth]`, `[limits]`, `[search]`, `[worker]`) keep their
-        running values and are listed in `restart_required`. Reloads run one at a time. The
-        config itself is not sent: the files are the source of truth. Needs `sources:admin`.
+        Reads the config files again and applies all of the changes or none of them, as `SIGHUP`
+        does (F1.5). Needs `sources:admin`.
+
+        First, Seshi reads and checks the config file, its drop-ins (`seshi.d/*.toml`), the
+        redaction packs, and the review prompts. If anything is wrong, the running config stays and
+        the answer is `422` with the reasons.
+
+        Then the changes apply. A source that you added starts polling, one that you removed stops,
+        one that you changed restarts, and the rest keep running. Checkpoints are never reset. New
+        writes use the new rule packs, and a write in progress finishes with the ones it started
+        with.
+
+        Settings in `[server]`, `[store]`, `[auth]`, `[limits]`, `[search]`, and `[worker]` need a
+        restart. They keep their running values, and `restart_required` lists them. Reloads run one
+        at a time. You don't send the config in the request, because Seshi reads it from the files.
       responses:
         "200":
           description: Applied, or nothing changed (`reload.outcome`).

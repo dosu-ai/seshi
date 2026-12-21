@@ -42,7 +42,7 @@ bodies are hand-written from the vendors' documented shapes, not recorded from l
 ## `decision-eval/`: synthetic sets for comparing decision models
 
 Made-up sessions used to evaluate `openrouter-decisions` (raven-1) against other decision models
-(docs/model-review.md). None of it is real.
+(docs/model-review-tuning.md). None of it is real.
 
 - `short.json`: 28 short hard cases (near-miss allows, subtle redacts, drops).
 - `adversarial.json`: 10 cases: split, encoded and argument-borne secrets, prompt injections,

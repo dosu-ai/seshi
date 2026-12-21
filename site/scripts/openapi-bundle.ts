@@ -6,6 +6,9 @@
 // Each schema's $defs become components named after the schema's title ("Common.Timestamp"),
 // since some def names repeat component names (Continuation, Labels). A component that refers to
 // a whole schema file gets that schema's root inlined, keeping the component's own keys.
+//
+// The descriptions name design decisions by ID, such as "(X5.10)". Those help whoever changes the
+// server and mean nothing to a reader of the API reference, so the bundle leaves them out.
 
 import { posix } from "node:path";
 
@@ -21,6 +24,29 @@ function mapRefs(value: Json, ref: (target: string) => string): Json {
   const out: JsonObject = {};
   for (const [key, item] of Object.entries(value)) {
     out[key] = key === "$ref" && typeof item === "string" ? ref(item) : mapRefs(item, ref);
+  }
+  return out;
+}
+
+// Only F and X: the spec's prose also says "(S3, R2)".
+const DECISION = String.raw`[FX]\d+(?:\.\d+)?`;
+const DECISIONS = String.raw`${DECISION}(?:, ${DECISION})*`;
+
+/** Takes "(X5.10)", "(F3.4: why)" and "(why, F3.4)" out of a description. */
+export function withoutDecisionIds(text: string): string {
+  return text
+    .replace(new RegExp(String.raw`\s*\(${DECISIONS}\)`, "g"), "")
+    .replace(new RegExp(String.raw`\(${DECISIONS}: `, "g"), "(")
+    .replace(new RegExp(String.raw`,\s+${DECISIONS}\)`, "g"), ")");
+}
+
+function describe(value: Json): Json {
+  if (Array.isArray(value)) return value.map(describe);
+  if (!isObject(value)) return value;
+  const out: JsonObject = {};
+  for (const [key, item] of Object.entries(value)) {
+    const prose = (key === "description" || key === "summary") && typeof item === "string";
+    out[key] = prose ? withoutDecisionIds(item) : describe(item);
   }
   return out;
 }
@@ -73,5 +99,5 @@ export function bundleOpenAPI(openapi: JsonObject, schemas: Record<string, JsonO
       components.schemas[key] = mapRefs(def, schemaRef(file));
     }
   }
-  return bundled;
+  return describe(bundled) as JsonObject;
 }
