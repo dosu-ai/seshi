@@ -147,14 +147,16 @@ export class S3Store implements Store {
    * `s3:ListBucket` grant does not cover that key: no grant at all, or one whose `s3:prefix`
    * patterns the key does not match (F11; checked on AWS, docs/serverless.md). A listing of
    * exactly that key tells the two apart: when the listing is allowed and finds nothing, the
-   * object is missing; otherwise the 403 stands. */
-  private async missing(key: string): Promise<boolean> {
+   * object is missing; when the listing is denied too, the 403 stands. A listing that fails
+   * any other way (a timeout, a 5xx) says nothing about access, so `what` fails with it. */
+  private async missing(what: string, key: string): Promise<boolean> {
     const full = this.keyOf(key);
     try {
       const listed = await this.client.list({ prefix: full, maxKeys: 1 });
       return !listed.keys.includes(full);
-    } catch {
-      return false;
+    } catch (err) {
+      if (denied(err)) return false;
+      throw storeFailure(`${what} ${key}`, err);
     }
   }
 
@@ -163,7 +165,7 @@ export class S3Store implements Store {
       return await this.client.get(this.keyOf(key));
     } catch (err) {
       if (denied(err)) {
-        if (await this.missing(key)) return null;
+        if (await this.missing("read", key)) return null;
         throw new AccessDenied("read", key, err, this.provider);
       }
       throw storeFailure(`read ${key}`, err);
@@ -200,7 +202,7 @@ export class S3Store implements Store {
       return await this.client.head(this.keyOf(key));
     } catch (err) {
       if (denied(err)) {
-        if (await this.missing(key)) return null;
+        if (await this.missing("stat", key)) return null;
         throw new AccessDenied("stat", key, err, this.provider);
       }
       throw storeFailure(`stat ${key}`, err);

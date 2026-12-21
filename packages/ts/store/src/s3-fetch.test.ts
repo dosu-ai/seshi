@@ -861,4 +861,36 @@ describe("S3Store object versions", () => {
     );
     await expect(present.stat("owners/bob/x.json")).rejects.toBeInstanceOf(AccessDenied);
   });
+
+  it("reports a 403 whose check listing fails another way as that failure, not AccessDenied", async () => {
+    const store = S3Store.fromUrl("s3://b/seshi", {
+      endpoint: "http://s3.test",
+      region: "us-east-1",
+      credentials,
+      fetch: fakeFetch((req) =>
+        new URL(req.url).searchParams.has("list-type")
+          ? new Response("<Error><Code>SlowDown</Code></Error>", { status: 503 })
+          : new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 }),
+      ).fetch,
+    });
+    for (const read of [() => store.get("owners/c/x.json"), () => store.stat("owners/c/x.json")]) {
+      const err = await read().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(StoreError);
+      expect(err).not.toBeInstanceOf(AccessDenied);
+      expect((err as Error).message).toMatch(/^(read|stat) owners\/c\/x\.json: .*SlowDown/);
+    }
+
+    const offline = S3Store.fromUrl("s3://b/seshi", {
+      endpoint: "http://s3.test",
+      region: "us-east-1",
+      credentials,
+      fetch: async (input: string) => {
+        if (new URL(input).searchParams.has("list-type")) throw new TypeError("fetch failed");
+        return new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
+      },
+    });
+    const err = await offline.get("owners/c/x.json").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StoreError);
+    expect(err).not.toBeInstanceOf(AccessDenied);
+  });
 });
