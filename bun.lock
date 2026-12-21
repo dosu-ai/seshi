@@ -269,7 +269,7 @@
     },
     "packages/ts/model": {
       "name": "@seshi/model",
-      "version": "0.62.0",
+      "version": "0.63.0",
       "dependencies": {
         "@letta-ai/trajectory": "0.5.0",
       },
