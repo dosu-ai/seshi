@@ -257,6 +257,17 @@ function validateLeafContainer(
   }
 }
 
+/** `xml` when it is a ListObjectsV2 answer; throws `StoreError` otherwise, so a 200 from
+ * something else (a proxy's HTML page, say) is never read as an empty listing. */
+function listBucketXml(xml: string, prefix: string): string {
+  if (!/^\s*(?:<\?xml[^>]*\?>\s*)?<ListBucketResult[\s>]/.test(xml)) {
+    throw new StoreError(
+      `invalid ListObjectsV2 response for ${prefix || "/"}: no <ListBucketResult> root`,
+    );
+  }
+  return xml;
+}
+
 function parseListVersionsXml(xml: string, label: string): VersionListing {
   const root = parseStrictXml(xml, label);
   if (root.tag !== "ListVersionsResult") {
@@ -585,7 +596,7 @@ export class FetchS3Client {
     });
     const response = await this.send("GET", url);
     if (!response.ok) return FetchS3Client.fail("LIST", options.prefix, response);
-    const xml = await response.text();
+    const xml = listBucketXml(await response.text(), options.prefix);
     const keys = xmlBlocks(xml, "Contents").flatMap((c) => xmlValues(c, "Key"));
     return { keys, truncated: xmlValues(xml, "IsTruncated")[0] === "true" };
   }
@@ -605,7 +616,7 @@ export class FetchS3Client {
     });
     const response = await this.send("GET", url);
     if (!response.ok) return FetchS3Client.fail("LIST", options.prefix, response);
-    const xml = await response.text();
+    const xml = listBucketXml(await response.text(), options.prefix);
     const objects: ListedObject[] = [];
     for (const contents of xmlBlocks(xml, "Contents")) {
       const key = xmlValues(contents, "Key")[0];
