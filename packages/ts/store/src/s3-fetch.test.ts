@@ -862,35 +862,38 @@ describe("S3Store object versions", () => {
     await expect(present.stat("owners/bob/x.json")).rejects.toBeInstanceOf(AccessDenied);
   });
 
-  it("reports a 403 whose check listing fails another way as that failure, not AccessDenied", async () => {
-    const store = S3Store.fromUrl("s3://b/seshi", {
-      endpoint: "http://s3.test",
-      region: "us-east-1",
-      credentials,
-      fetch: fakeFetch((req) =>
-        new URL(req.url).searchParams.has("list-type")
-          ? new Response("<Error><Code>SlowDown</Code></Error>", { status: 503 })
-          : new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 }),
-      ).fetch,
+  it("keeps a 403 whose check listing fails another way, saying the check failed and why", async () => {
+    const store = (listing: () => Response | Promise<Response>) =>
+      S3Store.fromUrl("s3://b/seshi", {
+        endpoint: "http://s3.test",
+        region: "us-east-1",
+        credentials,
+        fetch: async (input: string) =>
+          new URL(input).searchParams.has("list-type")
+            ? listing()
+            : new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 }),
+      });
+    const slow = store(() => new Response("<Error><Code>SlowDown</Code></Error>", { status: 503 }));
+    const offline = store(() => {
+      throw new TypeError("fetch failed");
     });
-    for (const read of [() => store.get("owners/c/x.json"), () => store.stat("owners/c/x.json")]) {
-      const err = await read().catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(StoreError);
-      expect(err).not.toBeInstanceOf(AccessDenied);
-      expect((err as Error).message).toMatch(/^(read|stat) owners\/c\/x\.json: .*SlowDown/);
+    for (const [s, why] of [
+      [slow, /SlowDown/],
+      [offline, /fetch failed/],
+    ] as const) {
+      for (const [operation, read] of [
+        ["read", () => s.get("owners/c/x.json")],
+        ["stat", () => s.stat("owners/c/x.json")],
+      ] as const) {
+        const err = await read().catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(AccessDenied);
+        expect((err as AccessDenied).operation).toBe(operation);
+        expect((err as Error).message).toMatch(
+          new RegExp(`^${operation} owners/c/x\\.json: access denied`),
+        );
+        expect((err as Error).message).toContain("or missing: checking which failed:");
+        expect((err as AccessDenied).unsettled).toMatch(why);
+      }
     }
-
-    const offline = S3Store.fromUrl("s3://b/seshi", {
-      endpoint: "http://s3.test",
-      region: "us-east-1",
-      credentials,
-      fetch: async (input: string) => {
-        if (new URL(input).searchParams.has("list-type")) throw new TypeError("fetch failed");
-        return new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
-      },
-    });
-    const err = await offline.get("owners/c/x.json").catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(StoreError);
-    expect(err).not.toBeInstanceOf(AccessDenied);
   });
 });
