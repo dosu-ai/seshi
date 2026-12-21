@@ -11,7 +11,11 @@ const SIGN_IN_FAILED_MS = 20_000;
 const REFRESH_MS = 30_000;
 /** The problem `seshi statusline` names while uploads wait for a sign-in. */
 const SIGN_IN = "sign in";
-const USAGE = "Usage: /session-capture [on|off|status]";
+/** `/session-capture` as the engine names it: this plugin's own skill, or the one `seshi capture
+ * install` wrote. A skill holds the name, so `$.command.register` refuses it. */
+const COMMANDS = ["seshi:session-capture", "session-capture"] as const;
+/** How long after a session ends in /clear or /resume the next one's id is in place. */
+const NEXT_SESSION_MS = 500;
 const CAPTURE_SHAPE: CaptureShape = "capture-1";
 
 const capture = atom({ plugin: "seshi", key: "capture" } as const, null, { shape: CAPTURE_SHAPE });
@@ -270,13 +274,20 @@ export const register: Register = (on, options) => {
     const started = await next(e);
     // What a sign-in left when a reload ended it.
     if (!signingIn) await update($, signInPage, () => null);
-    await $.command.register({
-      name: "session-capture",
-      description: "Turn Session Capture off or on for this session, or show its state",
-    });
-    await refresh($, program);
     startTicking($, program);
+    await refresh($, program);
     return started;
+  });
+
+  // /clear and /resume go on as another session, and raise no session.start for it.
+  on("session.end", async ($, e, next) => {
+    const ended = await next(e);
+    if (e.reason === "clear" || e.reason === "resume") {
+      $.clock.after(NEXT_SESSION_MS, () => {
+        void refresh($, program);
+      });
+    }
+    return ended;
   });
 
   on("turn.complete", async ($, e, next) => {
@@ -285,13 +296,12 @@ export const register: Register = (on, options) => {
     return done;
   });
 
-  on("command.run", { command: "session-capture" }, async ($, e) => {
+  // Answered here without a turn; anything else (share, unshare, a sentence) is the skill's.
+  on("command.run", { command: COMMANDS }, async ($, e, next) => {
     const arg = e.args.trim().toLowerCase();
-    if (arg === "status") return { text: describe(await refresh($, program)) };
-    if (arg !== "" && arg !== "on" && arg !== "off") return { text: USAGE };
     if (arg === "on" || arg === "off") return { text: await setCapture($, program, arg) };
-    const now = (await read($, capture)) ?? (await refresh($, program));
-    return { text: await setCapture($, program, now.capturing ? "off" : "on") };
+    if (arg === "" || arg === "status") return { text: describe(await refresh($, program)) };
+    return next(e);
   });
 
   on("ui.render", { component: "SessionMode" }, async ($, e, next) => {

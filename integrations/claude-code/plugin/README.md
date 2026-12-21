@@ -77,7 +77,8 @@ puts a chip in the prompt footer, beside the mode labels:
 - `Session Capture ◉` while this session is captured, `Session Capture ⏸` when it is not (turned
   off, paused, excluded by a rule), with anything that needs action after a separator
   (`Session Capture ◉ · 3 queued`, `· sign in`). It asks `seshi statusline --json`, so it says
-  what the hooks will do, at the start of the session, after each turn and every 30 seconds.
+  what the hooks will do, at the start of the session, after each turn, `/clear` and `/resume`,
+  and every 30 seconds.
 - While it says `sign in`, clicking it signs you in and leaves capture as it is, paused or not: it
   runs `seshi login` against the server in your CLI config, opens the sign-in page in the browser,
   and shows the page and any code to enter in a line above the prompt. The chip says
@@ -88,8 +89,10 @@ puts a chip in the prompt footer, beside the mode labels:
 - Otherwise, clicking it turns capture off or on for this session: `seshi capture off|on --session <id>`,
   as the `/session-capture` skill does. Turning it off retracts what was uploaded (F9.7). A line above the
   prompt says what happened for five seconds.
-- `/session-capture` flips it; `/session-capture on`, `off` and `status` set it or say why it is
-  as it is.
+- `/session-capture on` and `off` set it, and `/session-capture` or `/session-capture status` says
+  why it is as it is. The chip's module answers these itself, without a turn; `share`, `unshare`
+  and anything else go to the skill. The name is the skill's, so the module hooks its runs
+  (`seshi:session-capture`) and registers no command: Claude Code refuses a name a skill holds.
 
 The chip runs `seshi`. The desktop app does not always see your shell's `PATH`: when the chip says
 `seshi not found`, set the plugin's **seshi command** option to the full path `which seshi`

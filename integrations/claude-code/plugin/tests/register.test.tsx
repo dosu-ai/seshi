@@ -39,6 +39,8 @@ type World = {
   sent: boolean;
   problems: string[];
   missing?: boolean;
+  /** The session's id, once /clear or /resume moved on from `SESSION`. */
+  session?: string;
   calls: string[][];
   /** The `seshi login` runs, and how the test's person ends the one under way. */
   logins?: number;
@@ -62,8 +64,14 @@ function seshi(on: On, world: World) {
     const { Text } = $.ui.resolve(e);
     return <Text>plan mode</Text>;
   });
-  on("session.id", () => ({ value: SESSION }));
-  on("command.register", () => ({ value: { command: "session-capture" } }));
+  on("session.id", () => ({ value: world.session ?? SESSION }));
+  // As the engine answers for a name one of the plugin's own skills holds.
+  on("command.register", () => ({
+    deny: '"/session-capture" refused: it is the plugin\'s /seshi:session-capture',
+  }));
+  // The skill, for the model.
+  on("command.run", (_, e) => ({ text: `skill: ${e.args}` }));
+  on("session.end", (_, e) => ({ sessionId: e.sessionId }));
   on("session.start", (_, e) => ({ cwd: e.cwd }));
   on("session.machine", () => ({
     value: {
@@ -138,9 +146,9 @@ function seshi(on: On, world: World) {
 }
 
 /** `/session-capture <args>` typed at the prompt. */
-const typed = ($: Engine, args: string) =>
+const typed = ($: Engine, args: string, command = "seshi:session-capture") =>
   $.command.run({
-    command: "session-capture",
+    command,
     args,
     origin: { kind: "composer" },
     presentation: { isFullscreen: false, columns: 100 },
@@ -221,20 +229,69 @@ test("clicking the chip turns capture off, retracts, shows the banner for five s
   }
 });
 
-test("/session-capture flips, sets, reports and refuses anything else", async ($, on) => {
+test("/session-capture sets and reports, and leaves the rest to the skill", async ($, on) => {
   const world: World = { capturing: true, sent: true, problems: [], calls: [] };
   seshi(on, world);
   await start($);
-  const run = (args: string) => typed($, args);
+  // The plugin's skill, and the one `seshi capture install` writes.
+  for (const command of ["seshi:session-capture", "session-capture"]) {
+    const run = async (args: string) => (await typed($, args, command)).text;
+    world.calls = [];
+    expect(await run("off")).toBe(
+      "Session Capture is now OFF. What was uploaded is being retracted from the session store.",
+    );
+    expect(await run("ON")).toBe("Session Capture is now ON.");
+    expect(await run("status")).toBe("Session Capture is ON: captured.");
+    // With no word it reports, as the skill does in every agent.
+    expect(await run("")).toBe("Session Capture is ON: captured.");
+    expect(await run("share")).toBe("skill: share");
+    expect(world.calls.filter((c) => c[1] === "capture")).toHaveLength(2);
+  }
+});
 
-  expect((await run("")).text).toBe(
-    "Session Capture is now OFF. What was uploaded is being retracted from the session store.",
-  );
-  expect((await run("ON")).text).toBe("Session Capture is now ON.");
-  expect((await run("status")).text).toBe("Session Capture is ON: captured.");
-  expect((await run("sometimes")).text).toBe("Usage: /session-capture [on|off|status]");
-  // Nothing was run for the bad argument.
-  expect(world.calls.filter((c) => c[1] === "capture")).toHaveLength(2);
+test("the chip shows and refreshes before the first turn, though the command's name is taken", async ($, on) => {
+  const world: World = { capturing: true, sent: true, problems: [], calls: [] };
+  const clock = seshi(on, world);
+  await start($);
+  const ui = await footer($, "desktop");
+  expect(await ui.label()).toBe("Session Capture ◉");
+  // Started again (a reload), it still asks once each half minute.
+  await start($);
+  world.calls = [];
+  world.problems = ["upload failing"];
+  await clock.advance(30_000);
+  expect(await ui.label()).toBe("Session Capture ◉ · upload failing");
+  expect(world.calls).toHaveLength(1);
+  await ui.unmount();
+});
+
+test("a first refresh that fails does not stop the next ones", async ($, on) => {
+  const world: World = { capturing: true, sent: true, problems: [], missing: true, calls: [] };
+  const clock = seshi(on, world);
+  await start($);
+  const ui = await footer($, "desktop");
+  expect(await ui.label()).toBe("Session Capture ⏸ · seshi not found");
+  world.missing = false;
+  await clock.advance(30_000);
+  expect(await ui.label()).toBe("Session Capture ◉");
+  await ui.unmount();
+});
+
+test("after /clear or /resume the chip soon shows the session it went on as", async ($, on) => {
+  const world: World = { capturing: false, sent: true, problems: [], calls: [] };
+  const clock = seshi(on, world);
+  await start($);
+  const ui = await footer($, "desktop");
+  for (const reason of ["clear", "resume"] as const) {
+    expect(await ui.label()).toBe("Session Capture ⏸");
+    await $.session.end({ reason, sessionId: SESSION, resume: { id: SESSION } });
+    Object.assign(world, { session: "s-2", capturing: true });
+    await clock.advance(500);
+    expect(await ui.label()).toBe("Session Capture ◉");
+    world.capturing = false;
+    await clock.advance(30_000);
+  }
+  await ui.unmount();
 });
 
 test("turning it on where a shared rule keeps it off says so", async ($, on) => {
