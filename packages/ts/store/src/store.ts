@@ -146,11 +146,19 @@ export class AccessDenied extends StoreError {
     readonly key: string,
     cause?: unknown,
     readonly provider?: StoreProvider,
+    /** Why a check that could have shown the refusal to be a missing object failed (S3's
+     * listing of the key, after a 403): the refusal stands, but may not be one. */
+    readonly unsettled?: string,
   ) {
     // The service's reason, when it gave one: a key that is wrong (Azure's AuthenticationFailed,
     // S3's SignatureDoesNotMatch) reads differently from one that may not do this.
     const code = cause instanceof BucketHttpError ? cause.code : undefined;
-    super(`${operation} ${key || "/"}: access denied${code ? ` (${code})` : ""}`, cause);
+    super(
+      `${operation} ${key || "/"}: access denied${code ? ` (${code})` : ""}${
+        unsettled ? `, or missing: checking which failed: ${unsettled}` : ""
+      }`,
+      cause,
+    );
     this.name = "AccessDenied";
   }
 }

@@ -95,6 +95,27 @@ describe("S3Store over fetch", () => {
     expect(url.searchParams.get("max-keys")).toBe("2");
   });
 
+  it("takes an empty ListBucketResult as no keys, and refuses a 200 that is not a well-formed one", async () => {
+    const answer = {
+      body: `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated></ListBucketResult>`,
+    };
+    const { fetch } = fakeFetch(() => new Response(answer.body));
+    const store = S3Store.fromUrl("s3://b/p", { credentials, fetch });
+    expect(await store.list("owners/a/")).toEqual({ keys: [], truncated: false });
+    answer.body = "<ListBucketResult/>";
+    expect(await store.list("owners/a/")).toEqual({ keys: [], truncated: false });
+    for (const body of [
+      "<!doctype html><html><body>Sign in</body></html>",
+      "<ListBucketResult>",
+      '<?xml version="1.0"?><ListBucketResult><Contents><Key>p/owners/a/1.json</Key>',
+      "<ListBucketResult><Contents><Key>p/owners/a/1.json</Key></ListBucketResult>",
+    ]) {
+      answer.body = body;
+      await expect(store.list("owners/a/")).rejects.toThrow(/invalid ListObjectsV2 response/);
+    }
+  });
+
   it("treats a missing object on delete as done", async () => {
     const { fetch } = fakeFetch(() => new Response(null, { status: 404 }));
     await expect(S3Store.fromUrl("s3://b", { credentials, fetch }).delete("x")).resolves.toBe(
@@ -860,5 +881,42 @@ describe("S3Store object versions", () => {
       u.searchParams.has("list-type") ? listing(["seshi/owners/bob/x.json"]) : denied(),
     );
     await expect(present.stat("owners/bob/x.json")).rejects.toBeInstanceOf(AccessDenied);
+  });
+
+  it("keeps a 403 whose check listing fails another way, saying the check failed and why", async () => {
+    const store = (listing: () => Response | Promise<Response>) =>
+      S3Store.fromUrl("s3://b/seshi", {
+        endpoint: "http://s3.test",
+        region: "us-east-1",
+        credentials,
+        fetch: async (input: string) =>
+          new URL(input).searchParams.has("list-type")
+            ? listing()
+            : new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 }),
+      });
+    const slow = store(() => new Response("<Error><Code>SlowDown</Code></Error>", { status: 503 }));
+    const offline = store(() => {
+      throw new TypeError("fetch failed");
+    });
+    const html = store(() => new Response("<html><body>Sign in</body></html>"));
+    for (const [s, why] of [
+      [slow, /SlowDown/],
+      [offline, /fetch failed/],
+      [html, /invalid ListObjectsV2 response/],
+    ] as const) {
+      for (const [operation, read] of [
+        ["read", () => s.get("owners/c/x.json")],
+        ["stat", () => s.stat("owners/c/x.json")],
+      ] as const) {
+        const err = await read().catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(AccessDenied);
+        expect((err as AccessDenied).operation).toBe(operation);
+        expect((err as Error).message).toMatch(
+          new RegExp(`^${operation} owners/c/x\\.json: access denied`),
+        );
+        expect((err as Error).message).toContain("or missing: checking which failed:");
+        expect((err as AccessDenied).unsettled).toMatch(why);
+      }
+    }
   });
 });
