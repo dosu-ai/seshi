@@ -353,7 +353,7 @@ describe("a Cursor session's tool results", () => {
 });
 
 /** What a result hook may take in-process, beyond starting seshi: Cursor waits for it on every
- * tool call. docs/capture.md gives the whole hook's cost, the process included. */
+ * tool call. docs/grok-build.md gives the whole hook's cost, the process included. */
 const HOOK_BUDGET_MS = 100;
 
 describe("a Cursor Cloud hook an earlier seshi committed to a repository", () => {

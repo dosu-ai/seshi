@@ -6,7 +6,7 @@ X4.3) now does something: a decision model labels what each envelope adds `allow
 removes. It runs inline, after regex redaction and the session filter and before anything is
 written. Policies come from `[[review.policies]]`; with none, review is off and nothing is sent
 anywhere. Reference: [docs/model-review.md](../../model-review.md),
-[docs/config.md](../../config.md#review).
+[docs/config-review.md](../../config-review.md).
 
 ## What was built
 

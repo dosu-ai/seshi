@@ -187,12 +187,12 @@ readable by uid 1000, which the server runs as.
 
 By default the server keeps a local SQLite search index on `/data` and supports both keyword
 search and `seshi sql`. To keep a shared LanceDB search index in the bucket instead, set
-`SESHI_SEARCH__BACKEND=lance` in `.env` ([docs/search.md](../../docs/search.md#a-shared-index-lancedb)):
+`SESHI_SEARCH__BACKEND=lance` in `.env` ([docs/search-lancedb.md](../../docs/search-lancedb.md)):
 the published image carries LanceDB's native library.
 
 To also run `seshi sql` (`POST /v1/sql`) over a LanceDB index, switch to the `-sql` image tag
 in `.env`, which bundles DuckDB and its `lance` extension beside the binary
-([docs/search.md](../../docs/search.md#sql-on-a-lancedb-index)):
+([docs/sql-lancedb.md](../../docs/sql-lancedb.md)):
 
 ```sh
 # in .env
@@ -205,7 +205,7 @@ loads DuckDB and its `lance` extension, which takes a few seconds (longer on a b
 query sent before then waits for the first worker. Before any of that, a query sent while the
 index is still being built is answered `503` (`index_unavailable`, with `Retry-After`) at once:
 retry it. A query that waits for a cold worker can take up to about 80 s
-([search.md](../../docs/search.md#sql-on-a-lancedb-index)); the TLS add-on's Caddy sets no
+([sql-lancedb.md](../../docs/sql-lancedb.md)); the TLS add-on's Caddy sets no
 response timeout, but a proxy of your own in front may need a longer one for `/v1/sql`.
 
 ## Upgrading
@@ -248,7 +248,7 @@ unpacked in `TMPDIR`. 4 GiB leaves room for several at once.
 
 The `-sql` image adds the `sql` workers: 2 processes by default, each allowed 2 GiB before the
 watchdog kills it (`[search.sql] workers` and `worker_memory`,
-[docs/config.md](../../docs/config.md)). In the worst case they alone fill 4 GiB, so with
+[docs/config-search.md](../../docs/config-search.md#workers-and-memory)). In the worst case they alone fill 4 GiB, so with
 `-sql` raise `KIT_MEMORY_LIMIT` to `8g`, or lower `SESHI_SEARCH__SQL__WORKER_MEMORY` (and
 `SESHI_SEARCH__SQL__MEMORY`, DuckDB's own limit, below it). A host with less memory than the cap
 gets no protection from it; set it below what the host has.

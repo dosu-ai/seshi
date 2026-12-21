@@ -1,381 +1,109 @@
 ---
 import DefaultHero from "@astrojs/starlight/components/Hero.astro";
+import InstallPanel from "./InstallPanel.astro";
 import { withBase } from "./links.ts";
 
 const { entry, id } = Astro.locals.starlightRoute;
-const isHome = id === "";
 const { title = entry.data.title, tagline, actions = [] } = entry.data.hero ?? {};
 
-const installTabs = [
-  {
-    id: "unix",
-    label: "macOS / Linux",
-    commands: ["curl -fsSL https://github.com/dosu-ai/seshi/releases/latest/download/install.sh | sh"],
-    note: "Preview local capture with seshi setup --local.",
-    guide: "All install options",
-    href: "/install/",
-  },
-  {
-    id: "windows",
-    label: "Windows",
-    commands: ["irm https://github.com/dosu-ai/seshi/releases/latest/download/install.ps1 | iex"],
-    note: "Preview local capture with seshi setup --local.",
-    guide: "All install options",
-    href: "/install/",
-  },
-  {
-    id: "npm",
-    label: "npm",
-    commands: ["npm i -g @dosu/seshi"],
-    note: "Preview local capture with seshi setup --local.",
-    guide: "All install options",
-    href: "/install/",
-  },
-  {
-    id: "claude",
-    label: "Claude Code",
-    commands: [
-      "/plugin install seshi --marketplace dosu-ai/seshi",
-      "/seshi:setup",
-    ],
-    note: "Installs Claude Code hooks and guided setup directly.",
-    guide: "Agent setup runbook",
-    href: "/agent-setup/",
-  },
-];
+// PP Mondwest, the title's typeface, is licensed to Dosu and stays out of this repository.
+// vercel.json serves dosu.dev's copy under the site's own path, because docs.dosu.dev only allows
+// fonts from itself. `astro dev` has no such path, so it uses dosu.dev's address. A built page
+// never names that address, because Chrome logs an error for it even when the title loads.
+const mondwest = "/fonts/PPMondwest-Regular.woff2";
+const src = import.meta.env.DEV ? `https://dosu.dev${mondwest}` : withBase(mondwest);
+const fontFace = `@font-face {
+  font-family: "PP Mondwest";
+  font-weight: 400;
+  font-display: swap;
+  src: url("${src}") format("woff2");
+}`;
 ---
 
-{!isHome ? (
+{id !== "" ? (
   <DefaultHero />
 ) : (
-  <section class="seshi-hero not-content">
-    <div class="seshi-hero-copy">
-      <h1 id="_top" data-page-title>{title}</h1>
-      {tagline && <p class="seshi-hero-tagline">{tagline}</p>}
-      {actions.length > 0 && (
-        <div class="seshi-hero-actions">
-          {actions.map(({ text, link, variant }, index) => (
-            <a
-              class:list={[
-                "seshi-btn",
-                index === 0 && variant === "primary" ? "seshi-btn-primary" : "seshi-btn-secondary",
-              ]}
-              href={link}
-            >
-              {text}
-            </a>
+  <>
+    <style is:inline set:html={fontFace}></style>
+    <section class="hero not-content">
+      <div class="intro">
+        <h1 id="_top" data-page-title>{title}</h1>
+        <p>{tagline}</p>
+        <div class="actions">
+          {actions.map(({ text, link, variant }) => (
+            <a class:list={{ primary: variant === "primary" }} href={link}>{text}</a>
           ))}
         </div>
-      )}
-    </div>
-
-    <div class="seshi-terminal-card" data-seshi-tabs>
-      <div class="seshi-terminal-bar">
-        <div class="seshi-terminal-tabs" role="tablist" aria-label="Installation method">
-          {installTabs.map((tab, i) => (
-            <button
-              type="button"
-              role="tab"
-              class="seshi-tab"
-              aria-selected={i === 0 ? "true" : "false"}
-              tabindex={i === 0 ? "0" : "-1"}
-              aria-controls={`seshi-panel-${tab.id}`}
-              id={`seshi-tab-${tab.id}`}
-              data-tab-target={tab.id}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-        <button type="button" class="seshi-copy-btn" data-seshi-copy>
-          Copy
-        </button>
-        <span class="sr-only" role="status" aria-live="polite" data-seshi-copy-status></span>
       </div>
-
-      {installTabs.map((tab, i) => (
-        <div
-          role="tabpanel"
-          id={`seshi-panel-${tab.id}`}
-          aria-labelledby={`seshi-tab-${tab.id}`}
-          class:list={["seshi-terminal-body", { hidden: i !== 0 }]}
-          data-tab-panel={tab.id}
-          data-copy-text={tab.commands.join("\n")}
-        >
-          <pre><code>{tab.commands.map((line) => (
-            <span class="seshi-cmd-line">
-              <span aria-hidden="true">{tab.id === "claude" ? ">" : "$"}</span>
-              <span>{line}</span>
-            </span>
-          ))}</code></pre>
-          <p class="seshi-terminal-note">
-            {tab.note} <a href={withBase(tab.href)}>{tab.guide}</a>
-          </p>
-        </div>
-      ))}
-    </div>
-  </section>
+      <InstallPanel />
+    </section>
+  </>
 )}
 
-<script>
-  document.querySelectorAll<HTMLElement>("[data-seshi-tabs]").forEach((root) => {
-    const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-tab-target]"));
-    const panels = Array.from(root.querySelectorAll<HTMLElement>("[data-tab-panel]"));
-    const copyBtn = root.querySelector<HTMLButtonElement>("[data-seshi-copy]");
-    const copyStatus = root.querySelector<HTMLElement>("[data-seshi-copy-status]");
-
-    const activate = (id: string, focusTab = false) => {
-      tabs.forEach((tab) => {
-        const isCurrent = tab.dataset.tabTarget === id;
-        tab.setAttribute("aria-selected", String(isCurrent));
-        tab.tabIndex = isCurrent ? 0 : -1;
-        if (isCurrent && focusTab) tab.focus();
-      });
-      panels.forEach((panel) => {
-        panel.classList.toggle("hidden", panel.dataset.tabPanel !== id);
-      });
-    };
-
-    tabs.forEach((tab, index) => {
-      tab.addEventListener("click", () => {
-        if (tab.dataset.tabTarget) activate(tab.dataset.tabTarget);
-      });
-      tab.addEventListener("keydown", (event) => {
-        let nextIndex = -1;
-        if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
-        else if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
-        else if (event.key === "Home") nextIndex = 0;
-        else if (event.key === "End") nextIndex = tabs.length - 1;
-        if (nextIndex >= 0) {
-          event.preventDefault();
-          const targetId = tabs[nextIndex]?.dataset.tabTarget;
-          if (targetId) activate(targetId, true);
-        }
-      });
-    });
-
-    copyBtn?.addEventListener("click", async () => {
-      const activePanel = panels.find((p) => !p.classList.contains("hidden"));
-      const text = activePanel?.dataset.copyText;
-      if (!text) return;
-      try {
-        await navigator.clipboard.writeText(text);
-        copyBtn.textContent = "Copied";
-        copyBtn.dataset.copied = "true";
-        if (copyStatus) copyStatus.textContent = "Commands copied to clipboard.";
-        window.setTimeout(() => {
-          copyBtn.textContent = "Copy";
-          delete copyBtn.dataset.copied;
-          if (copyStatus) copyStatus.textContent = "";
-        }, 1600);
-      } catch {
-        copyBtn.textContent = "Failed";
-        if (copyStatus) copyStatus.textContent = "Could not copy to clipboard.";
-        window.setTimeout(() => {
-          copyBtn.textContent = "Copy";
-          if (copyStatus) copyStatus.textContent = "";
-        }, 1600);
-      }
-    });
-  });
-</script>
-
 <style>
-  .seshi-hero {
+  .hero {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1.75rem;
-    padding-block: clamp(2rem, 4vw, 3.5rem);
-  }
-
-  @media (min-width: 58rem) {
-    .seshi-hero {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: var(--seshi-column-gap);
-    }
-  }
-
-  .seshi-hero-copy {
-    display: grid;
-    justify-items: start;
-    align-content: center;
-    gap: 1rem;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    align-items: center;
+    gap: 2.5rem clamp(2rem, 5vw, 5rem);
+    padding-block: 2rem 2.5rem;
   }
 
   h1 {
-    margin: 0;
-    color: var(--sl-color-white);
-    font-size: clamp(2rem, 4vw, 2.75rem);
-    font-weight: 700;
-    line-height: 1.12;
-    letter-spacing: -0.04em;
+    font-family: "PP Mondwest", ui-serif, Georgia, serif;
+    font-size: clamp(3rem, 5.4vw, 4.25rem);
+    font-weight: 400;
+    letter-spacing: -0.02em;
+    line-height: 1;
     text-wrap: balance;
   }
 
-  .seshi-hero-tagline {
-    margin: 0;
-    max-width: 48ch;
-    color: var(--sl-color-gray-2);
-    line-height: 1.6;
+  p {
+    max-width: 44ch;
+    margin-top: 1.25rem;
+    color: var(--sl-color-gray-1);
+    font-size: 1.0625rem;
+    line-height: 1.65;
     text-wrap: pretty;
   }
 
-  .seshi-hero-actions {
+  .actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.75rem;
-    margin-top: 0.5rem;
+    align-items: center;
+    gap: 0.75rem 1.25rem;
+    margin-top: 1.75rem;
   }
 
-  .seshi-btn {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.5rem;
-    padding-inline: 1rem;
-    font-size: 0.875rem;
-    font-weight: 650;
-    border: 1px solid var(--seshi-border-strong);
-    border-radius: var(--seshi-control-radius);
+  a {
+    color: var(--sl-color-text-accent);
+    font-size: 0.9375rem;
+    font-weight: 700;
     text-decoration: none;
-    color: var(--sl-color-white);
-  }
-
-  .seshi-btn-primary {
-    border-color: transparent;
-    background: var(--seshi-mint);
-    color: #0f1722;
-  }
-
-  :root[data-theme="light"] .seshi-btn-primary {
-    background: var(--seshi-teal);
-    color: #ffffff;
-  }
-
-  .seshi-btn-primary:hover {
-    filter: brightness(1.06);
-  }
-
-  .seshi-btn-secondary:hover {
-    background: var(--seshi-surface-hover);
-  }
-
-  .seshi-terminal-card {
-    display: grid;
-    grid-template: auto 1fr / minmax(0, 1fr);
-    border: 1px solid var(--seshi-night-rule);
-    border-radius: var(--seshi-radius);
-    background: var(--seshi-night-deep);
-    color: #eef2f8;
-    --inset: clamp(0.625rem, 1.8vw, 1.25rem);
-  }
-
-  .seshi-terminal-bar,
-  .seshi-terminal-tabs {
-    display: flex;
-    align-items: center;
-    gap: max(0.625rem, var(--inset));
-  }
-
-  .seshi-terminal-bar {
-    justify-content: space-between;
-    padding-inline: var(--inset);
-    border-bottom: 1px solid var(--seshi-night-rule);
-  }
-
-  .seshi-terminal-tabs {
-    overflow-x: auto;
-  }
-
-  .seshi-tab,
-  .seshi-copy-btn {
-    font: 600 0.8125rem/1.4 var(--sl-font);
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: #9ba7be;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .seshi-tab {
-    min-height: 3rem;
-    border-block: 2px solid transparent;
-  }
-
-  .seshi-tab[aria-selected="true"] {
-    border-block-end-color: var(--seshi-mint);
-    color: var(--seshi-mint);
-  }
-
-  .seshi-copy-btn {
-    flex-shrink: 0;
-    min-height: 2rem;
-    min-width: 4rem;
-    border-radius: var(--seshi-control-radius);
-    border: 1px solid #303d56;
-    background: #171e2d;
-    color: #d6deec;
-  }
-
-  .seshi-tab[aria-selected="false"]:hover,
-  .seshi-copy-btn:hover {
-    color: #ffffff;
-  }
-
-  .seshi-copy-btn[data-copied="true"] {
-    color: var(--seshi-mint);
-    border-color: var(--seshi-mint);
-  }
-
-  /* Keep panel height constant across tabs so switching never shifts the page. */
-  .seshi-terminal-body {
-    grid-area: 2 / 1;
-    display: grid;
-    grid-template-rows: 1fr auto;
-    padding-inline: var(--inset);
-  }
-
-  .seshi-terminal-body.hidden {
-    visibility: hidden;
-  }
-
-  pre {
-    align-self: center;
-    margin: 0;
-    padding-block: 1.25rem;
-    color: #eef2f8;
-    font: 0.84375rem/1.75 var(--sl-font-mono);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
-  code {
-    font: inherit;
-  }
-
-  .seshi-cmd-line {
-    display: grid;
-    grid-template-columns: 1ch minmax(0, 1fr);
-    gap: 1ch;
-  }
-
-  .seshi-cmd-line [aria-hidden] {
-    color: var(--seshi-mint);
-    user-select: none;
-  }
-
-  .seshi-terminal-note {
-    margin: 0;
-    padding-block: 0.875rem;
-    border-top: 1px solid var(--seshi-night-rule);
-    font-size: 0.8125rem;
-    color: #9ba7be;
-  }
-
-  .seshi-terminal-note a {
-    color: var(--seshi-mint);
-    font-weight: 600;
-    white-space: nowrap;
     text-underline-offset: 0.2em;
+  }
+
+  a:hover {
+    text-decoration: underline;
+  }
+
+  .primary {
+    padding: 0.65rem 1.125rem;
+    border-radius: 7px;
+    background: var(--sl-color-accent);
+    color: var(--seshi-on-accent);
+  }
+
+  .primary:hover {
+    opacity: 0.9;
+    text-decoration: none;
+  }
+
+  @media (width < 56rem) {
+    .hero {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2.5rem;
+      padding-top: 1rem;
+    }
   }
 </style>

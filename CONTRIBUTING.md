@@ -32,7 +32,8 @@ of `bun run check`, the type check and the tests run in CI.
 ## The repository
 
 A Bun workspace, laid out as in the design decisions (X3,
-[`docs/seshi/design-decisions.html`](docs/seshi/design-decisions.html)):
+[`docs/seshi/design-decisions.html`](docs/seshi/design-decisions.html)). The
+[build log](docs/seshi/build/README.md) has the notes from each part as it was built.
 
 | Path | What |
 |---|---|
@@ -161,13 +162,16 @@ for each user-facing feature; keep it up to date when a feature's behaviour chan
   would fail if it changed.
 - `bun run check`, `bun run typecheck` and `bun run test` clean. Biome formats and lints;
   `bun run format` fixes what it can.
-- Documentation in the same change. A setting is documented in `docs/config.md` (and
-  `seshi.example.toml` or `.env.example` where it is one most people set); a command or flag in
-  `docs/cli.md` and the command's usage text; a route in `docs/server.md` and
+- Documentation in the same change. A setting is documented in the `docs/config-*.md` page for
+  its section, which `docs/config.md` lists (and `seshi.example.toml` or `.env.example` where it
+  is one most people set); a command or flag in `docs/cli.md` (or `docs/cli-admin.md`) and the
+  command's usage text; a route in `docs/http-api.md` (or `docs/http-api-upload.md`) and
   `spec/openapi.yaml`; the object layout in `spec/layout.md`. A change to any of those is
   incomplete without the matching doc edit. New pages go in the index, `docs/README.md`: its
-  tables are the site's sidebar, and the site's build (the `docs` workflow) fails on a page
-  they leave out, a page without a `# Title`, or a link to a page or heading that does not exist.
+  tables are the site's sidebar and the list on its home page, and a page's sentence there is
+  its description for search engines and `llms.txt`. The site's build (the `docs` workflow)
+  fails on a page they leave out, a page without a `# Title`, or a link to a page or heading
+  that does not exist.
 - A route change is a `spec/openapi.yaml` change. `tests/api/openapi.test.ts` validates every
   response the server gives against the document and fails on a documented status it never
   observed, so a new status, field or route needs the document and a request in that test.

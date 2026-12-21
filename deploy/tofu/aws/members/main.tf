@@ -1,6 +1,6 @@
 # Serverless mode (docs/serverless.md): no server, each laptop writes its owner's folder of the
 # bucket with its own key. One IAM user per member, named for their owner, in one of three groups
-# whose policies are the ones docs/serverless.md shows ("Example AWS IAM policies"). The
+# whose policies are the ones docs/serverless-aws.md shows. The
 # policies name the folder with aws:username, so a member's key writes only owners/<name>/.
 
 data "aws_partition" "current" {}

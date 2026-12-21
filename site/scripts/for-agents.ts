@@ -5,7 +5,7 @@
 export interface PageSummary {
   slug: string;
   title: string;
-  description?: string;
+  description: string;
 }
 
 export interface PageGroup {
@@ -25,13 +25,7 @@ export function forAgents(siteUrl: string): string {
   ].join("\n");
 }
 
-/** A page's description cut to its first sentence, for a list of pages. */
-export function firstSentence(description: string): string {
-  const sentence = description.match(/^.*?[.!?](?=\s+[A-Z`(]|$)/)?.[0] ?? description;
-  return sentence.replace(/:$/, "");
-}
-
-/** The pages by sidebar group, each linked to its Markdown with its first sentence. */
+/** The pages by sidebar group, each linked to its Markdown and described. */
 export function pageList(groups: readonly PageGroup[], siteUrl: string): string {
   return groups
     .map((group) =>
@@ -39,9 +33,7 @@ export function pageList(groups: readonly PageGroup[], siteUrl: string): string 
         `**${group.label}**`,
         "",
         ...group.pages.map(
-          (page) =>
-            `- [${page.title}](${siteUrl}${page.slug}.md)` +
-            (page.description ? `: ${firstSentence(page.description)}` : ""),
+          (page) => `- [${page.title}](${siteUrl}${page.slug}.md): ${page.description}`,
         ),
       ].join("\n"),
     )

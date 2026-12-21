@@ -1,184 +1,260 @@
 ---
-import config from "virtual:starlight/user-config";
-import LanguageSelect from "virtual:starlight/components/LanguageSelect";
-import Search from "virtual:starlight/components/Search";
-import SiteTitle from "virtual:starlight/components/SiteTitle";
-import SocialIcons from "virtual:starlight/components/SocialIcons";
-import ThemeSelect from "virtual:starlight/components/ThemeSelect";
-import { SITE } from "../../site.config.ts";
+import MobileMenuToggle from "@astrojs/starlight/components/MobileMenuToggle.astro";
+import Search from "@astrojs/starlight/components/Search.astro";
+import ThemeSelect from "@astrojs/starlight/components/ThemeSelect.astro";
+import { API, resources, shortcuts, tabs } from "./nav.ts";
+import Sidebar from "./Sidebar.astro";
+import SiteTitle from "./SiteTitle.astro";
 
-const shouldRenderSearch =
-  config.pagefind || config.components.Search !== "@astrojs/starlight/components/Search.astro";
-
-const pathname = Astro.url.pathname.endsWith("/") ? Astro.url.pathname : `${Astro.url.pathname}/`;
-const navItems = [
-  { label: "Install", href: `${SITE.base}/install/` },
-  { label: "Capture", href: `${SITE.base}/capture/` },
-  { label: "Server", href: `${SITE.base}/server/` },
-  { label: "MCP", href: `${SITE.base}/agents/` },
-  { label: "API", href: `${SITE.base}/api/` },
-];
+const { pathname } = Astro.url;
+const inApi = pathname.startsWith(API);
 ---
 
-<div class="seshi-header">
-  <div class="left-group">
-    <SiteTitle />
-    <nav class="top-nav" aria-label="Primary documentation">
-      {navItems.map((item) => {
-        const active =
-          item.href === `${SITE.base}/api/`
-            ? pathname.startsWith(item.href)
-            : pathname === item.href;
-        return (
-          <a
-            href={item.href}
-            class:list={["top-nav-link", { active }]}
-            aria-current={active ? "page" : undefined}
-          >
-            {item.label}
+<div class="masthead">
+  <SiteTitle />
+  <nav aria-label="Documentation" class="print:hidden">
+    {tabs.map((tab) => (
+      <a href={tab.href} aria-current={tab.api === inApi ? "true" : undefined}>{tab.label}</a>
+    ))}
+  </nav>
+  <nav aria-label="Shortcuts" class="shortcuts print:hidden">
+    {shortcuts.map(({ label, href }) => (
+      <a href={href} aria-current={pathname === href ? "page" : undefined}>{label}</a>
+    ))}
+    <details>
+      <summary>
+        Resources
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" fill="none"></path>
+        </svg>
+      </summary>
+      <div class="panel">
+        {resources.map(({ label, href, description }) => (
+          <a href={href}>
+            {label}
+            <small>{description}</small>
           </a>
-        );
-      })}
-    </nav>
-  </div>
-  <div class="search-slot sl-flex print:hidden">{shouldRenderSearch && <Search />}</div>
-  <div class="right-group print:hidden">
-    <div class="sl-flex social-icons"><SocialIcons /></div>
-    <ThemeSelect />
-    <LanguageSelect />
-  </div>
+        ))}
+      </div>
+    </details>
+  </nav>
+  <div class="search print:hidden"><Search /></div>
+  <div class="theme print:hidden"><ThemeSelect /></div>
+  {!Astro.locals.starlightRoute.hasSidebar && (
+    <div class="home-menu md:sl-hidden">
+      <MobileMenuToggle />
+      <nav aria-label="Site navigation" popover="auto" id="starlight__sidebar">
+        <div class="sidebar-content"><Sidebar /></div>
+      </nav>
+    </div>
+  )}
 </div>
 
+<script>
+  const menu = document.querySelector<HTMLDetailsElement>(".shortcuts details");
+  if (menu) {
+    for (const type of ["pointerdown", "focusin"]) {
+      document.addEventListener(type, (event) => {
+        if (!menu.contains(event.target as Node)) menu.open = false;
+      });
+    }
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && menu.open) {
+        menu.open = false;
+        menu.querySelector("summary")?.focus();
+      }
+    });
+  }
+
+  // The dark theme's pale text is unreadable on paper, so print in the light one.
+  const root = document.documentElement;
+  let theme: string | undefined;
+  addEventListener("beforeprint", () => {
+    theme ??= root.dataset.theme;
+    root.dataset.theme = "light";
+  });
+  addEventListener("afterprint", () => {
+    if (theme) root.dataset.theme = theme;
+    theme = undefined;
+  });
+
+  // Starlight keeps focus in the phone menu only on pages with a sidebar. The home page has none.
+  const homeMenu = document.querySelector<HTMLElement>(".home-menu > nav");
+  if (homeMenu) {
+    homeMenu.addEventListener("toggle", ({ newState }) => {
+      for (const element of document.querySelectorAll(".main-frame, .sl-skip-link")) {
+        element.toggleAttribute("inert", newState === "open");
+      }
+    });
+    matchMedia("(min-width: 50em)").addEventListener("change", () => homeMenu.hidePopover());
+  }
+</script>
+
 <style>
-  .seshi-header,
-  .left-group,
-  .top-nav,
-  .right-group,
-  .social-icons {
+  .masthead,
+  .masthead > nav,
+  summary,
+  .search {
     display: flex;
     align-items: center;
-    gap: 1rem;
   }
 
-  .seshi-header {
+  .masthead {
+    gap: clamp(1rem, 2.35vw, 2.5rem);
     height: 100%;
-    gap: var(--sl-nav-gap);
-  }
-
-  :global(html:not([data-has-sidebar])) .seshi-header {
-    max-width: 74rem;
-    margin-inline: auto;
-  }
-
-  .top-nav {
-    display: none;
-    gap: 0.25rem;
-  }
-
-  .top-nav-link {
-    display: inline-flex;
-    align-items: center;
-    height: var(--seshi-header-control);
-    padding-inline: 0.625rem;
-    border-radius: var(--seshi-control-radius);
-    font-size: 0.875rem;
-    font-weight: 550;
     color: var(--sl-color-gray-2);
+    font: 600 0.875rem/1.5 var(--sl-font);
+  }
+
+  .masthead > nav {
+    position: relative;
+    gap: clamp(0.75rem, 1.5vw, 1.6rem);
+    height: var(--sl-nav-height);
+  }
+
+  .masthead > nav a,
+  summary {
+    color: inherit;
     text-decoration: none;
     white-space: nowrap;
   }
 
-  .top-nav-link:hover {
-    color: var(--sl-color-white);
-    background: var(--seshi-surface-hover);
-  }
-
-  .top-nav-link.active {
-    color: var(--sl-color-text-accent);
-    background: var(--seshi-surface-hover);
-    font-weight: 650;
-  }
-
-  .search-slot {
-    flex: 1;
-    justify-content: flex-end;
-    min-width: 0;
-  }
-
-  .search-slot :global(button[data-open-modal]),
-  .right-group :global(select) {
-    height: var(--seshi-header-control);
-    padding-block: 0;
-  }
-
-  .social-icons :global(a) {
-    display: inline-flex;
+  .masthead > nav > a {
+    display: flex;
     align-items: center;
-    justify-content: center;
-    width: var(--seshi-header-control);
-    height: var(--seshi-header-control);
-    padding: 0;
-    margin: 0;
-    color: var(--sl-color-gray-2);
+    height: 100%;
+    border-bottom: 2px solid transparent;
+  }
+
+  .masthead > nav > a[aria-current] {
+    border-color: currentColor;
+    color: var(--sl-color-text-accent);
+    font-weight: 700;
+  }
+
+  .masthead > .shortcuts > a[aria-current] {
+    border-color: transparent;
+  }
+
+  summary {
+    gap: 0.25rem;
+    list-style: none;
+    cursor: pointer;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .masthead > nav a:hover,
+  summary:hover,
+  details[open] summary {
+    color: var(--sl-color-white);
+  }
+
+  .panel {
+    position: absolute;
+    top: calc(100% - 0.25rem);
+    right: 0;
+    width: 17rem;
+    padding: 0.375rem;
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 0.75rem;
+    background: var(--sl-color-bg);
+    box-shadow: 0 12px 36px rgb(0 0 0 / 13%);
+  }
+
+  .panel a {
+    display: grid;
+    padding: 0.65rem;
     border-radius: var(--seshi-control-radius);
   }
 
-  .social-icons :global(a:hover) {
-    color: var(--sl-color-white);
+  .panel a:hover {
     background: var(--seshi-surface-hover);
   }
 
-  .social-icons {
-    gap: 0.5rem;
+  small {
+    color: var(--sl-color-gray-2);
+    font-size: 0.8125rem;
+    font-weight: 450;
   }
 
-  .social-icons::after {
-    content: "";
-    height: 1.25rem;
-    border-inline-end: 1px solid var(--seshi-border-strong);
+  .search {
+    flex: 1;
+    justify-content: flex-end;
   }
 
-  @media (min-width: 68rem) {
-    .top-nav {
-      display: flex;
+  .search :global(button[data-open-modal]) {
+    max-width: 17rem;
+    height: var(--seshi-header-control);
+    background: var(--seshi-surface-subtle);
+  }
+
+  @media (50rem <= width < 66rem) {
+    .masthead,
+    .masthead > nav {
+      gap: 0.75rem;
     }
-  }
 
-  @media (min-width: 50rem) {
-    .search-slot :global(button[data-open-modal]) {
-      max-width: 20rem;
-      background: var(--seshi-surface-subtle);
-      border-color: var(--seshi-border-strong);
-      border-radius: var(--seshi-control-radius);
+    .theme :global(select) {
+      width: 2.5rem;
+      margin: 0;
+      padding: 0;
+      color: transparent;
     }
 
-    .search-slot :global(button[data-open-modal]:hover) {
-      border-color: var(--sl-color-gray-3);
+    .theme :global(.caret),
+    .search :global(button[data-open-modal] > span) {
+      display: none;
+    }
+
+    .theme :global(option) {
+      color: var(--sl-color-white);
+    }
+
+    .search :global(button[data-open-modal]) {
+      gap: 0.5rem;
+      width: 5rem;
     }
   }
 
   @media (width < 50rem) {
-    .seshi-header {
-      gap: 0.75rem;
+    .masthead {
+      gap: 0.5rem;
     }
 
-    :global(html[data-has-sidebar]) .right-group {
+    .masthead > nav,
+    .theme {
       display: none;
     }
 
-    .search-slot :global(button[data-open-modal]) {
-      width: var(--seshi-header-control);
+    .search :global(button[data-open-modal]) {
       justify-content: center;
-      padding: 0;
+      width: 2.5rem;
+      background: transparent;
     }
 
-    .right-group :global(select) {
-      font-size: 0.875rem;
+    .home-menu {
+      width: calc(var(--sl-menu-button-size) + var(--sl-nav-gap) - 0.5rem);
+    }
+
+    .home-menu nav {
+      inset: var(--sl-nav-height) 0 0;
+      width: 100%;
+      height: auto;
+      margin: 0;
+      padding: 0;
+      overflow: auto;
+      border: 0;
+      background: var(--sl-color-bg);
     }
   }
 
-  @media (max-width: 25rem) {
-    .social-icons {
+  /* Starlight's print:hidden is in a cascade layer, so the display rules above override it. */
+  @media print {
+    .masthead > nav,
+    .search {
       display: none;
     }
   }

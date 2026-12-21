@@ -1,0 +1,260 @@
+---
+/** One session followed through seshi, on a single thread. The session is synthetic. The samples are
+ * what seshi 0.63.0 wrote and printed when it captured that session, cut to fit and with a stand-in
+ * owner. The key is the example one from AWS's own documentation. */
+import { withBase } from "./links.ts";
+
+const prompt = "The checkout test is flaky in CI. The job signs in with";
+---
+
+<section class="session not-content" aria-labelledby="session-heading">
+  <h2 id="session-heading">Every session has a thread</h2>
+  <p>
+    Follow one prompt from a Claude Code session on a laptop to the search that finds it again.
+  </p>
+  <ol data-thread>
+    <li>
+      <h3><a href={withBase("/capture/")}>Capture</a></h3>
+      <p>
+        A hook in the coding agent reports each finished turn, and an uploader sends the new records.
+      </p>
+      <pre><b>user</b> {prompt} <mark>AKIAIOSFODNN7EXAMPLE</mark>.</pre>
+    </li>
+    <li>
+      <h3><a href={withBase("/redaction/")}>Redact</a></h3>
+      <p>Rules replace secrets on the laptop before the upload, and check again on the way in.</p>
+      <pre><b>user</b> {prompt} <mark>[redacted:aws-access-key]</mark>.</pre>
+    </li>
+    <li>
+      <h3><a href={withBase("/formats/")}>Store</a></h3>
+      <p>The session lands in your own bucket, or in a folder on your machine, as compressed JSON.</p>
+      <pre>owners/alice/sessions/<wbr />b3d41900…/<wbr />trace.7c5b597a….json.gz</pre>
+    </li>
+    <li>
+      <h3><a href={withBase("/search/")}>Search</a></h3>
+      <p>You find it from the CLI or the HTTP API, and your agents find it over MCP.</p>
+      <pre><b>$</b> seshi search flaky checkout test
+<b>#0 user:</b> The checkout test is flaky in CI. The job signs in with [redacted:aws-access-key]…</pre>
+    </li>
+  </ol>
+</section>
+
+<script>
+  // Draws the thread once, when it first comes into view.
+  const thread = document.querySelector<HTMLElement>("[data-thread]");
+  if (thread && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    thread.dataset.thread = "waiting";
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry?.isIntersecting) return;
+        thread.dataset.thread = "drawing";
+        observer.disconnect();
+      },
+      { threshold: 0.2 },
+    );
+    observer.observe(thread);
+  }
+</script>
+
+<style>
+  .session {
+    padding-block: 2.5rem;
+    border-top: 1px solid var(--sl-color-hairline);
+  }
+
+  h2 {
+    font-size: 1.375rem;
+  }
+
+  .session > p {
+    margin-top: 0.375rem;
+    color: var(--sl-color-gray-2);
+  }
+
+  ol {
+    --gap: clamp(1.25rem, 2.5vw, 2rem);
+    --curl: 3.375rem;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-rows: auto auto 1fr;
+    column-gap: var(--gap);
+    margin-top: 1.5rem;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    position: relative;
+    display: grid;
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+    padding-top: 3.25rem;
+  }
+
+  /* The thread: a curl at the head of each step, then a line to the next step's curl. */
+  li::before,
+  li::after {
+    position: absolute;
+    top: 0;
+    left: 0;
+    background: var(--sl-color-accent);
+    content: "";
+  }
+
+  li::before {
+    width: var(--curl);
+    height: 2.125rem;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 54 34'%3E%3Cpath d='M0 31C18 31 39 26 39 13C39 6 33 2.5 27 2.5C21 2.5 15 6 15 13C15 26 36 31 54 31' fill='none' stroke='%23000' stroke-width='3'/%3E%3C/svg%3E")
+      0 0 / 100% 100% no-repeat;
+  }
+
+  li::after {
+    top: calc(2.125rem * 29.5 / 34);
+    right: calc(-1 * var(--gap));
+    left: calc(var(--curl) - 1px);
+    height: calc(2.125rem * 3 / 34);
+  }
+
+  li:last-child::after {
+    right: 0;
+    border-radius: 0 2px 2px 0;
+  }
+
+  h3 {
+    font-size: 1.0625rem;
+  }
+
+  h3 a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  h3 a:hover {
+    color: var(--sl-color-text-accent);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  li p {
+    margin-block: 0.25rem 0.875rem;
+    color: var(--sl-color-gray-2);
+    font-size: 0.9rem;
+    line-height: 1.55;
+    text-wrap: pretty;
+  }
+
+  pre {
+    margin: 0;
+    padding: 0.75rem 0.875rem;
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: var(--seshi-radius);
+    background: var(--seshi-code);
+    color: var(--sl-color-gray-1);
+    font: 0.75rem/1.65 var(--sl-font-mono);
+    overflow-wrap: break-word;
+    white-space: pre-wrap;
+  }
+
+  b {
+    color: var(--sl-color-gray-3);
+    font-weight: 500;
+  }
+
+  mark {
+    padding: 0.1em 0.2em;
+    border-radius: 0.25rem;
+    background: color-mix(in srgb, var(--sl-color-accent) 11%, transparent);
+    color: var(--sl-color-text-accent);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    box-decoration-break: clone;
+  }
+
+  @media (width < 64rem) {
+    ol {
+      --gap: 1.5rem;
+      grid-template: none / minmax(0, 1fr);
+      gap: 0;
+    }
+
+    li {
+      display: block;
+      padding: 0.25rem 0 var(--gap) 3.25rem;
+    }
+
+    /* The same thread, turned to run down the page. */
+    li::before {
+      width: 2.125rem;
+      height: var(--curl);
+      mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 54'%3E%3Cpath d='M3 0C3 18 8 39 21 39C28 39 31.500 33 31.500 27C31.500 21 28 15 21 15C8 15 3 36 3 54' fill='none' stroke='%23000' stroke-width='3'/%3E%3C/svg%3E");
+    }
+
+    li::after {
+      top: calc(var(--curl) - 1px);
+      right: auto;
+      bottom: 0;
+      left: calc(2.125rem * 1.5 / 34);
+      width: calc(2.125rem * 3 / 34);
+      height: auto;
+    }
+
+    li:last-child::after {
+      right: auto;
+      bottom: var(--gap);
+      border-radius: 0 0 2px 2px;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    [data-thread="waiting"] li::before,
+    [data-thread="waiting"] li::after {
+      clip-path: var(--undrawn);
+    }
+
+    [data-thread="drawing"] li::before,
+    [data-thread="drawing"] li::after {
+      animation: draw 0.28s linear backwards;
+      animation-delay: calc(var(--step) * 0.56s);
+    }
+
+    [data-thread="drawing"] li::after {
+      animation-delay: calc(var(--step) * 0.56s + 0.28s);
+    }
+
+    ol {
+      --undrawn: inset(0 100% 0 0);
+    }
+
+    li:nth-child(1) {
+      --step: 0;
+    }
+
+    li:nth-child(2) {
+      --step: 1;
+    }
+
+    li:nth-child(3) {
+      --step: 2;
+    }
+
+    li:nth-child(4) {
+      --step: 3;
+    }
+
+    @media (width < 64rem) {
+      ol {
+        --undrawn: inset(0 0 100% 0);
+      }
+    }
+  }
+
+  @keyframes draw {
+    from {
+      clip-path: var(--undrawn);
+    }
+
+    to {
+      clip-path: inset(0);
+    }
+  }
+</style>

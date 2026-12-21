@@ -120,7 +120,7 @@ const store = z.strictObject({
     .min(1)
     .optional()
     .describe(
-      "An S3-compatible endpoint (MinIO, Backblaze, Wasabi…), which overrides the region; for az://, the blob endpoint, when not https://<account>.blob.core.windows.net (Azurite: http://127.0.0.1:10000/devstoreaccount1); for gs://, the JSON API root, when not https://storage.googleapis.com.",
+      "An S3-compatible endpoint (such as RustFS or MinIO), which overrides the region; for az://, the blob endpoint, when not https://<account>.blob.core.windows.net (Azurite: http://127.0.0.1:10000/devstoreaccount1); for gs://, the JSON API root, when not https://storage.googleapis.com.",
     ),
   account_id: z.string().min(1).optional().describe("The Cloudflare account id (r2://)."),
   account_name: z
