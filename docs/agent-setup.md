@@ -60,8 +60,8 @@ seshi capture status --json
 | What you see | What to do |
 | --- | --- |
 | `seshi: command not found` | Ask to install it, as below |
-| `whoami` exits with `5`, and the message names no address | Nothing is set up yet. Go to [step 2](#2-ask-what-the-person-wants) |
-| `whoami` exits with `5`, and the message names a server or bucket | This machine is already set up, and needs a new sign-in or key. Ask the person before you change anything |
+| `whoami` exits with `5` and says `not signed in: run seshi login --server <url>` | Nothing is set up yet. Go to [step 2](#2-ask-what-the-person-wants) |
+| `whoami` exits with `5` and says anything else | This machine is already set up, and needs a new sign-in or key. Ask the person before you change anything |
 | `whoami` exits with `0` | Seshi is already set up. Tell the person what `where` and `identity.owner` say, run [step 5](#5-check-that-it-works), and ask what they want to change |
 
 To install Seshi on macOS or Linux:

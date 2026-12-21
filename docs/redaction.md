@@ -35,7 +35,7 @@ The built-in rules are in [builtin.toml](../packages/ts/redact/packs/builtin.tom
 
 **Files:** `.env` and `.env.*` (except `.example`, `.sample`, `.template`, and `.dist`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`, `*.jks`, SSH private keys such as `id_rsa` and `id_ed25519`, `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, `.git-credentials`, `.dockercfg`, `.docker/config.json`, `.aws/credentials`, Azure and Google Cloud credential files, `.kube/config`, `*.tfvars`, `*.tfstate`, `secrets.yml`, `secrets.yaml`, `.vault-token`, and Seshi's own credential files.
 
-**Commands:** `printenv`, `env`, `set`, and `export -p` on their own, and the commands that print secrets in `gh`, `glab`, `git credential`, `aws`, `gcloud`, `az`, `kubectl`, `vault`, `op`, `security`, `doppler`, `heroku`, `fly`, `sops`, `ansible-vault`, and `pass`. Seshi misses one of these when something else comes first or in between, as in `kubectl -n prod get secret` or `docker exec app env`.
+**Commands:** `printenv`, `env`, `set`, and `export -p` on their own, and the commands that print secrets in `gh`, `glab`, `git credential`, `aws`, `gcloud`, `az`, `kubectl`, `vault`, `op`, `security`, `doppler`, `heroku`, `fly`, `sops`, `ansible-vault`, and `pass`. Seshi misses one of these when it runs inside another command or has options in the middle, as in `docker exec app env` or `kubectl -n prod get secret`. A prefix such as `sudo` is fine.
 
 Seshi recognizes a file by the path in the call, by a word in a shell command such as `cat .env`, or by a patch header. A sentence that mentions `.env` withholds nothing.
 
@@ -58,7 +58,7 @@ These are results from the built-in rules:
 Expect these to get through:
 
 - **Short secrets.** An assigned value needs 16 characters, or 8 for an access, refresh, or ID token.
-- **Secrets with symbols or spaces.** Seshi reads an assigned value up to its first space or symbol other than `/ + = . _ -`. If fewer than 16 characters come before it, nothing is removed. If more do, the rest of the value stays.
+- **Secrets with symbols or spaces.** Seshi reads an assigned value up to its first space or symbol other than `/ + = . _ -`. If the part before it is too short, nothing is removed. If it is long enough, only that part is.
 - **Secrets in plain sentences,** unless they have a known format, or are in quotes right after a word such as `password` or `password is`.
 - **Hex strings, file paths, and lowercase words** that aren't assigned to a name like `api_key`. They look the same as hashes and ordinary code.
 - **Names, email addresses, phone numbers, customer records, and private topics.** No built-in rule looks for them.

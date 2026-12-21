@@ -23,7 +23,7 @@ Without `--private`, everyone on your team's server can read what you send, unle
 | `seshi upload ~/exports/` | Every session file in a folder |
 | `seshi upload ~/exports/1f2e….jsonl` | One file |
 
-`seshi upload` follows the same [capture rules](capture-rules.md) as live capture, and you can take back what it sends in the same way. Seshi reads a session's repository from its folder on this machine. If that folder isn't here, rules that name a repository don't apply, so check those files before you send them. Claude Code's sessions name [only some of the folders](capture-rules.md#sessions-that-move-between-folders) they worked in. [Labels](uploads.md#labels) come from the environment you run it in and the session's folder.
+`seshi upload` follows the same [capture rules](capture-rules.md) as live capture, and you can take back what it sends in the same way. Seshi reads a session's repository from its folder on this machine. If that folder isn't here, rules that name a repository don't apply, so check those files before you send them. For Claude Code, `seshi upload` checks only the folder where the session started. [Labels](uploads.md#labels) come from the environment you run it in and the session's folder.
 
 ## What to expect
 

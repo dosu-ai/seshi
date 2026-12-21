@@ -72,7 +72,7 @@ Know these limits before you rely on review:
 
 - **It judges one upload at a time.** A long session arrives in many uploads, and the model sees only the new part of each one. Seshi splits a large upload into parts. If one part is dropped, the whole upload is.
 - **It reads messages, reasoning, and tool inputs and results.** It doesn't read labels, the branch, the project name, or the error messages and parameters of LLM calls.
-- **It doesn't cover raw trace records.** For [OpenTelemetry](otlp.md) and [Datadog](datadog.md) sources, Seshi stores each span in the bucket before review, with only the redaction rules applied. Spans stay there even if review drops or redacts the session, until you delete it. `seshi sessions rm` can't find a session that was never published, so delete its `spans/` folder from the bucket yourself.
+- **It doesn't cover raw trace records.** For [OpenTelemetry](otlp.md) and [Datadog](datadog.md) sources, Seshi stores each span in the bucket before review, with only the redaction rules applied. Spans stay there even if review drops or redacts the session, until you delete it with `seshi sessions rm`. That works on a session that review dropped, too.
 - **Text can try to steer it.** The prompts tell the model that session text is data and not instructions, but a page your agent read can still sway its answer.
 
 ### After a drop

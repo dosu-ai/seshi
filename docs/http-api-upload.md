@@ -106,7 +106,7 @@ Send the whole log with `"replace": true` to replace the stored session. Your co
 
 Only the account that first uploaded a session, or an admin, can replace it. With the org key, you also need the session's [retraction secret](#take-a-session-back), in the upload's `X-Seshi-Retract` header.
 
-If model review drops a replacement, the stored session stays as it was, and `bytes_total` is still the end of the old log. Don't carry on from there. Send the whole new log with `replace` again.
+If model review drops a replacement, the stored session stays as it was, and `bytes_total` is still the end of the old log. Don't carry on from there. When the log has grown, send all of it with `replace` again. The same bytes get the same answer, unless you send a new `Idempotency-Key`.
 
 ### Rebuild sessions after an upgrade
 

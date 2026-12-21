@@ -186,7 +186,7 @@ To keep another system up to date, read the change feed instead of listing sessi
    }
    ```
 
-2. Handle each entry, and read the session if you need it. An entry tells you that something changed, but only the session itself has its current state. The server writes the entry just before it makes the change. If the session doesn't show the change yet, read it again a little later, and don't count the entry as handled until then.
+2. Handle each entry, and read the session if you need it. An entry tells you that something changed, but only the session itself has its current state. The server writes the entry just before it makes the change. If the session doesn't show the change yet, keep checking for up to five minutes. After that, count the entry as handled, because the change failed or a later one replaced it.
 
    | `kind` | What happened |
    | --- | --- |

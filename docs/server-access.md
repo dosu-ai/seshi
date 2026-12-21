@@ -39,7 +39,7 @@ Either way, you get one JSON object with `admin_token`, `admin_id`, `admin_owner
 The org key is the quickest way to start. It is also the weakest, because anyone who has it can upload as anyone else.
 
 > [!WARNING]
-> While the org key works, `owner` visibility protects nothing. Anyone with the key can state another person's username and read that person's private sessions. Once everyone has signed in or used an invite, set `auth.org_key.enabled = false` and restart the server. `seshi config check` warns you until you do.
+> While the org key works, `owner` visibility protects nothing. Anyone with the key can state another person's username and read that person's private sessions. Once everyone has signed in or used an invite, set `auth.org_key.enabled = false` and restart the server. `seshi config check` warns you about this only if `default_visibility` or a source is set to `owner`.
 
 People join with the commands in [Signing in](sign-in.md) and [Joining with an invite](sign-in.md#join-with-an-invite). To set up many laptops at once, see [Fleet deployment](fleet.md#signing-in).
 

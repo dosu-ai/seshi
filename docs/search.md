@@ -194,7 +194,7 @@ When you delete a session, take it back, or redact it, search and SQL stop retur
 
 - **With SQLite**, they can stay in the index file, or in the `-wal` file beside it, until SQLite reuses the space. To be sure they are gone, stop the server and delete the index file with its `-wal` and `-shm` files. The server builds a new index when it starts. `seshi search --status` prints [where the file is](search-index.md#where-the-index-lives).
 - **With LanceDB**, they stay in your bucket until the worker rewrites the index, at most once a day. Run `seshi search --scrub --config seshi.toml` to ask for it sooner. [Remove deleted text](search-lancedb.md#remove-deleted-text) covers this, and what you see when a rewrite fails.
-- **In serverless mode**, each teammate whose [`scope`](serverless-laptops.md) includes the session has its text in the index on their own laptop, until that index updates.
+- **In serverless mode**, each teammate whose [`scope`](serverless-laptops.md) includes the session has its text in a SQLite index on their own laptop. After that index updates, the bytes can stay in its files, as above.
 
 ## In this section
 
