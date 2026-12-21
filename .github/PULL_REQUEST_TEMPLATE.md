@@ -32,7 +32,7 @@ Check every line that applies:
 
 ## Docs and privacy
 
-- [ ] Docs that describe the changed behavior are updated (`docs/server.md`, `.env.example`, the READMEs), or nothing user-visible changed.
+- [ ] Docs that describe the changed behavior are updated (the pages in `docs/`, `.env.example`, the READMEs), or nothing user-visible changed.
 - [ ] Every transcript, fixture and golden in this diff is synthetic. Nothing comes from a real session, redacted or not.
 
 <!-- If an agent wrote the change, end with the model and harness, for example

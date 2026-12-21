@@ -1,143 +1,155 @@
 # Trace formats
 
-Seshi normalizes every supported input into a single canonical trace format (`seshi/trace/1`) for storage, and renders export formats on read.
+See which session files Seshi can read, what it stores, and how to save a session in another tool's format. Each agent writes its own kind of log. Seshi turns all of them into one format, so search, SQL, and exports work the same for every agent.
 
-## Supported input formats
+## Find out which format a file is in
 
-When uploading a transcript to `POST /v1/sessions` ([server.md](server.md#post-v1sessions)), specify its `format` (both `seshi upload` and the capture uploader detect it automatically). Seshi normalizes each transcript to [Letta trajectory-v1](https://github.com/letta-ai/trajectory) records using `@letta-ai/trajectory` adapters (plus Seshi fixups) or Seshi's native adapters.
+```sh
+seshi normalize --json session.jsonl
+```
 
-| `format` | Description | Chunked uploads |
-|---|---|---|
-| `claude-code` | Claude Code session log (`~/.claude/projects/…/<session>.jsonl`) | Yes |
-| `codex` | Codex rollout log (`~/.codex/sessions/…`) | Yes |
-| `copilot-cli` | Copilot CLI session log (`~/.copilot/session-state/<id>/events.jsonl`), including the GitHub Copilot app | Yes |
-| `antigravity` | Antigravity step log (`~/.gemini/<surface>/brain/<id>/.system_generated/logs/transcript.jsonl`) from CLI, app, or IDE | Yes |
-| `cursor` | Grok Build's agent transcript (IDE and CLI, formerly Cursor and Cursor CLI) | Yes |
-| `droid` | Factory Droid session log (`~/.factory/sessions/<folder>/<id>.jsonl`); each subagent writes its own file | Yes |
-| `grok` | Session log of the grok CLI, xAI's `grok` command, not Grok Build's CLI (`~/.grok/sessions/<folder, URL-encoded>/<id>/updates.jsonl`); each subagent is a session of its own | Yes |
-| `cursor-cloud-api` | Cursor Cloud agent runs streamed from the Cloud Agents API, one JSONL line per run (written by the [Cursor Cloud poller](cursor-cloud.md)) | Yes, at run boundaries |
-| `opencode` | OpenCode session export (`format: "json"`) | No (whole documents only) |
-| `pi` | pi session log (including forks OMP and OpenClaw) | Yes |
-| `omp` | Oh My Pi session log (`~/.omp/agent/sessions/…`): pi's format with a leading title line; parsed identically to `pi`, never auto-detected | Yes |
-| `gemini-cli` | Gemini CLI session log (JSONL since v0.39, or legacy JSON document) | No (whole logs only) |
-| `datadog-trajectory` | [Datadog Trajectory](#datadog-trajectorys-format) session file | Yes |
-| `atif` | [ATIF](#atif-documents) document (`format: "json"`) | No (whole documents only) |
-| `devin` | Devin CLI session rebuilt from Devin's database as an ATIF document with embedded subagents (`format: "json"`); parsed identically to `atif`, never auto-detected | No (whole documents only) |
-| `trajectory` | [Pre-formatted trajectory-v1 records](#trajectory-v1-records) | Yes |
+This prints the format as `agent`, with the records Seshi would store. It uploads nothing. Without `--json`, it prints one record on each line. If Seshi can't tell, it says so and lists the formats you can name with `--agent <format>`.
 
-Two additional ingest paths create sessions directly from spans without a transcript file: OTLP spans ([otlp.md](otlp.md), stored as `otlp-genai`) and Datadog LLM Observability ([datadog.md](datadog.md), stored as `datadog-llmobs`). An S3 source can sync any transcript format listed above from object storage ([s3-sync.md](s3-sync.md)).
+`seshi upload` and [S3 sources](s3-sync.md) with `format = "auto"` recognize files in the same way. They refuse a file that matches more than one format.
 
-## Datadog Trajectory's format
+## Formats you can upload
 
-[Trajectory](https://github.com/datadog-labs/trajectory) is Datadog's capture daemon for coding agents (Claude Code, Codex, Grok Build, pi, and other supported clients). It writes one canonical event per line to `~/.trajectory/trajectories/sessions/<date>/session-<id>.jsonl`.
+`seshi upload` handles all of this for you. If you call [`POST /v1/sessions`](http-api-upload.md) yourself, set `format` to a name from this table. For a format that is one JSON document, also set `encoding` to `"json"`.
 
-Seshi parses this format directly with a built-in adapter (`@letta-ai/trajectory` does not include one), requiring no Trajectory daemon, CLI, or dedicated endpoint. Upload Trajectory files to `POST /v1/sessions` with `agent: "datadog-trajectory"` and the file contents in `transcript`, either whole or [in chunks](server.md#in-chunks) as the daemon appends. Files without a `session_end` event represent active sessions: Seshi normalizes all available events and appends subsequent chunks as continuations.
+| `format` | What it is | In parts |
+| --- | --- | --- |
+| `claude-code` | Claude Code, `~/.claude/projects/…/<session>.jsonl` | Yes |
+| `codex` | Codex, `~/.codex/sessions/…` | Yes |
+| `cursor` | Grok Build, formerly Cursor, in the editor and on the command line | Yes |
+| `copilot-cli` | Copilot CLI and the GitHub Copilot app, `~/.copilot/session-state/<id>/events.jsonl` | Yes |
+| `droid` | Factory Droid, `~/.factory/sessions/<folder>/<id>.jsonl` | Yes |
+| `antigravity` | Antigravity's app, editor, and command line, `~/.gemini/<surface>/brain/<id>/…/transcript.jsonl` | Yes |
+| `gemini-cli` | Gemini CLI, as JSONL or the older JSON document | No |
+| `grok` | xAI's `grok` command, not Grok Build, `~/.grok/sessions/<folder>/<id>/updates.jsonl` | Yes |
+| `opencode` | An OpenCode session export, as JSON | No |
+| `pi` | pi, and its fork OpenClaw | Yes |
+| `omp` | Oh My Pi, `~/.omp/agent/sessions/…` | Yes |
+| `devin` | Devin CLI, rebuilt from its database as an ATIF document | No |
+| `cursor-cloud-api` | Cursor Cloud agents, written by [the server's poller](cursor-cloud.md) | Yes, after each run |
+| `claude-compliance-api` | Claude chats, written by the [Claude compliance source](claude-compliance.md) | Yes |
+| `atif` | An [ATIF document](#atif-documents) from an evaluation tool, or an Amp session | No |
+| `datadog-trajectory` | A [Datadog Trajectory file](#datadog-trajectory-files) | Yes |
+| `trajectory` | [Trajectory-v1 records](#trajectory-v1-records) | Yes |
 
-### Filing and event mapping
+"In parts" means that you can send what was added to the log instead of the whole file. The other formats answer 422 `bad_chunk` if you try. Send the whole document again when it grows, and Seshi adds the new part.
 
-- **Filing and provenance:** Stored under `agent: datadog-trajectory` with trace `source` set to `datadog-trajectory:<client>` (for example, `datadog-trajectory:claude-code`). If the same session is uploaded both natively and via Trajectory, Seshi keeps two distinct archives identifying how each was normalized. `session_id`, `git_branch`, and `parent_session_id` are read from `session_start`.
-- **Retained events:**
-  - `user_prompt` and `input_prompt` -> `user` records (or `observation` records when attributed to a non-human source).
-  - `tool_use` (`phase: pre`) -> tool calls under the client's original tool name.
-  - `tool_use` (`phase: post`) -> tool results with `ok` derived from `success`.
-  - `agent_message` -> `reasoning` and `assistant` records.
-- **Dropped events:** Accounting and lifecycle events (`llm_call`, `turn_end`, `inventory.snapshot`, permissions, and subagent start/stop) are omitted. A subagent's response appears as the `Agent` tool's result, while its own session is recorded in its own file.
-- **Missing start event:** Files without a `session_start` event return `422 normalize_missing_session_start`.
+Seshi can't recognize `omp` and `devin` files by their content, because they look like `pi` and `atif`. Name the format if you upload one yourself.
 
-> [!NOTE]
-> Sessions imported from client history via `trajectory session import` contain no agent prose and include only tool results without calls. Seshi parses them, though most are dropped as `filtered` because they lack conversational content.
+Sessions can also arrive as [OpenTelemetry spans](otlp.md), stored as `otlp-genai`, and from [Datadog LLM Observability](datadog.md), stored as `datadog-llmobs`.
+
+## Save a session in another format
+
+```sh
+seshi sessions export claude-code 4b1a7c1e-52d0-4a43-9d57-8a1f2f0b6c11 --format otlp -o session.json
+```
+
+| Format | What you get |
+| --- | --- |
+| `seshi` | The session as Seshi stores it. This is the default. |
+| `letta` | Plain trajectory-v1 records, without the model requests or where the session came from. |
+| `otlp` | OpenTelemetry GenAI spans, ready to send to any collector. Nothing is lost, and Seshi can turn it back into the original. |
+| `atif` | An ATIF v1.7 document with tokens and cost for each step. |
+
+Over HTTP, use `GET /v1/sessions/:format/:id/trace?render=<format>`.
+
+An `atif` export puts subagents inside the session that started them, up to 256, as long as you may read them. It uses the cost the source reported, or [Seshi's estimate](cost.md) if there is none. The total is there only when every request has a cost.
+
+## What Seshi writes
+
+Seshi stores each session as `seshi/trace/1`, described in [the trace schema](../spec/schemas/trace.schema.json). It holds:
+
+- **Records**, one for each message, tool call, and tool result.
+- **Model requests**, with the model, tokens, and times that the agent logged.
+- **Where it came from**, such as the agent's version and the source.
+- **Labels on records**, for text that [an agent or a plugin added](#content-an-agent-or-a-plugin-adds).
+
+Storing the same conversation twice adds nothing, because Seshi compares the records and ignores the times. [The storage layout](../spec/layout.md) shows where the files go.
+
+### Tokens and models
+
+| Source | Where Seshi reads them |
+| --- | --- |
+| Claude Code | The model and usage of each request. |
+| Codex | The model of the turn, and the token count after each response. |
+| pi | The model and usage of each answer. |
+| OpenTelemetry, Datadog | The usage on each span. |
+
+If you upload a Codex log in parts, cut it after a token count. A part that ends between a response and its count leaves that response without tokens.
+
+### Long tool results
+
+Seshi keeps up to 1,048,576 characters of each tool result and of each tool call's input. From a longer result, it keeps the start and the end, with `… [truncated, N more chars]` between them. An admin can change this with `limits.max_tool_chars`, where `0` means no limit. Sessions that arrive as spans are stored as they were sent. [Grok Build's hooks](grok-build.md) cut results at 32,000 characters.
+
+Each result also records its original length as `size.chars`, and for files and images from Claude Code, `size.bytes`. If redaction removed something, the length is the one after redaction, so it can't give away how long a secret was.
 
 ## ATIF documents
 
-[ATIF](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md) is Harbor's Agent Trajectory Interchange Format: a single JSON document per session exported by evaluation harnesses (such as [Decant](https://github.com/dosu-ai/decant)). Upload ATIF documents with `agent: "atif"` and `format: "json"`. Seshi normalizes them using `@letta-ai/trajectory`'s `atif` adapter with the following server rules:
+[ATIF](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md) is Harbor's Agent Trajectory Interchange Format, one JSON document for each session. Evaluation tools such as [Decant](https://github.com/dosu-ai/decant) export it.
 
-- **Whole documents only:** Chunked uploads (`offset > 0`) return `422 bad_chunk` regardless of `format`. Resend a grown document in full to append new steps as a continuation; resend a rewritten document with `replace` as the original writer.
-- **Supported versions (`ATIF-v1.0` through `ATIF-v1.8`):** Newer versions fail with `422 normalize_invalid_input` (reporting the unsupported version). The underlying adapter reads up to v1.7; Seshi downgrades v1.8 documents to v1.7 by converting `audio` content parts (the single v1.8 addition) to `[audio]`, matching how the adapter converts images to `[image]`.
-- **Harness identification (`agent.name`):** Sessions are filed under `format: atif` (which determines the archive ID), while trace `source` is set to `agent.name` (such as `claude-code`, `codex`, or `copilot-cli`), falling back to `atif` if blank or containing control characters. The trace's `format` field records `atif`.
-- **Tool errors (`extra.is_error`):** ATIF has no standard tool success field. If a tool result's `extra.is_error` is a boolean, Seshi derives `ok` from it; otherwise `ok` is omitted.
-- **Step metrics as LLM calls:** Each agent step's `metrics` object creates an LLM call linked to that step's records:
-  - `prompt_tokens` (which includes cached tokens) -> `input_tokens`
-  - `completion_tokens` -> `output_tokens`
-  - `cached_tokens` -> `cache_read_input_tokens`
-  - `model_name` (falling back to `agent.model_name`)
-  - `cost_usd` -> recorded as the call's cost and reported instead of Seshi's own pricing catalog ([cost.md](cost.md))
-  - Steps match records by timestamp; two agent steps with identical timestamps do not retain an LLM call. Token IDs and logprobs are dropped.
-- **Embedded subagents (`subagent_trajectories`):** Embedded subagents (including nested ones) are extracted prior to normalization and stored as independent `atif` sessions with `parent_session_id` pointing to the embedding session:
-  - Each subagent is filed under its own `session_id`, falling back to `<parent>/<trajectory_id>` when missing or already used (or `<parent>/subagent-<n>` if neither exists). Parent `subagent_trajectory_ref` entries matching `trajectory_id` are updated with the assigned `session_id`.
-  - Subagents without `schema_version` or `agent` inherit them from their parent. The parent retains each subagent's tool result (`subagent_trajectory_ref`) as JSON text.
-  - Parent sessions are written before their subagents; the HTTP response reflects the parent session, and resends return the original response (including subagent writes). If a parent is not stored (filtered or dropped by model review), its subagents are skipped.
-  - Subagent rejections (unparseable input, or a key collision with an existing session that has a different parent or no parent) are recorded as individual failures without failing the parent upload.
-  - Documents embedding more than 256 subagents fail with `422 normalize_invalid_input`. Subagents can also be uploaded separately with `parent_session_id`.
+Upload it with `format: "atif"` and `encoding: "json"`. Also pass `project` and `branch`, because Seshi doesn't read them from the document.
+
+- **Versions** 1.0 to 1.8 work. A newer one fails with 422 `normalize_invalid_input`.
+- **The agent's name** comes from `agent.name`, so you can still tell Claude Code from Codex. The session's `format` stays `atif`.
+- **Failed tools** are marked only if the result has `extra.is_error`. ATIF has no field of its own for this.
+- **Tokens and cost** come from each step's `metrics`. A `cost_usd` there is used instead of [Seshi's estimate](cost.md). Give each step its own time, because two steps with the same time get no model request.
+- **Dropped:** system steps, other `extra` fields, token ids, and log probabilities. Images and audio become `[image]` and `[audio]`.
+
+If the document changed instead of growing, send it with `replace`. Only whoever uploaded it first can do that.
+
+### Subagents in an ATIF document
+
+Seshi stores each session in `subagent_trajectories`, nested ones too, as a session of its own with a link to its parent. The answer to your upload is about the parent.
+
+- A subagent without a `session_id`, or with one that is taken, is named `<parent>/<trajectory_id>`. Without that, it is `<parent>/subagent-<n>`.
+- If one subagent can't be stored, the others and the parent still are. The failure is in the source's list of failed records.
+- If the parent isn't stored, neither are its subagents.
+- A document can hold 256 subagents. A bigger one fails with 422 `normalize_invalid_input`.
+
+## Datadog Trajectory files
+
+[Trajectory](https://github.com/datadog-labs/trajectory) is Datadog's capture tool for coding agents. It writes `~/.trajectory/trajectories/sessions/<date>/session-<id>.jsonl`. Upload the file with `format: "datadog-trajectory"`, whole or in parts. You don't need Trajectory's daemon for that.
+
+Seshi keeps prompts, answers, reasoning, tool calls, and tool results. It leaves out token accounting, permission prompts, and other events about the session itself, so these sessions have no cost.
+
+- The session's source is `datadog-trajectory:<client>`, such as `datadog-trajectory:claude-code`. If you also capture that agent with Seshi, you get two sessions.
+- A file without a `session_start` event fails with 422 `normalize_missing_session_start`. One without a `session_end` is a session that is still running, and works.
+- Subagents have files of their own.
 
 > [!NOTE]
-> The ATIF adapter drops system steps (matching all other adapters) and `extra` fields. Because `cwd` and `git_branch` are not carried into the trace, pass `project` and `branch` explicitly in your upload request.
+> Files made by `trajectory session import` hold tool results and nothing the agent said. Seshi can read them, but doesn't store most of them, because they hold no conversation.
 
 ## Trajectory-v1 records
 
-To upload logs that are already formatted as Letta trajectory-v1 (one JSON record per line), set `agent: "trajectory"`. Both whole and chunked uploads are supported.
-
-Seshi skips normalization, parses and validates each line (returning `422 normalize_invalid_input` for invalid JSON or non-trajectory-v1 records), and runs standard redaction rules. As with all chunked uploads, a chunk's `meta` record is dropped. Trace `source` is taken from the records' `meta`.
-
-## Format detection
-
-To inspect which format Seshi detects for a transcript file, run:
-
-```sh
-seshi normalize --json <file>
-```
-
-This prints the detected format (under `agent`) along with normalized records, or exits with an error if no format matches. `seshi upload` and S3 sources with `format = "auto"` use the same detector.
-
-Detection inspects the beginning of the file (ignoring a truncated trailing line, or reading opening JSON keys for ATIF, OpenCode, and Gemini CLI) and rejects ambiguous inputs matching multiple formats. Every format above is distinguished automatically except pi forks (OMP and OpenClaw), which share pi's format and report as `pi`. The `omp` format comes from Oh My Pi capture and `seshi upload` of its files.
+If you already have [Letta trajectory-v1](https://github.com/letta-ai/trajectory) records, one JSON object on each line, upload them with `format: "trajectory"`. Seshi checks each line and redacts it, and doesn't convert anything. A line that isn't valid fails the upload with 422 `normalize_invalid_input`. When you send a log in parts, Seshi uses the `meta` record of the first part and drops later ones.
 
 ## Content an agent or a plugin adds
 
-Some agents inject text that the user did not type into a user turn, such as file contents or plugin context visible to the model. Seshi stores this content on its own user record labeled `synthetic: true` with its text preserved unchanged.
+Agents and their plugins put text into a prompt that you didn't type, such as a file you mentioned with `@`. Seshi stores it as a user record of its own with the label `synthetic: true`, and leaves the text as it was.
 
-Integrators that want to exclude injected content from storage can set `session_capture.omit = true` in the agent's item metadata (exported as `SESSION_CAPTURE_KEY` in `@seshi/formats`). The flag applies only when strictly equal to boolean `true`. When set, Seshi strips the text before redaction or storage and writes a placeholder user record with empty content, `synthetic: true` (when marked by the agent), and `omitted: 1`.
+If you write a plugin, you can keep such text out of Seshi. Put this in the item's metadata:
 
-| `format` | Labeled `synthetic` | Metadata location for omit flag | Ignored on |
-|---|---|---|---|
-| `opencode` | A user message text part with `synthetic: true` (such as an `@`-mention file read or plugin context) | The part's `metadata` | Assistant message parts (text, reasoning, tool calls, and results) |
-| `pi`, `omp` | A `custom_message` entry added by an extension (`pi.sendMessage` or `before_agent_start`), stored as a user message | The entry's `details` | `message` entries (user prompts, assistant messages, and tool results including their `details`) |
+```json
+{ "session_capture": { "omit": true } }
+```
 
-Labels are matched to records by item ID (an OpenCode part's `id` or a pi entry's `id`), so items lacking an ID cannot be labeled:
-- Flagged OpenCode parts without an `id` are dropped without creating a record.
-- pi `custom_message` entries without an `id` are not stored.
-- Unflagged synthetic content is never rewritten, reclassified, or dropped.
-- Other formats do not support per-item metadata, so `session_capture.omit` does not apply to them.
-- `synthetic` and `omitted` labels exist only in the canonical trace: they are stripped in the `letta` render and excluded from `content_hash`.
+Seshi then drops the text before it stores anything, and leaves an empty record with `omitted: 1` in its place.
+
+| `format` | Which text gets the label | Where to put `session_capture` |
+| --- | --- | --- |
+| `opencode` | A text part of a user message with `synthetic: true` | The part's `metadata` |
+| `pi`, `omp` | A `custom_message` that an extension adds with `pi.sendMessage` or `before_agent_start` | The entry's `details` |
+
+- The value has to be the boolean `true`. The text `"true"` does nothing.
+- It works only on the text in the table. Prompts, answers, tool calls, and tool results are always kept.
+- Give each item an `id`. Seshi matches the labels by it. An OpenCode part that asks to be left out and has no `id` is dropped without a record, and a pi `custom_message` without one is never stored.
+- Other formats have no place for this setting.
+- `letta` exports don't have these labels.
 
 ### Compaction
 
-When an agent compacts its context window, it replaces prior history with a summary so the model no longer sees earlier messages. Because the raw transcript preserves all messages, Seshi marks the summary's user record with `compaction: true` and `synthetic: true`. Subsequent model calls are understood to see only the summary and records following it (system prompts and tool definitions are not in the transcript).
-
-| `format` | Labeled `compaction` |
-|---|---|
-| `claude-code` | User rows marked `isCompactSummary`, written after `/compact` or automatic compaction |
-
-## What seshi writes
-
-Every ingested session is stored in the canonical `seshi/trace/1` format ([`spec/schemas/trace.schema.json`](../spec/schemas/trace.schema.json)). It contains trajectory-v1 records, events, and a content hash, along with metadata preserved from raw transcripts: per-LLM-call model and token usage, record IDs, tool call IDs and timings, synthetic/omitted flags (`synthetic`, `omitted`), compaction markers (`compaction`), and provenance.
-
-### Model and token usage extraction
-
-- **Claude Code:** Reads `message.model` and `message.usage` per request.
-- **Codex:** Reads `turn_context` model and `token_count` per model response. *(A Codex chunk split between a response and its `token_count` leaves that response's records without an LLM call.)*
-- **pi:** Reads `model` and `usage` on each assistant message (`input` excludes cached tokens across all providers, matching Anthropic's convention).
-- **OTLP and Datadog:** Reads span usage attributes.
-
-For the storage layout (immutable content-addressed traces, one pointer per session, and an append-only change feed), see [`spec/layout.md`](../spec/layout.md).
-
-### Export and render formats
-
-Alternative formats are rendered on read via `GET /v1/sessions/:format/:id/trace?render=` or `seshi sessions export --format`:
-
-| Render format | Output |
-|---|---|
-| `seshi` *(default)* | The stored canonical `seshi/trace/1` trace. |
-| `letta` | Letta trajectory-v1 (`sessionstorage/trace/1`): plain trajectory-v1 records with events and hash, omitting `llm_calls` and `provenance`. |
-| `otlp` | An OTLP/HTTP JSON `ExportTraceServiceRequest` containing OpenTelemetry GenAI spans (`invoke_agent`, one `chat` span per model turn with `gen_ai.usage.*`, and one `execute_tool` span per tool call), ready to post to any collector. Lossless: Seshi can reconstruct the canonical trace from it. |
-| `atif` | An ATIF-v1.7 document containing token usage and cost (using reported `cost_usd`, or Seshi's catalog price) as step metrics, plus `total_cost_usd` when every call has a cost. Tool results containing a `subagent_trajectory_ref` are restored as refs, and referenced subagent sessions (and their descendants) are embedded once under their parent in `subagent_trajectories` with their session ID as `trajectory_id` (up to 256, provided metadata lists the referencing session as parent and the caller has read access); other refs remain as stored. Token counts follow ATIF rules (`prompt_tokens` includes cached tokens). |
-
-`content_hash` is computed strictly from records (never from timestamps), so re-exporting an unchanged conversation writes nothing new. Golden test fixtures in `spec/testdata/` and each integration's `testdata/` pin this behavior.
+When Claude Code runs out of room, or you run `/compact`, it replaces the conversation so far with a summary. The log keeps everything, so Seshi does too. It marks the summary with `compaction: true` and `synthetic: true`. The model saw only the summary and what came after it. Other formats don't get this label.

@@ -5,6 +5,7 @@ import starlightLinksValidator from "starlight-links-validator";
 import starlightLlmsTxt from "starlight-llms-txt";
 import starlightOpenAPI, { openAPISidebarGroups } from "starlight-openapi";
 import { forAgents, pageList } from "./scripts/for-agents.ts";
+import { shortCode, tableLabels } from "./scripts/markdown-plugins.ts";
 import { SITE } from "./site.config.ts";
 import pages from "./src/generated/pages.json" with { type: "json" };
 import sidebar from "./src/generated/sidebar.json" with { type: "json" };
@@ -13,7 +14,7 @@ const siteUrl = `${SITE.origin}${SITE.base}/`;
 // llms-small.txt holds the home page, the overview, and the core user guides; deployment,
 // security, integration, and developer reference groups are each exposed as separate sets,
 // and every page is included in llms-full.txt.
-const userGroupLabels = ["Get started", "Search and AI"] as const;
+const userGroupLabels = ["Get started", "Capture", "Search and AI"] as const;
 const userGroups = new Set<string>(userGroupLabels);
 for (const label of userGroupLabels) {
   if (!sidebar.some((group) => group.label === label)) {
@@ -21,6 +22,7 @@ for (const label of userGroupLabels) {
   }
 }
 const referenceGroups = sidebar.filter((group) => !userGroups.has(group.label));
+const slugs = (group: (typeof sidebar)[number]) => group.items.map((item) => item.slug);
 const description =
   "Capture, redact, store, and search coding-agent sessions in your own object storage.";
 const dosu = { "@type": "Organization", name: "Dosu", url: "https://dosu.dev" };
@@ -43,7 +45,7 @@ const structuredData = {
       "@id": `${siteUrl}#software`,
       name: "seshi",
       description:
-        "Open-source CLI, capture hooks, and server that capture coding-agent sessions, redact secrets, and store searchable traces in your own object storage.",
+        "An open source CLI, capture hooks, and server that record coding-agent sessions, redact secrets, and store searchable traces in your own object storage.",
       applicationCategory: "DeveloperApplication",
       operatingSystem: "macOS, Linux, Windows",
       url: siteUrl,
@@ -64,7 +66,12 @@ export default defineConfig({
   site: SITE.origin,
   base: SITE.base,
   // Smart punctuation would turn the `--flag` and `->` in prose into dashes and arrows.
-  markdown: { processor: satteri({ features: { smartPunctuation: false } }) },
+  markdown: {
+    processor: satteri({
+      features: { smartPunctuation: false },
+      hastPlugins: [shortCode, tableLabels],
+    }),
+  },
   integrations: [
     starlight({
       title: "seshi",
@@ -95,41 +102,21 @@ export default defineConfig({
         Header: "./src/components/Header.astro",
         Hero: "./src/components/Hero.astro",
         PageTitle: "./src/components/PageTitle.astro",
+        Sidebar: "./src/components/Sidebar.astro",
         SiteTitle: "./src/components/SiteTitle.astro",
         TableOfContents: "./src/components/TableOfContents.astro",
       },
-      // Dark terminal code blocks in both themes for consistent contrast.
-      expressiveCode: {
-        themes: ["github-dark-default"],
-        styleOverrides: {
-          borderColor: "var(--seshi-code-border)",
-          borderRadius: "10px",
-          codeBackground: "#0f1420",
-          codeFontFamily: "var(--__sl-font-mono)",
-          codeFontSize: "0.845rem",
-          codeLineHeight: "1.6",
-          codePaddingBlock: "0.95rem",
-          codePaddingInline: "1.1rem",
-          frames: {
-            editorActiveTabBackground: "#0f1420",
-            editorTabBarBackground: "#171e2d",
-            editorTabBarBorderBottomColor: "#242e42",
-            frameBoxShadowCssValue: "0 1px 2px rgba(0, 0, 0, 0.08)",
-            terminalBackground: "#0f1420",
-            terminalTitlebarBackground: "#171e2d",
-            terminalTitlebarBorderBottomColor: "#242e42",
-          },
-        },
-      },
-      social: [{ icon: "github", label: "GitHub", href: SITE.repo }],
       customCss: [
-        "@fontsource-variable/manrope",
+        "@fontsource-variable/mona-sans",
         "@fontsource-variable/jetbrains-mono",
         "./src/styles/brand.css",
       ],
       sidebar: [
         { label: "Overview", link: "/overview/" },
-        ...sidebar.map((group) => ({ label: group.label, items: group.items })),
+        ...sidebar.map((group) => ({
+          label: group.label,
+          items: group.items.map(({ slug, label }) => ({ slug, label })),
+        })),
         ...openAPISidebarGroups,
       ],
       plugins: [
@@ -148,11 +135,11 @@ export default defineConfig({
             forAgents(siteUrl),
             pageList(pages, siteUrl),
           ].join("\n\n"),
-          exclude: referenceGroups.flatMap((group) => group.items),
+          exclude: referenceGroups.flatMap(slugs),
           customSets: referenceGroups.map((group) => ({
             label: group.label,
-            paths: group.items,
-            description: `the pages under "${group.label}": ${group.items.join(", ")}`,
+            paths: slugs(group),
+            description: `the pages under "${group.label}": ${slugs(group).join(", ")}`,
           })),
         }),
         starlightLinksValidator({

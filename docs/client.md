@@ -1,279 +1,243 @@
 # Client libraries
 
-Official clients for the Seshi HTTP API are available in TypeScript ([`@dosu/seshi-client`](#dosuseshi-client)) and Python ([`seshi`](#python-seshi)). Both packages are released in lockstep at the same version as the `seshi` binary.
+Call a Seshi server from your own TypeScript or Python code. Use a client to upload sessions from a tool Seshi doesn't capture, to follow new sessions as they arrive, or to build on search and SQL.
 
-Two TypeScript packages are published to npm on every release ([install.md](install.md#npm)) as ES modules for Node 20+ and Bun, complete with TypeScript declarations:
+| Package | Install | Needs |
+| --- | --- | --- |
+| [`@dosu/seshi-client`](https://www.npmjs.com/package/@dosu/seshi-client) | `npm i @dosu/seshi-client` or `bun add @dosu/seshi-client` | Node 20 or later, or Bun |
+| [`seshi`](https://pypi.org/project/seshi/) | `pip install seshi` or `uv add seshi` | Python 3.10 or later |
 
-| Package | Description |
-|---|---|
-| `@dosu/seshi-client` | Typed HTTP client for communicating with a Seshi server. Depends only on `@dosu/seshi-model`. |
-| `@dosu/seshi-model` | Shared types (canonical traces, stored objects, session API), canonical text and hashing utilities, and trace validation. |
+Both have the same version as the Seshi release they came with. They talk to a server and never write to a bucket, so the server's redaction always runs. To capture sessions on your own machine, [install Seshi](capture.md) instead.
 
-Use these client libraries for programmatic access to a Seshi server, such as custom uploaders, change-feed consumers, and search tools. To capture sessions on developer laptops, use the `seshi` binary ([capture.md](capture.md)); to write directly to a bucket without running a server, use CLI serverless mode ([serverless.md](serverless.md)).
-
-> [!NOTE]
-> No client library writes directly to a storage bucket. Only the Seshi server (or serverless mode's in-process `Instance`) writes to storage, guaranteeing that redaction rules always run.
-
-## `@dosu/seshi-client`
-
-Install from npm:
-
-```sh
-npm i @dosu/seshi-client      # or: bun add @dosu/seshi-client
-```
-
-### Quickstart
+## TypeScript
 
 ```ts
 import { HttpSeshi, OffsetMismatch } from "@dosu/seshi-client";
 
-const db = new HttpSeshi({
-  server: "https://seshi.acme.internal",
-  token: process.env.ACME_SESHI_TOKEN!, // device, service, admin, static token, or org key
-  user: "alice@acme.com",               // required with the org key only: username to write as
+const seshi = new HttpSeshi({
+  server: "https://seshi.acme.com",
+  token: process.env.ACME_SESHI_TOKEN!,
+  user: "alice@acme.com", // Only with the org key
 });
+```
 
-const answer = await db.ingest({
+Upload a session, then send only what was added as its log grows:
+
+```ts
+const answer = await seshi.ingest({
   format: "claude-code",
-  session_id: "8f1c…",
-  transcript: await Bun.file("8f1c….jsonl").text(),
-  project: "github.com/acme/widget",
-});
-// { status: "stored", content_hash: "…", records_total: 41, bytes_total: 48213, … }
-
-// As the log grows, send only the newly appended bytes from the previous offset.
-await db.ingest({
-  format: "claude-code",
-  session_id: "8f1c…",
-  transcript: tail,
-  offset: answer.bytes_total,
+  session_id: id,
+  transcript: log,
+  repo: "github.com/acme/widget",
 });
 
-const session = await db.getSession("claude-code", "8f1c…");
-const trace = await db.getTrace("claude-code", "8f1c…", undefined, "otlp");
-const page = await db.listSessions({ limit: 50 });
-const feed = await db.changes({ after: cursor });
-const everyone = await db.allChanges({ after: allCursor }); // requires service token or admin
-const found = await db.search({ q: "flaky checkout test", repo: "widget", sort: "recent" });
+try {
+  await seshi.ingest({
+    format: "claude-code",
+    session_id: id,
+    transcript: tail,
+    offset: answer.bytes_total,
+  });
+} catch (err) {
+  if (!(err instanceof OffsetMismatch)) throw err;
+  // Send the log again from byte err.expected
+}
+```
+
+Find sessions, and read what happened around each match:
+
+```ts
+const found = await seshi.search({ q: "flaky checkout test", repo: "widget", sort: "recent" });
+for (const { owner, archive_id, matches } of found.results) {
+  const seq = matches[0]?.seq;
+  const read = await seshi.sessionEventsByArchive(owner, archive_id, { around: seq, context: 3 });
+  for (const event of read.events) console.log(event.seq, event.role, event.text);
+}
 ```
 
 > [!WARNING]
-> Do not prefix your application's environment variables with `SESHI_` (notice `ACME_SESHI_TOKEN` above). Both the `seshi` CLI and server interpret every `SESHI_*` environment variable as a configuration setting and refuse to start if an unrecognized one is set ([config.md](config.md)).
-
-Upload semantics (whole documents, chunks, continuations, forks, and resends) are governed by the server ([server.md](server.md#post-v1sessions)). The client forwards your request payloads and maps server responses to typed objects or errors.
-
-### Methods
-
-| Method | Endpoint and behavior |
-|---|---|
-| `ingest(upload)` | `POST /v1/sessions` |
-| `getSession(format, id, {owner})` | `GET /v1/sessions/:format/:id`. Returns `null` when not stored or not readable. |
-| `getTrace(format, id, hash?, render?, {owner})` | `GET …/trace`, rendered as `seshi` (default), `letta`, `otlp`, or `atif` ([formats.md](formats.md#what-seshi-writes)). Returns `null` when not stored or redacted. |
-| `listSessions({owner, limit, after})` | `GET /v1/sessions` |
-| `staleSessions({limit, after})` | `GET /v1/sessions/stale`: returns the caller's sessions built by an older normalizer, for resending with `rebuild`. |
-| `tombstone(format, id, {owner, retractSecret})` | `DELETE /v1/sessions/:format/:id`, or retracts using the uploading machine's secret. |
-| `setVisibility(format, id, visibility, {owner})` | `PATCH /v1/sessions/:format/:id` |
-| `reviews(format, id, {owner})` | `GET …/reviews`: returns model review decisions for each write. |
-| `getSessionByArchive(owner, archiveId)`, `getTraceByArchive(owner, archiveId, hash?, render?)`, `reviewsByArchive(owner, archiveId)` | `GET /v1/owners/:owner/sessions/:archive_id`, `/trace`, and `/reviews`: fetches sessions by the owner and archive ID returned in change entries or search results. |
-| `changes({after, since, limit})` | `GET /v1/changes`: reads the caller's change feed. |
-| `allChanges({after, since, limit})` | `GET /v1/changes/all`: unified change feed across all owners, each entry including `owner`; pass the previous page's opaque `cursor` as `after`. Requires a service token or admin (`Forbidden` otherwise). Throws `ServerError` with `503` while the search index performs its initial build, or `404` when search is disabled ([server.md](server.md#every-owners-change-feed)). |
-| `search(request)` | `GET /v1/search` ([search.md](search.md)) |
-| `searchSessions(request)` | `GET /v1/search/sessions`: lists sessions overlapping a time window (last 7 days by default), newest first as `SessionList`. `since` and `until` accept timestamps or durations (such as `7d`); `after` accepts the previous page's `cursor` ([search.md](search.md#listing-and-reading-sessions)). |
-| `sessionEvents(format, id, request, {owner})`, `sessionEventsByArchive(owner, archiveId, request)` | `GET …/events`: reads a slice of session events numbered by `seq` across traces (`SessionEvents`). All refusals throw `ServerError` (`404`, `410 redacted`, `409 head_changed`, `400 bad_query`). |
-| `me()` | `GET /v1/me`: returns the authenticated credential's identity and the server's storage bucket. |
-| `owners({after, limit})` | `GET /v1/owners` |
-| `redactionRules()`, `redactionRulesSince(etag)` | `GET /v1/redaction/rules`: fetches rules for client-side redaction prior to upload. |
-| `captureRulesSince(etag)` | `GET /v1/capture/rules`: fetches the organization's exclude list applied by laptops before upload (returns `404` on older servers). |
-| `createToken`, `listTokens`, `revokeToken`, `revokeOwnerTokens` | `/v1/tokens` *(admin only)* |
-| `jobs()`, `sources({days})`, `source(id)`, `records(kind, id, …)` | `/v1/admin/jobs` and `/v1/admin/sources` *(admin only)* |
-| `reload()`, `configStatus()` | `POST` and `GET /v1/admin/reload` *(admin only)*: reapplies config files and inspects the active configuration generation. A rejected reload returns its `errors` instead of throwing. |
-| `runtimeConfig({wait})`, `patchRuntimeConfig({set, unset}, {ifMatch, create})`, `putConfigFile(name, content, …)`, `deleteConfigFile(name, …)`, `putSource(id, source, …)`, `deleteSource(id, …)`, `reviewKeys()`, `putReviewKey(name, value, …)`, `deleteReviewKey(name, …)`, `resealSecrets()` | Bucket runtime configuration endpoints for servers running with `server.runtime_config = "store"` ([config.md](config.md#runtime-config-in-the-bucket-serverruntime_config--store)) *(admin only)*. Writes are validated before saving and guarded with `If-Match` (`ifMatch` ETag) or `If-None-Match: *` (`create`). Source secrets and review keys are sealed and never returned. |
-
-Two standalone functions handle unauthenticated discovery and token exchange:
-- `authConfig({server})`: discovers which authentication methods the server accepts.
-- `exchangeIdToken({server}, request)`: exchanges an IdP ID token for a Seshi session token.
-
-### Options
-
-Pass `server`, `token`, and any of the following optional settings to `new HttpSeshi(...)`:
-
-| Option | Description |
-|---|---|
-| `user` | Required when authenticating with the org key: sets the target username via `X-Seshi-User`. |
-| `timeoutMs` | Per-request timeout in milliseconds. Defaults to `120000` (120 seconds, matching the server's idle timeout); set to `0` to disable. |
-| `gzipFrom` | Minimum body size in bytes to gzip-compress before sending. Defaults to 8 KiB. |
-| `ndjsonFrom` | Minimum size in bytes for `jsonl` uploads to stream as NDJSON (metadata fields on the first line, followed by the raw transcript) when the server's `GET /v1/auth/config` advertises NDJSON support (checked once per server per process). Defaults to 1 MiB; set to `Infinity` to always send JSON. |
-| `userAgent` | Custom `User-Agent` header so server logs identify your client. Defaults to `@dosu/seshi-client/<version>`. |
-| `fetch` | Custom `fetch` implementation for tests or custom transports. |
-
-### Errors
-
-Server error responses are mapped directly to typed client error classes:
-
-| Error | Cause and recovery |
-|---|---|
-| `SessionRejected` (`code`) | The transcript cannot be stored (`unsupported_agent`, `too_large`, `bad_chunk`, `normalize_<code>`, etc.). Retrying the same bytes will not succeed. |
-| `OffsetMismatch` (`expected`) | A chunk's `offset` does not match the end of the server's stored log. Resend starting from `expected`. |
-| `SessionConflict` | A full upload does not extend the stored session. Resend with `replace` if you are the original writer. |
-| `Forbidden` | The credential lacks permission for the requested action. |
-| `StoreError` | The server's storage backend failed. Safe to retry. |
-| `PreconditionFailed` | A runtime config write's `ifMatch` or `create` precondition failed. Re-read the config and retry. |
-| `ConfigRejected` (`code`, `problems`) | A runtime config update failed validation (`invalid`) or secret sealing (`sealing`). Nothing was written. |
-| `ServerError` (`status`, `code`) | Any other unexpected HTTP error response. |
-
-## `@dosu/seshi-model`
-
-`@dosu/seshi-model` exports the shared TypeScript types (`SessionMetadata`, `ChangeEntry`, `StoredTrace`, upload envelopes, and search types) along with canonical helper functions that all implementations must match:
-
-- `canonicalText` and `canonicalJson` for deterministic serialization.
-- `prefixSha256` and `PrefixHash` for computing the running hash of a session's records.
-- `parseTrace` for validating canonical trace documents.
-
-Use this package in readers that tail the change feed or inspect traces independently.
+> Don't start the names of your own environment variables with `SESHI_`. The `seshi` command and server read every variable with that prefix as a setting, and refuse to start if they don't know it.
 
 ## Python: `seshi`
 
-The Python client lives in [`packages/py/client`](../packages/py/client). It requires Python 3.10+, builds on [httpx](https://www.python-httpx.org/) and [pydantic](https://docs.pydantic.dev/) v2, and provides synchronous (`SeshiClient`) and asynchronous (`AsyncSeshiClient`) clients with identical methods. It is published to PyPI as `seshi` at the binary's version.
-
-Install from PyPI:
-
-```sh
-pip install seshi        # or: uv add seshi
-```
-
-### Quickstart
-
 ```python
 import os
+
 from seshi import OffsetMismatch, SeshiClient, Upload
 
 with SeshiClient(
-    "https://seshi.acme.internal",
-    os.environ["ACME_SESHI_TOKEN"],   # device, service, admin, static token, or org key
-    user="alice@acme.com",            # required with the org key only: username to write as
-) as db:
-    answer = db.ingest(Upload(format="claude-code", session_id="8f1c…", transcript=log))
-    # Stored(status='stored', content_hash='…', records_total=41, bytes_total=48213, …)
-
-    # As the log grows, send only the newly appended bytes from the previous offset.
+    "https://seshi.acme.com",
+    os.environ["ACME_SESHI_TOKEN"],
+    user="alice@acme.com",  # Only with the org key
+) as seshi:
+    answer = seshi.ingest(Upload(format="claude-code", session_id=session_id, transcript=log))
     try:
-        db.ingest(
+        seshi.ingest(
             Upload(
                 format="claude-code",
-                session_id="8f1c…",
+                session_id=session_id,
                 transcript=tail,
                 offset=answer.bytes_total,
             )
         )
     except OffsetMismatch as err:
-        ...  # resend starting from err.expected
+        ...  # Send the log again from byte err.expected
 
-    session = db.get_session("claude-code", "8f1c…")
-    trace = db.get_trace("claude-code", "8f1c…", render="otlp")  # returns OtlpTrace
-    page = db.list_sessions(limit=50)
-    for change in db.iter_changes(after=cursor):  # paginates automatically
-        cursor = change.key
-    for change in db.iter_all_changes(since="2026-11-01T00:00:00.000Z"):  # service token or admin
-        trace = db.get_trace_by_archive(change.owner, change.entry.archive_id)
-    found = db.search("flaky checkout test", repo="widget", sort="recent")
+    for hit in seshi.search("flaky checkout test", repo="widget", sort="recent").results:
+        read = seshi.session_events_by_archive(
+            hit.owner, hit.archive_id, around=hit.matches[0].seq, context=3
+        )
 ```
 
-For async code, use `AsyncSeshiClient`:
+`AsyncSeshiClient` has the same methods for async code. Use it with `async with`, and loop over its `iter_*` methods with `async for`.
 
-```python
-from seshi import AsyncSeshiClient
+Requests and answers are [Pydantic](https://docs.pydantic.dev/) v2 models from `seshi.models`. A few things to know:
 
-async with AsyncSeshiClient(server, token) as db:
-    async for change in db.iter_changes():
-        ...
+- **Names** match the server's JSON, except `schema`, which is `schema_`, and OpenTelemetry's fields, which are in snake case. Use `model_dump(by_alias=True)` to get the JSON names back.
+- **Times** stay the text the server sent. You can pass a `datetime` for `since` and `until`.
+- **New fields** from a newer server are kept in `model_extra`, so an older client keeps working.
+- **Typos** in a request are refused before anything is sent. You can pass a plain `dict` instead of a request model.
+
+## Read the answer to an upload
+
+`ingest` returns a `status`:
+
+| Status | What happened |
+| --- | --- |
+| `stored` | The records were saved. |
+| `duplicate`, `unchanged` | There was nothing new in them. |
+| `filtered` | The session is too short to keep yet, so the server kept nothing. Send the whole log again once it has grown. |
+| `dropped` | [Model review](model-review.md) decided not to keep these records. Later parts are reviewed as usual. |
+
+Whatever the status, the next part starts at `bytes_total`. That is 0 when the server kept nothing.
+
+[Upload sessions over HTTP](http-api-upload.md) covers whole sessions, parts, and rewrites. Some [formats](formats.md) can only be sent whole.
+
+## Methods
+
+Python uses the same names in snake case, so `getSession` is `get_session`. Exceptions are in the table. Methods that look up one session return `null` or `None` when it isn't stored or you may not read it, except the two that read events, which throw.
+
+### Sessions
+
+| TypeScript | What it does |
+| --- | --- |
+| `ingest(upload)` | Stores a session or adds to one. |
+| `getSession(format, id)` | Gets a session's details. |
+| `getTrace(format, id, hash?, render?)` | Gets the whole session as `seshi`, `letta`, `otlp`, or `atif`. See [Trace formats](formats.md#save-a-session-in-another-format). |
+| `sessionEvents(format, id, request)` | Reads part of a session. |
+| `getSessionByArchive`, `getTraceByArchive`, `sessionEventsByArchive`, `reviewsByArchive` | The same, by the `owner` and `archive_id` that search and change feeds give you. |
+| `listSessions({ owner, after, limit })` | Lists one owner's sessions, a page at a time. Yours by default. |
+| `setVisibility(format, id, visibility)` | Makes a session `org` or `owner`. |
+| `tombstone(format, id)` | Deletes a session. |
+| `reviews(format, id)` | Shows what model review decided for each upload. |
+| `staleSessions()` | Lists your sessions that an older version stored, so you can upload them again with `rebuild`. |
+
+Methods that take a format and an id look among your own sessions. Pass `{ owner }`, or `owner=` in Python, for somebody else's.
+
+### Search and SQL
+
+| TypeScript | What it does |
+| --- | --- |
+| `search(request)` | [Searches](search.md). In Python, the query comes first: `search("flaky test", repo="widget")`. |
+| `searchSessions(request)` | Lists the sessions active in a period, 7 days by default. |
+| `sql({ sql, since, until, max_rows })` | Runs a [SQL query](sql.md). In Python, `sql("SELECT …", since="7d")`. |
+| `sqlSchema()` | Gets the tables and the dialect. |
+
+### Changes
+
+Every session that is stored, changed, or deleted adds an entry to its owner's change feed. Save the cursor, and pass it as `after` next time.
+
+| TypeScript | What it does |
+| --- | --- |
+| `changes({ after, since, limit })` | Reads your own feed. For another owner's, use Python's `changes(owner=…)` or [the API](http-api.md#follow-one-owner). |
+| `allChanges({ after, since, limit })` | Reads [everyone's feed](http-api.md#follow-new-sessions). Needs an admin or a service token, and a server with search on. |
+
+```ts
+let cursor: string | undefined;
+for (;;) {
+  const page = await seshi.allChanges({ after: cursor });
+  for (const { owner, entry } of page.entries) console.log(owner, entry.kind, entry.archive_id);
+  if (page.cursor) cursor = page.cursor;
+  if (!page.truncated) break;
+}
 ```
 
-### Pydantic models and compatibility
+Python can turn the pages for you with `iter_changes`, `iter_all_changes`, and `iter_sessions`. To carry on later from `all_changes`, keep the page's `cursor`. For one owner's feed, the `key` of the last entry works too.
 
-All request and response payloads are defined as Pydantic models in `seshi.models`:
+### Rules, access, and server administration
 
-- **Field naming:** Models match server JSON keys except `schema` (exposed as `schema_`) and OTLP camelCase fields (exposed as `snake_case`). Both serialize and deserialize using their JSON aliases (`model_dump(by_alias=True)`).
-- **Timestamps:** Preserved as the exact RFC 3339 strings returned by the server so timestamps and cursors round-trip faithfully. `since` and `until` parameters also accept `datetime` instances.
-- **Forward compatibility:** Response models preserve unknown fields in `model_extra` and unknown enum values as raw strings, allowing older clients to communicate with newer servers. Response models also accept `agent` as a legacy alias for `format` (used by servers prior to 0.16).
-- **Request validation:** Request models reject unknown fields, except `Upload.format`, which accepts any string format name for the server to validate. Any method accepting a request model also accepts a plain `dict` (for example, `db.ingest({"format": "codex", …})`).
+| TypeScript | What it does |
+| --- | --- |
+| `me()` | Says who your token belongs to. |
+| `owners()` | Lists everyone with stored sessions. |
+| `redactionRules()`, `redactionRulesSince(etag)` | Gets the server's redaction rules, to apply before you upload. |
+| `captureRulesSince(etag)` | Gets the organization's capture rules. Python also has `capture_rules()`. |
+| `createToken`, `listTokens`, `revokeToken`, `revokeOwnerTokens` | Manages tokens. Admins only. |
+| `jobs()`, `sources()`, `source(id)`, `records(kind, id)` | Shows background jobs and what each source took in, failed, or dropped. Admins only. |
+| `reload()`, `configStatus()` | Loads the server's config again, and shows the active one. A config with mistakes comes back as a report, not an error. Admins only. |
+| `runtimeConfig`, `patchRuntimeConfig`, `putConfigFile`, `deleteConfigFile`, `putSource`, `deleteSource`, `reviewKeys`, `putReviewKey`, `deleteReviewKey`, `resealSecrets` | Changes [config kept in the bucket](config.md#runtime-config-in-the-bucket-serverruntime_config--store). Pass `ifMatch` with the ETag you read, so that you don't overwrite someone else's change. Admins only. |
 
-### Python methods
+These work without a token. In TypeScript they are functions. In Python, `auth_config` and `exchange_id_token` are both functions and methods.
 
-All `@dosu/seshi-client` operations are exposed in `snake_case`, along with auto-paginating `iter_*` helpers:
+| TypeScript | What it does |
+| --- | --- |
+| `authConfig({ server })` | Says how people sign in to this server. |
+| `exchangeIdToken({ server }, request)` | Trades a token from your identity provider for a Seshi one. |
+| `redeemInvite({ server }, request)` | Accepts an invite. TypeScript only. |
 
-| Python | TypeScript | Endpoint and notes |
-|---|---|---|
-| `ingest(upload, retract_secret=, idempotency_key=)` | `ingest(upload, {retractSecret})` | `POST /v1/sessions` (`idempotency_key` sends the `Idempotency-Key` header) |
-| `get_session(format, id, owner=)` | `getSession` | `GET /v1/sessions/:format/:id`; returns `None` when not stored or not readable |
-| `get_trace(format, id, hash=, render=, owner=)` | `getTrace` | `GET …/trace`; returns `Trace`, `LettaTrace`, `OtlpTrace`, or `AtifDocument` matching `render`, or `None` when not stored or redacted |
-| `list_sessions(owner=, after=, limit=)`, `iter_sessions(owner=, limit=)` | `listSessions` | `GET /v1/sessions` (single page or iterator over all pages) |
-| `stale_sessions(after=, limit=)` | `staleSessions` | `GET /v1/sessions/stale` |
-| `tombstone(format, id, owner=, retract_secret=)` | `tombstone` | `DELETE /v1/sessions/:format/:id` |
-| `set_visibility(format, id, visibility, owner=)` | `setVisibility` | `PATCH /v1/sessions/:format/:id` |
-| `reviews(format, id, owner=)` | `reviews` | `GET …/reviews` |
-| `get_session_by_archive(owner, archive_id)`, `get_trace_by_archive(owner, archive_id, hash=, render=)`, `reviews_by_archive(owner, archive_id)` | `getSessionByArchive`, `getTraceByArchive`, `sessionReviewsByArchive` | `GET /v1/owners/:owner/sessions/:archive_id`, `/trace`, and `/reviews` |
-| `session_events(format, id, owner=, from_=, to=, around=, context=, mode=, roles=, max_chars=, event=, offset=, head=)`, `session_events_by_archive(owner, archive_id, …)` | `getEvents`, `getEventsByArchive` | `GET …/events`: returns `SessionEvents` numbered by `seq` (`from_` sends `from`; `roles` accepts a list and sends comma-separated values). Refusals raise `ServerError` (`404`, `410 redacted`, `409 head_changed`, `400 bad_query`). |
-| `changes(owner=, after=, since=, limit=)`, `iter_changes(…)` | `changes` | `GET /v1/changes` (single page or iterator to the end) |
-| `all_changes(after=, since=, limit=)`, `iter_all_changes(…)` | `allChanges` | `GET /v1/changes/all` (single page or iterator up to `through`) |
-| `search(q, owner=, agent=, repo=, branch=, harness=, agent_version=, model=, labels=, source=, since=, until=, sort=, limit=, matches=, cursor=)` | `search` | `GET /v1/search` (`labels` dict sends repeated `label=key=value` params) |
-| `search_sessions(owner=, agent=, repo=, branch=, harness=, agent_version=, model=, labels=, source=, since=, until=, limit=, after=)` | `searchSessions` | `GET /v1/search/sessions`: returns `SessionList` newest first (last 7 days by default; `since`/`until` accept timestamp or age like `"7d"`, `after` takes previous page `cursor`) |
-| `me()` | `me` | `GET /v1/me` |
-| `owners(after=, limit=)` | `owners` | `GET /v1/owners` |
-| `redaction_rules()`, `redaction_rules_since(etag)` | `redactionRules`, `redactionRulesSince` | `GET /v1/redaction/rules` (returns `RedactionRules`) |
-| `capture_rules()`, `capture_rules_since(etag)` | `captureRulesSince` | `GET /v1/capture/rules` (returns `CaptureRules`) |
-| `create_token`, `list_tokens(owner=, kind=, all=)`, `revoke_token`, `revoke_owner_tokens` | Same (camelCase) | `/v1/tokens` *(admin only)* |
-| `jobs()`, `sources(days=)`, `source(id, days=)`, `records(kind, id, since=, after=, limit=)` | Same (camelCase) | `/v1/admin/jobs` and `/v1/admin/sources` *(admin only)* |
-| `reload()`, `config_status()` | Same (camelCase) | `POST` and `GET /v1/admin/reload` *(admin only)*; rejected reloads are returned, not raised |
-| `runtime_config(wait=)`, `patch_runtime_config(set=, unset=, if_match=, create=)`, `put_config_file`, `delete_config_file`, `put_source(id, source, if_match=, create=)`, `delete_source`, `review_keys()`, `put_review_key(name, value, if_match=, create=)`, `delete_review_key`, `reseal_secrets()` | `runtimeConfig`, `patchRuntimeConfig`, … | Bucket runtime config endpoints (`server.runtime_config = "store"`, *admin only*) |
-| `health()` | *(none)* | `GET /healthz` |
-| `auth_config()`, `exchange_id_token(request)` | `authConfig`, `exchangeIdToken` | Unauthenticated endpoints; callable on a tokenless client or via module functions `seshi.auth_config(server)` and `seshi.exchange_id_token(server, request)` |
+Python also has `health()`. Neither client covers `GET …/export`, which is `getTrace` as a download, or `POST /otlp/v1/traces`, which is for [OpenTelemetry exporters](otlp.md).
 
-Two server routes are intentionally omitted from the client: `GET …/export` (returns the same trace as `get_trace` formatted as a browser download) and `POST /otlp/v1/traces` (for OTLP telemetry exporters).
+## Errors
 
-### Python options
+| Error | What it means | What to do |
+| --- | --- | --- |
+| `OffsetMismatch` | Your part doesn't start where the stored log ends. | Send again from byte `expected`. |
+| `SessionConflict` | The log you sent doesn't continue the stored one. | Send it with `replace` if you wrote the first one. |
+| `SessionRejected` | The server can't store this session. `code` says why, such as `too_large` or `bad_chunk`. | Fix it first. The same bytes fail again. |
+| `Forbidden` | Your token may not do this. | Use another token. |
+| `StoreError` | The bucket failed, or the server can't be reached. | Try again. |
+| `PreconditionFailed` | Someone changed the config since you read it. | Read it again, then repeat your change. |
+| `ConfigRejected` | The new config has mistakes, listed in `problems`. Nothing was saved. | Fix them. |
+| `ServerError` | Anything else, with `status` and `code`. `at` points into a refused SQL query. | Depends on the status. |
 
-`SeshiClient(server, token=None, *, …)` and `AsyncSeshiClient` accept:
+In TypeScript, a `ServerError` also has `retryAfterMs` when the server says how long to wait. A repository on the organization's exclude list gives a `SessionRejected` with the code `excluded` in TypeScript, and a `ServerError` with that code in Python.
 
-| Option | Description |
-|---|---|
-| `user` | Required when authenticating with the org key: sets the target username via `X-Seshi-User`. |
-| `timeout` | Per-request timeout in seconds. Defaults to `120` (matching the server's idle timeout); pass `0` or `None` to disable. |
-| `gzip_from` | Minimum body size in bytes to gzip-compress before sending. Defaults to 8 KiB. |
-| `user_agent` | Custom `User-Agent` header. Defaults to `seshi-python/<version>`. |
-| `http_client` | Custom `httpx.Client` (or `httpx.AsyncClient`). Calling `close()` leaves caller-supplied clients open. |
-| `transport` | Custom `httpx` transport for tests (such as `httpx.MockTransport`) or custom networking. |
+In Python, all of these are kinds of `SeshiError`. An answer that doesn't match its model raises Pydantic's `ValidationError`.
 
-Use clients as context managers (`with` / `async with`) or call `close()` / `aclose()` when finished.
+## Options
 
-### Python errors
+| TypeScript | Python | Default | What it does |
+| --- | --- | --- | --- |
+| `server` | first argument | required | The server's address. |
+| `token` | second argument | none | A device, service, admin, session, or static token, or the org key. |
+| `user` | `user` | none | The person the sessions belong to. Needed with the org key. |
+| `timeoutMs` | `timeout` | 120 seconds | How long one request can take. `0` turns it off. |
+| `gzipFrom` | `gzip_from` | 8 KiB | Compresses bodies from this size. |
+| `ndjsonFrom` | none | 1 MiB | Streams bigger uploads as NDJSON when the server can read it. `Infinity` turns it off. |
+| `userAgent` | `user_agent` | the package and its version | Names your program in the server's logs. |
+| `fetch` | `http_client`, `transport` | built in | Your own HTTP client, for a proxy or a test. |
 
-All exceptions inherit from `SeshiError` and are exported from both `seshi.errors` and the top-level `seshi` package:
+If a proxy adds the `Authorization` header for you, pass an empty string as `token` in TypeScript, and the client leaves the header out.
 
-- `SessionRejected` (`code`)
-- `OffsetMismatch` (`offset`, `expected`)
-- `SessionConflict`
-- `Forbidden`
-- `StoreError` (also raised when the server cannot be reached)
-- `PreconditionFailed` and `ConfigRejected` (`code`, `problems`) for runtime config operations
-- `ServerError` (`status`, `code`) for any other unexpected response
+In Python, use the client in a `with` block or call `close()`. An `http_client` that you passed in stays open.
 
-Responses that fail schema validation raise Pydantic's `ValidationError`.
+## Shared types: `@dosu/seshi-model`
 
-## Building clients for other languages
+The TypeScript client installs this package too. Use it alone in a program that reads stored sessions. It has the types for sessions, traces, and change entries, `parseTrace` to check a trace, and `canonicalText`, `canonicalJson`, `prefixSha256`, and `PrefixHash` to compute the same hashes as the server.
 
-The full API and storage specification lives in [`spec/`](../spec):
+## Write a client in another language
 
-- **Storage layout:** [`spec/layout.md`](../spec/layout.md)
-- **HTTP API specification:** [`spec/openapi.yaml`](../spec/openapi.yaml)
-- **JSON Schemas:** [`spec/schemas/`](../spec/schemas) (traces, envelopes, and stored objects)
-- **Test vectors and goldens:** [`spec/testdata/`](../spec/testdata)
+[`spec/openapi.yaml`](../spec/openapi.yaml) describes the API, [`spec/schemas/`](../spec/schemas) the JSON, and [`spec/layout.md`](../spec/layout.md) the bucket. [`spec/testdata/`](../spec/testdata) has examples to test against. If you only need clean records from a transcript, call [`seshi normalize`](formats.md#find-out-which-format-a-file-is-in).
 
-If a tool only needs transcript normalization without linking Seshi, invoke `seshi normalize` to emit canonical, redacted records to stdout.
+<details>
+<summary>Rules for a client in Seshi's own repository</summary>
 
-Official clients for additional languages live alongside TypeScript and Python under `packages/<language>/client`, release at the binary's version, and follow five conventions:
+Official clients live in `packages/<language>/client` and are released with the same version as Seshi.
 
-1. **API parity:** Implement all `@dosu/seshi-client` operations using idiomatic language naming with typed request and response models.
-2. **Consistent error mapping:** Map `409 offset_mismatch` to `OffsetMismatch` (with sent offset and `expected`), `409 conflict` to `SessionConflict`, `403 forbidden` to `Forbidden`, `422` to `SessionRejected` (`code`), `502` or unreachable server to `StoreError`, and all other errors to `ServerError` (`status`, `code`). Return null/None rather than throwing on `404` (and `410` for traces).
-3. **Transport defaults:** Send `Authorization: Bearer` and `X-Seshi-User` (for org keys), omitting auth headers on `/healthz`, `/v1/auth/config`, and `/v1/auth/exchange`. Gzip request bodies of 8 KiB or more, default to a 120-second timeout, and set a `User-Agent` containing the client name and version.
-4. **OpenAPI drift tests:** Include a test validating coverage against `spec/openapi.yaml` (modeled on [`tests/test_spec_drift.py`](../packages/py/client/tests/test_spec_drift.py)) that checks every route is either implemented or explicitly excluded with a reason, along with methods, paths, parameters, body properties, and required fields so API changes fail CI until all clients update.
-5. **Live server integration tests:** Run integration tests in CI against a real local server initialized from the repository (`seshi admin init` followed by `seshi serve` on a folder store, modeled on [`tests/conftest.py`](../packages/py/client/tests/conftest.py)).
+1. Cover every operation of the TypeScript client, with the language's own naming and typed requests and answers.
+2. Use the error names above. Return null for a 404, and for a 410 when reading a trace.
+3. Send `Authorization: Bearer`, and `X-Seshi-User` with the org key. Leave the token out of requests to `/healthz`, `/v1/auth/config`, and `/v1/auth/exchange`. Compress from 8 KiB, time out after 120 seconds, and send a `User-Agent` with the package and version.
+4. Add a test that compares the client with `spec/openapi.yaml`, like [the Python one](../packages/py/client/tests/test_spec_drift.py), so that a change to the API fails CI until the client has it.
+5. Test against a real local server in CI, like [the Python client does](../packages/py/client/tests/conftest.py).
+
+</details>

@@ -1,7 +1,7 @@
 name: prices
 
 # Once a day, the model price table (packages/ts/model/src/pricing/prices.json) from Tokedex's
-# catalogue at its main branch (docs/cost.md, "Updating the prices"). `bun run prices` writes
+# catalogue at its main branch (docs/cost.md). `bun run prices` writes
 # the same file from the same catalogue on any machine and leaves it alone when no price moved,
 # so a day with no price change opens nothing. A change goes to one pull request,
 # `chore/refresh-prices`, updated in place until it is merged; CI runs on it like any other.

@@ -47,7 +47,7 @@ body:
     id: expected
     attributes:
       label: What you expected
-      description: What should have happened, and where the docs (`docs/server.md`, `spec/layout.md`, `spec/openapi.yaml`) say so if they do.
+      description: What should have happened, and where the docs (a page in `docs/`, `spec/layout.md`, `spec/openapi.yaml`) say so if they do.
     validations:
       required: true
 

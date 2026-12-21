@@ -12,9 +12,15 @@
       "permanent": false
     }
   ],
+  "rewrites": [
+    {
+      "source": "/seshi/fonts/PPMondwest-Regular.woff2",
+      "destination": "https://dosu.dev/fonts/PPMondwest-Regular.woff2"
+    }
+  ],
   "headers": [
     {
-      "source": "/((?!seshi/_astro/).*)",
+      "source": "/((?!seshi/(?:_astro|fonts)/).*)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -28,6 +34,15 @@
         {
           "key": "Cache-Control",
           "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/seshi/fonts/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=604800, s-maxage=604800"
         }
       ]
     },
