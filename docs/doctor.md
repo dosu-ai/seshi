@@ -73,7 +73,7 @@ Open a session from the Capture tab to see:
 
 The Insights tab covers 7, 30, or 90 days. It shows total and daily spend, the 20 models that cost the most, the 10 most expensive sessions, and spend per repository.
 
-Costs are what the agent reported, or an estimate from list prices ([Session costs](cost.md)). Each panel is one [`seshi sql`](search.md#sql) query, and its **SQL** button shows it to you. On a server, you need the `sql` scope.
+Costs are what the agent reported, or an estimate from list prices ([Session costs](cost.md)). Each panel is one [`seshi sql`](sql.md) query, and its **SQL** button shows it to you. On a server, you need the `sql` scope.
 
 ### Is it safe to leave open?
 

@@ -15,7 +15,7 @@ Each release publishes two images for `amd64` and `arm64`.
 | Image | What it adds |
 | --- | --- |
 | `ghcr.io/dosu-ai/seshi:<version>` | The server, with both search indexes, SQLite and LanceDB |
-| `ghcr.io/dosu-ai/seshi:<version>-sql` | DuckDB, for [SQL on a LanceDB index](search.md#sql-on-a-lancedb-index). About 400 MB larger |
+| `ghcr.io/dosu-ai/seshi:<version>-sql` | DuckDB, for [SQL on a LanceDB index](sql-lancedb.md). About 400 MB larger |
 
 The image runs `seshi serve` on port 7200 as user `1000`, and keeps the search index in `/data`. Mount a config at `/etc/seshi/seshi.toml`, or set `SESHI_*` variables.
 
@@ -61,7 +61,7 @@ An upload that is cut off does no harm. Seshi's uploader sends it again.
 
 The server keeps nothing outside the bucket that it can't rebuild, so an instance can go away at any time. The exception is a `file://` store, where the folder is your data. Back it up.
 
-- **API instances.** Run as many as you need with `--roles api`. With the default SQLite search, each one builds its own index from the bucket. For one index that they all share, use [LanceDB](search.md#a-shared-index-lancedb).
+- **API instances.** Run as many as you need with `--roles api`. With the default SQLite search, each one builds its own index from the bucket. For one index that they all share, use [LanceDB](search-lancedb.md).
 - **The worker.** Run exactly one with `--roles worker`, and don't scale it to zero. If you can't keep a worker running, [run its jobs from cron](server-jobs.md#run-the-jobs-from-cron).
 
 When too many uploads arrive at once, the server answers `429` and clients try again. [`[limits]`](config-server.md#size-and-load-limits-limits) sets how many uploads and how many bytes one instance takes on at a time.

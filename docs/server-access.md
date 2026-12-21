@@ -148,7 +148,7 @@ The owner or an admin can change it later with `seshi share` and `seshi unshare`
 
 A session you can't read looks as if it doesn't exist (`404`). Asking for another owner's list, change feed, or search without permission returns `403`.
 
-[SQL](search.md#sql) needs its own permission. Admins have it. Give it to a service token with `--scope sql`. Members can have it on a server that [uses LanceDB](search.md#members-sql-on-lancedb).
+[SQL](sql.md) needs its own permission. Admins have it. Give it to a service token with `--scope sql`. Members can have it on a server that [uses LanceDB](sql-lancedb.md#let-members-run-sql).
 
 ## Tokens
 

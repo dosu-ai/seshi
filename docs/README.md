@@ -31,9 +31,13 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 
 | Guide | Description |
 |---|---|
-| [Search and SQL](search.md) | Full-text search, filters, read-only SQL, and how the search index works. |
-| [MCP server](agents.md) | Let a coding agent list, search, read, and query past sessions. |
+| [Search and SQL](search.md) | Find a session by what was said or done in it, list recent ones, and read the part you need. |
+| [Query with SQL](sql.md) | Count and compare across sessions, with tables, examples, and limits. |
+| [MCP server](agents.md) | Let your coding agent look through past sessions while it works. |
 | [Session costs](cost.md) | How Seshi estimates cost from token counts, and where the prices come from. |
+| [How the index works](search-index.md) | What Seshi indexes, how soon a new session shows up, and when the index rebuilds. |
+| [Shared index (LanceDB)](search-lancedb.md) | Keep one search index in object storage for every instance of your server. |
+| [SQL on LanceDB](sql-lancedb.md) | Turn on SQL for a shared index, give it a read-only credential, and let members use it. |
 
 ## Deploy and operate
 
@@ -93,10 +97,10 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 
 | Guide | Description |
 |---|---|
-| [Trace formats](formats.md) | The transcripts Seshi reads, the trace it stores, and the formats it exports. |
+| [Trace formats](formats.md) | The session files Seshi reads, what it stores, and the formats it can export. |
 | [Use the HTTP API](http-api.md) | Read, search, and follow sessions on a server from your own code. |
 | [Upload through the API](http-api-upload.md) | Send sessions to a server from your own code, in full or in parts. |
-| [Client libraries](client.md) | TypeScript and Python clients for the HTTP API. |
+| [Client libraries](client.md) | Upload, read, search, and follow sessions from TypeScript or Python. |
 
 ## Architecture and repository
 
