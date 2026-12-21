@@ -1,3 +1,11 @@
+# [0.63.0](https://github.com/dosu-ai/seshi/compare/v0.62.0...v0.63.0) (2026-12-21)
+
+
+### Features
+
+* **amp:** capture Amp threads live with a plugin ([#282](https://github.com/dosu-ai/seshi/issues/282)) ([57e4f4c](https://github.com/dosu-ai/seshi/commit/57e4f4cf1a95979ed97ad8a60e9e616fc86ec476))
+* **cursor:** record token usage and cost for Cursor Cloud and local sessions ([#283](https://github.com/dosu-ai/seshi/issues/283)) ([69202e8](https://github.com/dosu-ai/seshi/commit/69202e80d23975505243ae36db7e8e5029004b09))
+
 # [0.62.0](https://github.com/dosu-ai/seshi/compare/v0.61.0...v0.62.0) (2026-12-20)
 
 
