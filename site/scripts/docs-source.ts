@@ -99,21 +99,16 @@ export function rewriteLinks(markdown: string, site: SiteContext): string {
     .join("\n");
 }
 
-/** The page's title (its first-level heading), its description (the first paragraph as plain
- * text), and the body without the heading, which Starlight draws from the title. */
-export function splitPage(markdown: string): { title: string; description?: string; body: string } {
+/** The page's title (its first-level heading), and the body without the heading, which Starlight
+ * draws from the title. */
+export function splitPage(markdown: string): { title: string; body: string } {
   const heading = markdown.match(/^# (.+)\n+/m);
   if (!heading || heading.index === undefined) {
     throw new Error("a docs page has no first-level heading (# Title) for its title");
   }
   const title = heading[1]?.trim() ?? "";
   const body = markdown.slice(0, heading.index) + markdown.slice(heading.index + heading[0].length);
-  const first = body.split(/\n\s*\n/).find((block) => /^[A-Za-z`*[]/.test(block.trim()));
-  const description = first
-    ?.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
-  return { title, description: description || undefined, body };
+  return { title, body };
 }
 
 const CALLOUT_MAP: Record<string, { type: string; title?: string }> = {
@@ -174,13 +169,14 @@ export function convertCallouts(markdown: string): string {
 export function toStarlightPage(
   fileName: string,
   markdown: string,
+  description: string,
   site: SiteContext,
 ): string {
-  const { title, description, body } = splitPage(markdown);
+  const { title, body } = splitPage(markdown);
   const front = [
     "---",
     `title: ${JSON.stringify(title)}`,
-    ...(description ? [`description: ${JSON.stringify(description)}`] : []),
+    `description: ${JSON.stringify(description)}`,
     `editUrl: ${JSON.stringify(`${site.repo}/edit/${site.ref}/docs/${fileName}`)}`,
     "---",
     "",
@@ -197,9 +193,18 @@ export function toMarkdownPage(markdown: string, site: SiteContext, origin: stri
   return `# ${title}\n\n${text.trimEnd()}\n`;
 }
 
+export interface SidebarItem {
+  slug: string;
+  /** What the index calls the page, which the sidebar uses too. */
+  label: string;
+  /** The index's sentence about the page, as plain text. Search engines, llms.txt and the home
+   * page all describe the page with it. */
+  description: string;
+}
+
 export interface SidebarGroup {
   label: string;
-  items: string[];
+  items: SidebarItem[];
 }
 
 /** The sidebar, read from the tables in docs/README.md: one group per `## Heading`, one item per
@@ -214,10 +219,12 @@ export function sidebarFromIndex(index: string, pages: ReadonlySet<string>): Sid
       groups.push({ label: heading[1]?.trim() ?? "", items: [] });
       continue;
     }
-    const target = line.match(/^\|\s*\[[^\]]*\]\(([^)#\s]+)/)?.[1];
+    const row = line.match(/^\|\s*\[([^\]]*)\]\(([^)#\s]+)[^)]*\)\s*\|\s*(.*?)\s*\|\s*$/);
+    const [, label = "", target = "", description = ""] = row ?? [];
     const group = groups.at(-1);
-    if (!target || !group || !pages.has(target) || target === "README.md") continue;
-    group.items.push(slugFor(target));
+    if (!group || !pages.has(target) || target === "README.md") continue;
+    if (!description) throw new Error(`docs/README.md does not describe ${target}`);
+    group.items.push({ slug: slugFor(target), label, description: description.replaceAll("`", "") });
     listed.add(target);
   }
   const missing = [...pages].filter((page) => page !== "README.md" && !listed.has(page));

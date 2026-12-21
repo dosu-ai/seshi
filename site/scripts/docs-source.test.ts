@@ -83,10 +83,9 @@ describe("rewriteLinks", () => {
 });
 
 describe("splitPage", () => {
-  it("takes the title from the first heading and the description from the first paragraph", () => {
+  it("takes the title from the first heading and leaves the rest as the body", () => {
     const page = splitPage("# Search\n\nFind what [agents](cli.md) said,\nand did.\n\n## Queries\n");
     assert.equal(page.title, "Search");
-    assert.equal(page.description, "Find what agents said, and did.");
     assert.equal(page.body, "Find what [agents](cli.md) said,\nand did.\n\n## Queries\n");
   });
 
@@ -148,7 +147,12 @@ describe("convertCallouts", () => {
 
 describe("toStarlightPage", () => {
   it("writes frontmatter Starlight accepts, quoting the title, and an edit link to docs/", () => {
-    const page = toStarlightPage("cli.md", '# The "seshi" CLI: commands\n\nEvery command.\n', site);
+    const page = toStarlightPage(
+      "cli.md",
+      '# The "seshi" CLI: commands\n\nRun one.\n',
+      "Every command.",
+      site,
+    );
     assert.equal(
       page,
       [
@@ -157,7 +161,7 @@ describe("toStarlightPage", () => {
         'description: "Every command."',
         'editUrl: "https://github.com/dosu-ai/seshi/edit/main/docs/cli.md"',
         "---",
-        "Every command.\n",
+        "Run one.\n",
       ].join("\n"),
     );
   });
@@ -195,21 +199,32 @@ describe("sidebarFromIndex", () => {
     "## Using it",
     "| Page | For |",
     "|---|---|",
-    "| [cli.md](cli.md) | Every command |",
+    "| [CLI reference](cli.md) | Every `seshi` command |",
     "| [../SECURITY.md](../SECURITY.md) | Not a page here |",
     "## Running a server",
-    "| [s3-sync.md](s3-sync.md) | Polling a bucket |",
+    "| [S3 sync](s3-sync.md) | Polling a bucket |",
   ].join("\n");
 
   it("makes one group per heading with the pages its table links to", () => {
     assert.deepEqual(sidebarFromIndex(index, site.pages), [
-      { label: "Using it", items: ["cli"] },
-      { label: "Running a server", items: ["s3-sync"] },
+      {
+        label: "Using it",
+        items: [{ slug: "cli", label: "CLI reference", description: "Every seshi command" }],
+      },
+      {
+        label: "Running a server",
+        items: [{ slug: "s3-sync", label: "S3 sync", description: "Polling a bucket" }],
+      },
     ]);
   });
 
   it("fails when a page is in no table", () => {
     const pages = new Set([...site.pages, "fleet.md"]);
     assert.throws(() => sidebarFromIndex(index, pages), /does not list fleet\.md/);
+  });
+
+  it("fails when a page's row says nothing about it", () => {
+    const row = "## Using it\n| [CLI reference](cli.md) | |";
+    assert.throws(() => sidebarFromIndex(row, site.pages), /does not describe cli\.md/);
   });
 });

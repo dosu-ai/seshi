@@ -8,54 +8,54 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 
 | Guide | Description |
 |---|---|
-| [Install Seshi](install.md) | Install via shell script, PowerShell, npm, GitHub releases, or Docker; supported platforms and checksum verification. |
-| [Agent-guided setup](agent-setup.md) | Step-by-step instructions for a coding agent (`/seshi:setup` in Claude Code) to configure Seshi for solo or team use. |
-| [Capture sessions](capture.md) | Capture hooks for Claude Code, Codex, Grok Build, OpenCode, pi, Copilot CLI, Factory Droid, Antigravity, and Devin CLI; status line, opt-out, and retraction. |
-| [Capture in CI](ci.md) | Upload the sessions of agents a CI job runs: a write-only token, Seshi's GitHub Action, steps for other CI systems, and where each agent keeps its sessions. |
-| [CLI reference](cli.md) | Command reference, flags, exit codes, authentication flows, invite links, and local sandbox mode. |
-| [Import Amp threads](amp.md) | Capture Amp threads live with a plugin, or sync and import them into `seshi local` from a source checkout, on a schedule or by ID, and convert exports to ATIF. |
+| [Install Seshi](install.md) | Install the `seshi` binary on macOS, Linux, or Windows, or run it in Docker. |
+| [Agent-guided setup](agent-setup.md) | The steps a coding agent follows to set up Seshi for you or your team. |
+| [Capture sessions](capture.md) | Connect your coding agents, choose which sessions to keep, and take one back. |
+| [Capture in CI](ci.md) | Upload the sessions of agents that run in a CI job. |
+| [CLI reference](cli.md) | Every `seshi` command, with its flags and exit codes. |
+| [Amp threads](amp.md) | Capture Amp threads as you work, or import the ones you already have. |
 
 ## Search and AI
 
 | Guide | Description |
 |---|---|
-| [Search and SQL](search.md) | Full-text search syntax, filters, session listing, read-only SQL views, and SQLite or LanceDB indexing. |
-| [MCP server](agents.md) | Expose `list_sessions`, `search`, `read_session`, and `sql` to coding agents with `seshi mcp`. |
-| [Session costs](cost.md) | Token-based cost estimation across providers, where costs appear, and refreshing the pricing catalog. |
+| [Search and SQL](search.md) | Full-text search, filters, read-only SQL, and how the search index works. |
+| [MCP server](agents.md) | Let a coding agent list, search, read, and query past sessions. |
+| [Session costs](cost.md) | How Seshi estimates cost from token counts, and where the prices come from. |
 
 ## Deploy and operate
 
 | Guide | Description |
 |---|---|
-| [Server](server.md) | Run `seshi serve`, split API and worker roles, configure IdP authentication, manage access control, and deploy to production. |
-| [Serverless mode](serverless.md) | Write directly from developer laptops to a shared bucket without running a server; IAM policies and mode switching. |
-| [Configuration](config.md) | Complete reference for server (`seshi.toml`, `SESHI_*` environment variables, drop-ins, runtime config) and CLI settings. |
-| [Fleet deployment (MDM)](fleet.md) | Roll out Seshi across managed laptops with Jamf Pro, Iru, Microsoft Intune, Workspace ONE, or Linux configuration management. |
+| [Server](server.md) | Run `seshi serve`, connect your identity provider, and decide who can read sessions. |
+| [Serverless mode](serverless.md) | Write from laptops straight to a shared bucket, with no server to run. |
+| [Configuration](config.md) | Every server and CLI setting, with its default. |
+| [Fleet deployment (MDM)](fleet.md) | Install Seshi on managed laptops with Jamf Pro, Iru, Intune, or Workspace ONE. |
 
 ## Security and privacy
 
 | Guide | Description |
 |---|---|
-| [Redaction](redaction.md) | Built-in secret detection, custom TOML rule packs, sensitive-file withholding, testing, and backfilling stored sessions. |
-| [Model review](model-review.md) | Optional LLM or decision-model stage to catch sensitive prose, PII, and off-policy sessions before storage. |
+| [Redaction](redaction.md) | The built-in secret rules, your own rules, and cleaning sessions already stored. |
+| [Model review](model-review.md) | An optional check, by a model, for private details that the rules miss. |
 
 ## Data sources
 
 | Guide | Description |
 |---|---|
-| [OTLP ingest](otlp.md) | Ingest OpenTelemetry traces and logs from Claude Console destinations, Claude Code telemetry, and GenAI exporters. |
-| [Datadog](datadog.md) | Poll Datadog LLM Observability for Datadog Trajectory sessions. |
-| [S3 sync](s3-sync.md) | Poll an external S3, R2, GCS, or Azure bucket for session transcripts written by external harnesses. |
-| [Cursor Cloud](cursor-cloud.md) | Poll Cursor's Cloud Agents API to capture cloud agent runs. |
-| [Devin Cloud](devin-cloud.md) | Poll Devin's ACP endpoint to replay a member's Devin Cloud sessions. |
-| [Claude Compliance API](claude-compliance.md) | Poll Anthropic's Enterprise Compliance API for Claude Projects, Cowork, and Claude Tag sessions. |
+| [OTLP ingest](otlp.md) | Receive OpenTelemetry traces and logs from Claude Code and GenAI exporters. |
+| [Datadog](datadog.md) | Import sessions from Datadog LLM Observability. |
+| [S3 sync](s3-sync.md) | Import transcripts that another tool writes to a bucket. |
+| [Cursor Cloud](cursor-cloud.md) | Import Cursor Cloud Agent runs. |
+| [Devin Cloud](devin-cloud.md) | Import a member's Devin Cloud sessions. |
+| [Claude Compliance API](claude-compliance.md) | Import Claude Projects, Cowork, and Claude Tag sessions. |
 
 ## Developers
 
 | Guide | Description |
 |---|---|
-| [Trace formats](formats.md) | Supported input transcript formats, canonical `seshi/trace/1` storage, and on-read rendering (`seshi`, `letta`, `otlp`, `atif`). |
-| [Client libraries](client.md) | TypeScript (`@dosu/seshi-client`, `@dosu/seshi-model`) and Python (`seshi`) SDKs, plus the contract for custom clients. |
+| [Trace formats](formats.md) | The transcripts Seshi reads, the trace it stores, and the formats it exports. |
+| [Client libraries](client.md) | TypeScript and Python clients for the HTTP API. |
 
 ## Architecture and repository
 
