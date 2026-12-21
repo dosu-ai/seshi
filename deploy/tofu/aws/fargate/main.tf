@@ -140,8 +140,9 @@ resource "aws_iam_role_policy" "init_secret" {
   })
 }
 
-# Holds {admin_token, org_key, …} once the init task has run (docs/server.md, "Setting up who
-# may call it"). Read it with: aws secretsmanager get-secret-value --secret-id <arn>
+# Holds {admin_token, org_key, …} once the init task has run (docs/server-access.md,
+# "Create the first credentials"). Read it with:
+#   aws secretsmanager get-secret-value --secret-id <arn>
 resource "aws_secretsmanager_secret" "initial_admin" {
   name_prefix = "${var.name}-initial-admin-"
   description = "seshi's first admin token and org key, written by seshi admin init --secrets-to"

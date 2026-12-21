@@ -1,0 +1,241 @@
+---
+/** The install commands, one tab per way in, with what to run next. */
+import { withBase } from "./links.ts";
+
+const release = "https://github.com/dosu-ai/seshi/releases/latest/download";
+const methods = [
+  { id: "unix", label: "macOS / Linux", commands: [`curl -fsSL ${release}/install.sh | sh`] },
+  { id: "windows", label: "Windows", commands: [`irm ${release}/install.ps1 | iex`] },
+  { id: "npm", label: "npm", commands: ["npm i -g @dosu/seshi"] },
+  {
+    id: "claude",
+    label: "Claude Code",
+    commands: ["/plugin install seshi --marketplace dosu-ai/seshi", "/seshi:setup"],
+  },
+];
+---
+
+<section class="install" aria-labelledby="install-heading">
+  <h2 id="install-heading">Install the CLI</h2>
+  <p>One binary holds the CLI, the capture hooks, and the server.</p>
+  <div class="panel" data-install>
+    <div class="toolbar">
+      <div class="tabs" role="tablist" aria-label="Install method">
+        {methods.map(({ id, label }, i) => (
+          <button
+            type="button"
+            role="tab"
+            id={`install-tab-${id}`}
+            aria-controls={`install-${id}`}
+            aria-selected={i === 0 ? "true" : "false"}
+            tabindex={i === 0 ? 0 : -1}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <button type="button" class="copy">
+        <span aria-live="polite">Copy</span>
+      </button>
+    </div>
+    {methods.map(({ id, commands }, i) => (
+      <div
+        role="tabpanel"
+        id={`install-${id}`}
+        aria-labelledby={`install-tab-${id}`}
+        class:list={["method", { idle: i !== 0 }]}
+      >
+        <pre><code>{commands.map((line) => <span>{line}</span>)}</code></pre>
+        <p>
+          {id === "claude" ? (
+            <Fragment>
+              The plugin adds the capture hooks, and <code>/seshi:setup</code> walks you through the
+              rest. <a href={withBase("/agent-setup/")}>What the setup does</a>
+            </Fragment>
+          ) : (
+            <Fragment>
+              Then run <code>seshi setup --local</code> to see what capturing on this machine would
+              change. <a href={withBase("/install/")}>More ways to install</a>
+            </Fragment>
+          )}
+        </p>
+      </div>
+    ))}
+  </div>
+</section>
+
+<script>
+  for (const panel of document.querySelectorAll<HTMLElement>("[data-install]")) {
+    const tabs = [...panel.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+    const methods = [...panel.querySelectorAll<HTMLElement>("[role=tabpanel]")];
+    const copy = panel.querySelector<HTMLButtonElement>(".copy");
+    const label = copy?.querySelector("span");
+
+    const select = (index: number) => {
+      tabs.forEach((tab, i) => {
+        tab.setAttribute("aria-selected", String(i === index));
+        tab.tabIndex = i === index ? 0 : -1;
+        methods[i]?.classList.toggle("idle", i !== index);
+      });
+    };
+    tabs.forEach((tab, index) => {
+      tab.addEventListener("click", () => select(index));
+      tab.addEventListener("keydown", (event) => {
+        const next = {
+          ArrowRight: (index + 1) % tabs.length,
+          ArrowLeft: (index - 1 + tabs.length) % tabs.length,
+          Home: 0,
+          End: tabs.length - 1,
+        }[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        select(next);
+        tabs[next]?.focus();
+      });
+    });
+
+    let reset: number;
+    copy?.addEventListener("click", async () => {
+      const lines = panel.querySelectorAll(".method:not(.idle) pre span");
+      const text = [...lines].map((line) => line.textContent).join("\n");
+      clearTimeout(reset);
+      try {
+        await navigator.clipboard.writeText(text);
+        if (label) label.textContent = "Copied";
+      } catch {
+        if (label) label.textContent = "Copy failed";
+      }
+      reset = window.setTimeout(() => {
+        if (label) label.textContent = "Copy";
+      }, 1800);
+    });
+  }
+</script>
+
+<style>
+  h2 {
+    font-size: 1.125rem;
+  }
+
+  .install > p {
+    margin-block: 0.25rem 0.875rem;
+    color: var(--sl-color-gray-2);
+    font-size: 0.875rem;
+  }
+
+  .panel {
+    display: grid;
+    grid-template: auto 1fr / minmax(0, 1fr);
+    overflow: hidden;
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 10px;
+    background: var(--seshi-code);
+  }
+
+  .toolbar,
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+  }
+
+  .toolbar {
+    justify-content: space-between;
+    padding-inline: 1rem 0.625rem;
+    border-bottom: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-bg);
+  }
+
+  .tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  button {
+    border: 0;
+    background: transparent;
+    color: var(--sl-color-gray-2);
+    font: 600 0.8125rem/1.4 var(--sl-font);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  button:hover {
+    color: var(--sl-color-white);
+  }
+
+  [role="tab"] {
+    min-height: 2.75rem;
+    padding: 0;
+    border-block: 2px solid transparent;
+  }
+
+  [role="tab"]:focus-visible {
+    outline-offset: -2px;
+  }
+
+  [role="tab"][aria-selected="true"] {
+    border-block-end-color: currentColor;
+    color: var(--sl-color-text-accent);
+    font-weight: 700;
+  }
+
+  .copy {
+    flex: none;
+    padding: 0.35rem 0.5rem;
+    border-radius: 5px;
+  }
+
+  .copy:hover {
+    background: var(--seshi-surface-hover);
+  }
+
+  /* The methods share one cell, so the panel keeps its height when the tab changes. */
+  .method {
+    grid-area: 2 / 1;
+    display: grid;
+    grid-template: 1fr auto / minmax(0, 1fr);
+  }
+
+  .idle {
+    visibility: hidden;
+  }
+
+  pre {
+    align-self: center;
+    margin: 0;
+    padding: 1.25rem 1rem;
+    color: var(--sl-color-white);
+    font: 0.84375rem/1.7 var(--sl-font-mono);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  pre code {
+    font: inherit;
+  }
+
+  pre span {
+    display: block;
+  }
+
+  .method p {
+    padding: 0.75rem 1rem;
+    border-top: 1px solid var(--sl-color-hairline);
+    color: var(--sl-color-gray-2);
+    font-size: 0.8125rem;
+    line-height: 1.6;
+  }
+
+  p code {
+    color: var(--sl-color-white);
+    font: 500 0.75rem var(--sl-font-mono);
+    white-space: nowrap;
+  }
+
+  a {
+    color: var(--sl-color-text-accent);
+    font-weight: 600;
+    text-underline-offset: 0.2em;
+  }
+</style>
