@@ -44,10 +44,10 @@ You may not need one. In [serverless mode](serverless.md), each laptop writes to
    {"ok":true,"version":"0.63.0"}
    ```
 
-5. Put HTTPS in front of it, then connect a laptop. `--key -` asks for the org key.
+5. Put HTTPS in front of it, then connect a laptop. Run this in a terminal, and it asks for the org key.
 
    ```sh
-   seshi login --server https://seshi.acme.com --key -
+   seshi login --server https://seshi.acme.com
    seshi capture install
    ```
 

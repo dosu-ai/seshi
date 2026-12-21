@@ -41,7 +41,7 @@ The org key is the quickest way to start. It is also the weakest, because anyone
 > [!WARNING]
 > While the org key works, `owner` visibility protects nothing. Anyone with the key can state another person's username and read that person's private sessions. Set `auth.org_key.enabled = false` once everyone has signed in or used an invite. `seshi config check` warns you until you do.
 
-People join with the commands in [Signing in](cli.md#signing-in) and [Joining with an invite](cli.md#joining-with-an-invite). To set up many laptops at once, see [Fleet deployment](fleet.md#signing-in).
+People join with the commands in [Signing in](sign-in.md) and [Joining with an invite](sign-in.md#join-with-an-invite). To set up many laptops at once, see [Fleet deployment](fleet.md#signing-in).
 
 ## Set up sign-in
 

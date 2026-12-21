@@ -326,5 +326,66 @@ export const moved: Record<string, Record<string, string>> = {
     "format-detection": "formats#find-out-which-format-a-file-is-in",
     "model-and-token-usage-extraction": "formats#tokens-and-models",
     "export-and-render-formats": "formats#save-a-session-in-another-format"
+  },
+  "install": {
+    "server-build-for-lancedb-search": "install#server-builds-for-lancedb-search",
+    "install-script-macos-and-linux": "install#what-the-installer-does",
+    "script-options": "install#installer-options",
+    "install-script-windows": "install#what-the-installer-does",
+    "powershell-options": "install#installer-options",
+    "typescript-sdk-packages": "client",
+    "manual-checksum-verification": "install#download-and-verify-a-release",
+    "fleet-deployment-mdm": "install#install-on-many-machines",
+    "credentials-on-headless-machines": "sign-in#where-credentials-are-kept"
+  },
+  "cli": {
+    "conventions": "cli#options-that-work-everywhere",
+    "setup-local-sandbox-and-authentication": "cli#set-up-and-sign-in",
+    "local-sandbox-subcommands": "local-sandbox",
+    "capture-diagnostics-and-exploration": "cli#capture-and-upload",
+    "sessions-search-sql-and-mcp": "cli#read-and-share-sessions",
+    "server-administration-and-redaction": "cli-admin",
+    "server-mode-vs-serverless-mode": "cli#server-mode-and-serverless-mode",
+    "signing-in": "sign-in",
+    "credential-storage": "sign-in#where-credentials-are-kept",
+    "joining-with-an-invite": "sign-in#join-with-an-invite",
+    "related-guides": "cli"
+  },
+  "agent-setup": {
+    "ground-rules": "agent-setup#rules-for-every-step",
+    "1-inspect-the-current-environment": "agent-setup#1-see-what-is-already-there",
+    "2-gather-requirements": "agent-setup#2-ask-what-the-person-wants",
+    "3a-just-trying-it": "agent-setup#3a-try-it-in-a-sandbox",
+    "3b-just-me": "agent-setup#3b-one-person",
+    "option-a-local-directory-all-detected-agents": "agent-setup#on-this-machine-with-every-agent",
+    "option-b-local-directory-selected-agents-or-claude-code-plugin": "agent-setup#on-this-machine-with-some-agents",
+    "option-c-personal-object-storage-bucket": "agent-setup#in-a-bucket",
+    "3c-a-team-serverless": "agent-setup#3c-a-team-without-a-server",
+    "1-write-configuration": "agent-setup#write-the-config",
+    "2-initialize-admin-token-and-org-key": "agent-setup#create-the-first-credentials",
+    "3-start-and-verify-the-server": "agent-setup#start-the-server",
+    "4-sign-in-the-admin-workstation": "agent-setup#sign-in-this-machine",
+    "5-invite-team-members": "agent-setup#invite-the-team",
+    "3e-joining-a-team": "agent-setup#3e-join-a-team",
+    "with-an-invite-link-recommended": "agent-setup#with-an-invite",
+    "server-with-idp-without-an-invite": "agent-setup#with-an-identity-provider",
+    "server-with-org-key-without-an-invite": "agent-setup#with-a-shared-key",
+    "serverless-bucket": "agent-setup#with-a-bucket",
+    "4-wire-in-the-agents": "agent-setup#4-install-the-hooks",
+    "5-check-it-works": "agent-setup#5-check-that-it-works",
+    "6-summarize-setup-and-next-steps": "agent-setup#6-finish"
+  },
+  "ci": {
+    "a-token-for-ci": "ci#github-actions",
+    "each-agent": "ci#where-each-agent-keeps-sessions"
+  },
+  "amp": {
+    "start-a-private-sandbox": "amp#sync-older-threads",
+    "run-sync-twice": "amp#sync-older-threads",
+    "how-the-checkpoint-works": "amp#what-the-counts-mean",
+    "schedule-one-command-in-amp": "amp#run-it-on-a-schedule",
+    "import-specific-threads": "amp#import-only-some-threads",
+    "remove-imports": "amp#delete-an-imported-thread",
+    "convert-without-importing": "amp#convert-a-thread-without-storing-it"
   }
 };

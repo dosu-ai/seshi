@@ -1,16 +1,18 @@
 # Seshi documentation
 
-Seshi is a single binary containing the CLI, agent capture hooks, and HTTP server. It captures coding-agent sessions, redacts secrets, stores canonical traces in your own object storage, and indexes them for full-text search, SQL analytics, and AI agent access via MCP.
+Seshi saves the sessions of your team's coding agents in storage you own. It removes the secrets it recognizes first, and then you and your agents can search what was said and done. The command line, the capture hooks, and the server are all one program, `seshi`.
 
-For a quick project overview and [supported agents](../README.md#supported-agents), see the [README](../README.md). These docs are published with full-text search and an interactive HTTP API reference at [docs.dosu.dev/seshi](https://docs.dosu.dev/seshi/).
+The [README](../README.md) has a short tour and the [supported agents](../README.md#supported-agents). To read these pages with search and an API reference, go to [docs.dosu.dev/seshi](https://docs.dosu.dev/seshi/).
 
 ## Get started
 
 | Guide | Description |
 |---|---|
-| [Install Seshi](install.md) | Install the `seshi` binary on macOS, Linux, or Windows, or run it in Docker. |
-| [Agent-guided setup](agent-setup.md) | The steps a coding agent follows to set up Seshi for you or your team. |
-| [CLI reference](cli.md) | Every `seshi` command, with its flags and exit codes. |
+| [Install Seshi](install.md) | Install the `seshi` command, then verify, upgrade, or remove it. |
+| [Local sandbox](local-sandbox.md) | Try Seshi on your own machine with sample data, or use it in your tests. |
+| [Sign in](sign-in.md) | Join your team's server, sign in and out, and see where your credentials are kept. |
+| [Agent-guided setup](agent-setup.md) | Exact steps for a coding agent that sets up Seshi for you or your team. |
+| [CLI reference](cli.md) | Every command for capturing, reading, and sharing sessions, with its options and exit codes. |
 
 ## Capture
 
@@ -25,7 +27,7 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 | [Claude Code cloud sessions](claude-code-cloud.md) | Capture sessions that run on claude.ai/code, for an organization or one repository. |
 | [Grok Build](grok-build.md) | Capture the editor and CLI that used to be Cursor, with tool results and token usage. |
 | [Amp threads](amp.md) | Capture Amp threads as you work, or import the ones you already have. |
-| [Capture in CI](ci.md) | Upload the sessions of agents that run in a CI job. |
+| [Capture in CI](ci.md) | Upload the sessions that agents run in GitHub Actions and other CI systems. |
 
 ## Search and AI
 
@@ -48,6 +50,7 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 | [Sign-in and access](server-access.md) | Set up sign-in, manage tokens, and decide who can read which sessions. |
 | [Background work](server-jobs.md) | Check on the worker's jobs and sources, run them from cron, and check the bucket for damage. |
 | [Roll out with MDM](fleet.md) | Install Seshi on every developer's machine with Jamf, Iru, Intune, or another tool. |
+| [Admin command reference](cli-admin.md) | Commands that run a server, manage access, and look after stored sessions. |
 
 ## Serverless mode
 
