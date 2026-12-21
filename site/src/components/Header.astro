@@ -65,6 +65,17 @@ const inApi = pathname.startsWith(API);
       }
     });
   }
+
+  // Starlight keeps focus in the phone menu only on pages with a sidebar. The home page has none.
+  const homeMenu = document.querySelector<HTMLElement>(".home-menu > nav");
+  if (homeMenu) {
+    homeMenu.addEventListener("toggle", ({ newState }) => {
+      for (const element of document.querySelectorAll(".main-frame, .sl-skip-link")) {
+        element.toggleAttribute("inert", newState === "open");
+      }
+    });
+    matchMedia("(min-width: 50em)").addEventListener("change", () => homeMenu.hidePopover());
+  }
 </script>
 
 <style>

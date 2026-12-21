@@ -219,7 +219,7 @@ export function sidebarFromIndex(index: string, pages: ReadonlySet<string>): Sid
       groups.push({ label: heading[1]?.trim() ?? "", items: [] });
       continue;
     }
-    const row = line.match(/^\|\s*\[([^\]]*)\]\(([^)#\s]+)[^)]*\)\s*\|\s*(.*?)\s*\|\s*$/);
+    const row = line.match(/^\|\s*\[([^\]]*)\]\(([^)#\s]+)[^)]*\)\s*\|\s*(.*?)\s*\|?\s*$/);
     const [, label = "", target = "", description = ""] = row ?? [];
     const group = groups.at(-1);
     if (!group || !pages.has(target) || target === "README.md") continue;

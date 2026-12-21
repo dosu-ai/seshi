@@ -224,7 +224,16 @@ describe("sidebarFromIndex", () => {
   });
 
   it("fails when a page's row says nothing about it", () => {
-    const row = "## Using it\n| [CLI reference](cli.md) | |";
-    assert.throws(() => sidebarFromIndex(row, site.pages), /does not describe cli\.md/);
+    for (const row of ["| [CLI reference](cli.md) | |", "| [CLI reference](cli.md) |"]) {
+      assert.throws(
+        () => sidebarFromIndex(`## Using it\n${row}`, site.pages),
+        /does not describe cli\.md/,
+      );
+    }
+  });
+
+  it("reads a row without its closing pipe, which Markdown allows", () => {
+    const open = index.replace("Every `seshi` command |", "Every `seshi` command");
+    assert.deepEqual(sidebarFromIndex(open, site.pages), sidebarFromIndex(index, site.pages));
   });
 });
