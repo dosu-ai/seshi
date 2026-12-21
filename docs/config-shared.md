@@ -6,7 +6,7 @@ You can change data settings, such as sources and redaction rules, without a new
 | --- | --- |
 | One server, on a machine whose files you can change | [Drop-in files](#add-settings-with-drop-in-files) |
 | Several servers that share a bucket but no disk, such as on Kubernetes or Cloud Run | [Settings in the bucket](#keep-settings-in-the-bucket) |
-| No server, only laptops that write to a bucket | [Shared settings](serverless.md#shared-settings) in serverless mode |
+| No server, only laptops that write to a bucket | [Shared settings](serverless-admin.md#change-shared-settings) in serverless mode |
 
 With one server, stay with files. You can check them with `seshi config check` and keep them in version control.
 

@@ -145,7 +145,7 @@ export class S3Store implements Store {
 
   /** S3 answers a read of an object that is not there with 403, not 404, when the key's
    * `s3:ListBucket` grant does not cover that key: no grant at all, or one whose `s3:prefix`
-   * patterns the key does not match (F11; checked on AWS, docs/serverless.md). A listing of
+   * patterns the key does not match (F11; checked on AWS, docs/serverless-aws.md). A listing of
    * exactly that key tells the two apart: when the listing is allowed and finds nothing, the
    * object is missing (null); otherwise the 403 stands. A listing that fails another way (a
    * timeout, a 5xx) settles nothing: the refusal still stands, so callers that hold on one

@@ -174,4 +174,4 @@ Set `deployment_id` or `org` if you want a wrong `url` to stop the server, inste
 - **`az://`** takes a sovereign cloud, a private endpoint, or Azurite at `http://127.0.0.1:10000/devstoreaccount1`.
 - **`gs://`** takes a private endpoint instead of `https://storage.googleapis.com`.
 
-To run Seshi on each cloud, see [Cloud object storage](server.md#cloud-object-storage).
+To run Seshi on each cloud, see [Cloud object storage](server-deploy.md#connect-to-cloud-storage).
