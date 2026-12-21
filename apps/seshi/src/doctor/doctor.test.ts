@@ -1281,7 +1281,7 @@ describe("reading a session's change entries", () => {
   const ARCHIVE = "c".repeat(64);
   const OTHER = "d".repeat(64);
   const at = (minute: number) => new Date(NOW.getTime() + minute * 60_000).toISOString();
-  const read = { since: at(0), until: at(60), archive: ARCHIVE, max: 5 };
+  const read = { since: at(0), archive: ARCHIVE, max: 5 };
 
   it("calls a feed of exactly its most entries complete when the feed ends there", async () => {
     const items = Array.from({ length: 5 }, (_, n) => keyed(n, n === 4 ? ARCHIVE : OTHER, at(0)));
@@ -1289,14 +1289,11 @@ describe("reading a session's change entries", () => {
     expect(got).toEqual({ entries: [items[4]], complete: true });
   });
 
-  it("is complete at the first key past the session's last change, reading no further", async () => {
-    const items = [
-      ...Array.from({ length: 3 }, (_, n) => keyed(n, n === 2 ? ARCHIVE : OTHER, at(n))),
-      keyed(3, ARCHIVE, at(61)),
-      ...Array.from({ length: 20 }, (_, n) => keyed(4 + n, OTHER, at(62))),
-    ];
+  it("reads to the feed's end, keeping an entry stamped long after the session's last change", async () => {
+    // A publish whose pointer write failed leaves its entry stamped after `updated_at`.
+    const items = [keyed(0, ARCHIVE, at(0)), keyed(1, OTHER, at(30)), keyed(2, ARCHIVE, at(600))];
     const { feed, state } = feedOf(items, 2);
-    expect(await readAll(feed, read)).toEqual({ entries: [items[2]], complete: true });
+    expect(await readAll(feed, read)).toEqual({ entries: [items[0], items[2]], complete: true });
     expect(state.pages).toBe(2);
   });
 

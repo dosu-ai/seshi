@@ -29,9 +29,6 @@ export interface GatherOptions {
 
 /** The most change entries the doctor reads from a session's owner's feed. */
 export const MAX_CHANGES = 20_000;
-/** How long after the session's `updated_at` its change entries are looked for: a change entry
- * is written before its pointer, by a writer whose clock may run behind another's. */
-const CHANGES_SKEW_MS = 10 * 60_000;
 
 /** The session's state entry as evidence: its retraction secret as a hash, and its labels as the
  * server stores them (`redact`): the state keeps what the hook resolved, which may hold a secret
@@ -281,9 +278,8 @@ export async function gatherEvidence(
   const readChanges = server.changes;
   if (readChanges && archive) {
     const since = new Date(Date.parse(archive.created_at) - 1000).toISOString();
-    const until = new Date(Date.parse(archive.updated_at) + CHANGES_SKEW_MS).toISOString();
     const changes = await attempt(() =>
-      readChanges({ since, until, archive: archive.archive_id, max: MAX_CHANGES }),
+      readChanges({ since, archive: archive.archive_id, max: MAX_CHANGES }),
     );
     if (changes.error) evidence.server.changes_error = changes.error;
     else {

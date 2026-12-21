@@ -10,19 +10,18 @@ import type {
 import { classify } from "../cli/failures";
 import type { Failure } from "./types";
 
-/** One session's entries in its owner's change feed: read from `since` until an entry stamped
- * after `until` or the feed's end, keeping those of `archive`, and at most `max` entries read. */
+/** One session's entries in its owner's change feed: read from `since` to the feed's end,
+ * keeping those of `archive`, and at most `max` entries read. */
 export interface ChangesRead {
   since: string;
-  until: string;
   archive: string;
   max: number;
 }
 
 export interface ChangesFound {
   entries: ChangesPage["entries"];
-  /** False when `max` entries were read before the feed passed `until` or ended: the session
-   * may have entries past them. */
+  /** False when `max` entries were read before the feed ended: the session may have entries
+   * past them. */
   complete: boolean;
 }
 

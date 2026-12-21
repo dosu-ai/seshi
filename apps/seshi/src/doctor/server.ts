@@ -70,34 +70,23 @@ export function serverView(backend: Backend): ServerView {
   return view;
 }
 
-/** Pages through `feed` for `read.archive`'s entries, judging each by its key: the feed is in
- * key order, which is time order, so it is complete at the first key stamped after
- * `read.until`, or at its end. */
+/** Pages through `feed` to its end for `read.archive`'s entries, judging each by its key, which
+ * names its session. Not only up to the session's `updated_at`: an entry whose pointer write
+ * failed is stamped after it, and is what the doctor is there to show. */
 export async function readAll(feed: ChangeFeed, read: ChangesRead): Promise<ChangesFound> {
-  const until = Date.parse(read.until);
   const entries: ChangesPage["entries"] = [];
   let seen = 0;
   let after: string | undefined;
   for (;;) {
     const page = await feed.list({ after, since: read.since, limit: CHANGE_PAGE });
-    const wanted: string[] = [];
-    let complete: boolean | undefined;
-    for (const key of page.keys) {
-      const parsed = parseChangeKey(key);
-      if (parsed && parsed.at > until) {
-        complete = true;
-        break;
-      }
-      if (seen >= read.max) {
-        complete = false;
-        break;
-      }
-      seen++;
-      if (parsed?.archive_id === read.archive) wanted.push(key);
-    }
+    const room = read.max - seen;
+    const keys = page.keys.slice(0, room);
+    seen += keys.length;
+    const wanted = keys.filter((key) => parseChangeKey(key)?.archive_id === read.archive);
     if (wanted.length > 0) entries.push(...(await feed.load(wanted)));
-    if (complete !== undefined) return { entries, complete };
+    if (page.keys.length > room) return { entries, complete: false };
     if (!page.truncated || page.cursor === undefined) return { entries, complete: true };
+    if (seen >= read.max) return { entries, complete: false };
     after = page.cursor;
   }
 }
