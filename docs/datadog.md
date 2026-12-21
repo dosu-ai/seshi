@@ -86,7 +86,7 @@ Every source also takes `enabled`, `visibility`, `filter`, and `labels`. See [So
 Seshi runs your [redaction rules](redaction.md) on each span as it arrives, and stores the result in the bucket. It never stores the original. When a session is quiet, Seshi builds it from its spans, runs the [session filter](config-server.md#which-sessions-are-too-short-to-store-filter) and [model review](model-review.md), and publishes it.
 
 > [!IMPORTANT]
-> The stored spans stay in the bucket even if the filter or model review drops the session or removes text from it. The API doesn't serve them, but anyone who can read the bucket can. Deleting the session deletes them.
+> The stored spans stay in the bucket even if the filter or model review drops the session or removes text from it. The API doesn't serve them, but anyone who can read the bucket can. Deleting the session deletes them. That also works on a session that model review dropped. If the filter kept a session out, `seshi sessions rm` can't find it, so delete its `spans/` folder from the bucket yourself.
 
 <details>
 <summary>What Seshi keeps from a Trajectory session</summary>

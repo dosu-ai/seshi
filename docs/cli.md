@@ -2,7 +2,7 @@
 
 This page lists the `seshi` commands you run on your own machine, with every option and exit code. Commands that run or manage a server are in the [Admin command reference](cli-admin.md).
 
-`seshi --help` lists every command, and `seshi <command> --help` shows one command's options.
+`seshi --help` lists every command, and `seshi <command> --help` shows one command's options. `hook` and `statusline` have no help of their own, because your tools run them.
 
 ## Commands
 
@@ -138,9 +138,11 @@ seshi capture resend --all | --session [<id>] [--agent <agent>] [--release]
 | `--release` | Sends a [held session](capture-rules.md#held-sessions) from where its folder is now |
 
 > [!CAUTION]
-> `seshi capture off --session` also deletes what the session has already uploaded. To stop uploading and keep it, use `pause`.
+> `seshi capture off --session` also deletes what the session has already uploaded. So does `seshi capture off --agent <agent>`, which acts on that agent's current session and doesn't turn the agent off.
+>
+> To stop uploading and keep what is stored, use `pause`. It stops every session Seshi has seen on this machine, and those stay stopped after you resume.
 
-`status` exits with `8` when it needs you to do something. `install` exits with `4` if it finds no agents. `resend` exits with `6` if a session can't be sent again.
+`status` exits with `8` when there is a problem with your sign-in, uploads, or config. It exits with `0` when a session is held or a server refused to delete one, so read its output for those. `install` exits with `4` if it finds no agents. `resend` exits with `6` if a session can't be sent again.
 
 ## `seshi upload`
 
@@ -247,7 +249,7 @@ seshi share [--session [<id>]] [--agent <agent>]
 seshi share <format> <id> [--owner <id>]
 ```
 
-`unshare` takes the same options, and both take `--server` and `--json`. Without a session, they use the one your agent is running, or the last one seen in this folder in the past day. Both also change the session's subagents. See [Share a session](capture-rules.md#share-a-session).
+`unshare` takes the same options, and both take `--server` and `--json`. Without a session, they use the one your agent is running, or the only one seen in this folder in the past day. If there were several, pick one with `--session`. Both also change the session's subagents, unless you name the session as `<format> <id>`. Then only that session changes. See [Share a session](capture-rules.md#share-a-session).
 
 They exit with `4` if the session isn't uploaded yet, `1` if capture is off for it, and `8` if a subagent's session couldn't be changed.
 

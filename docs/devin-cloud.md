@@ -80,7 +80,7 @@ A download over 1,000,000 characters keeps its first and last 500,000. An edited
 
 ## Exclude a repository
 
-Your organization's [exclude list](config-capture.md#keep-repositories-out-captureexclude) and [tool-call redaction list](config-capture.md#store-sessions-without-tool-calls-captureredact_tool_calls) apply to every repository Devin names for a session. That covers the ones it was started on, the ones in its settings, and any it names along the way. A child session also follows its parent's repositories.
+Your organization's [exclude list](config-capture.md#keep-repositories-out-captureexclude) and [tool-call redaction list](config-capture.md#store-sessions-without-tool-calls-captureredact_tool_calls) apply to every repository Devin names for a session. That covers the ones it was started on, the ones in its settings, and any it names along the way. A child session also follows its parent's repositories, if the same person started both.
 
 - **An excluded session stays out for good,** even if you take the repository off the list. Reading it later would bring back what was written while it was excluded.
 - **A session on the redaction list** is stored with its tool calls' inputs and outputs removed.

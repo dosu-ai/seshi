@@ -38,14 +38,14 @@ A policy has two steps. The `decision` model says `allow`, `redact`, or `drop` f
 | `id` | Required | The policy's name, recorded with every decision |
 | `sources` | All | Only sessions from these sources. `"upload"` means laptops and direct uploads |
 | `agents` | All | Only sessions from these agents, such as `"claude-code"` |
-| `repos` | All | Only sessions from these repositories, as patterns. A session with no repository then never matches |
+| `repos` | All | Only sessions from these projects, by name, such as `payroll` or `pay*`. A session with no project then never matches |
 | `drop_when` | Four built-in cases | What must never be stored, one plain sentence each. Replaces the built-in cases |
 | `on_failure` | `"drop"` | After the last retry, `"drop"` the session or `"skip"` the review |
 | `retries` | `3` | How often to retry a failed call, up to `10` |
 | `max_input_chars` | `100000` | Text sent in one call, at least `1000`. Seshi splits longer sessions between turns |
 | `decision`, `redactor` | See below | The two steps |
 
-Seshi compares `repos` with the session's project.
+Seshi compares `repos` with the session's project. For an upload from a laptop, that is the name of the repository's folder, such as `payroll`. The entries you write for [`capture.exclude`](config-capture.md#write-an-entry), such as `acme/payroll` or `github.com/acme/*`, never match here. If no policy matches a session, Seshi stores it without review.
 
 `max_input_chars` has other defaults for two decision models. It is `40000` for `typesafe` without `long_context`, which can't take more, and `400000` for `langchain/raven-1` on `openrouter-decisions`. The redactor still gets at most `100000` at a time unless you set a value.
 

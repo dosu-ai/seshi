@@ -17,7 +17,7 @@ The header ends with the total, for example `cost $0.72`. Over the [HTTP API](ht
 
 `seshi explore` opens a page on your machine with an Insights tab. It shows spend by day, model, session, and repository.
 
-For your own questions, use [SQL](sql.md). This adds up the last 30 days for each person and model, and counts the requests that have no price:
+For your own questions, use [SQL](sql.md). This adds up the sessions that were active in the last 30 days, for each person and model, and counts the requests that have no price:
 
 ```sql
 SELECT s.owner, c.model,
@@ -28,7 +28,7 @@ GROUP BY 1, 2
 ORDER BY usd DESC
 ```
 
-Set the period with `--since`, not with a filter on `c.started_at`. Claude Code doesn't record when a request started, so that filter would drop all of its requests.
+To change the period, use `--since` and `--until`. They pick every session that was active in it, and count all of that session's requests. For exact dates, also filter on `coalesce(c.started_at, c.ended_at)`. A filter on `c.started_at` alone would drop all of Claude Code's requests, because it doesn't record when a request started.
 
 ## How a request is priced
 

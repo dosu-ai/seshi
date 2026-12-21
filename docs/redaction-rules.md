@@ -113,7 +113,7 @@ Patterns use [RE2 syntax](https://github.com/google/re2/wiki/Syntax), so no patt
 
 ### Withhold a file
 
-Each `[[sensitive_files]]` entry lists files whose contents are never stored. Seshi keeps the tool call and withholds its result.
+Each `[[sensitive_files]]` entry lists files whose contents Seshi withholds. It keeps a tool call that names the file, and withholds the result. A search over a whole folder doesn't name the file, so lines from it can still be stored.
 
 - **A name without a slash,** such as `*.pem`, matches in any folder.
 - **A path with a slash,** such as `config/master.key`, matches the end of the file's path.

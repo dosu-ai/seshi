@@ -96,6 +96,8 @@ visibility = "owner"     # Sessions from here are private to the person who made
 ```
 
 - **It can only make capture stricter.** `capture = true` and `visibility = "org"` have no effect.
+- **It works only on branches that have the file.** On an older branch without it, your other rules apply.
+- **`visibility` affects only sessions first uploaded after you add it.** Run `seshi unshare` on earlier ones.
 - **Its labels must be plain text.** Seshi ignores `{ env = … }` here, so a repository you cloned can't read your variables.
 - **If Seshi can't read the file,** or it is larger than 64 KiB, capture is off in that repository until someone fixes it.
 

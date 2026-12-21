@@ -24,7 +24,7 @@ Cursor's API leaves some things out:
 - A Seshi [server](server.md) with a worker. Serverless mode has no sources.
 - A Cursor API key, from the **API Keys** page of the dashboard. It can be a person's key or a [service account's](https://docs.grok.com/build/agents-window/account/enterprise/service-accounts).
 
-[Cursor's API reference](https://docs.grok.com/build/agents-window/cloud-agent/api/endpoints) says a key lists the agents of the account it belongs to. So a person's key imports that person's agents, and not their team's. To import a team, add one source for each person. We haven't confirmed this with every kind of key. If two keys can see the same agent, it is stored twice, once under each source.
+[Cursor's API reference](https://docs.grok.com/build/agents-window/cloud-agent/api/endpoints) says a key lists the agents of the account it belongs to. So a person's key imports that person's agents, and not their team's. A service account's key imports only the agents that account started. Team Admin keys don't work with this API. To import a team, add one source for each person. We haven't confirmed this with every kind of key. If two keys can see the same agent, it is stored twice, once under each source.
 
 ## Set it up
 
@@ -80,7 +80,7 @@ Those limits apply to a Cursor account across all of its keys. If another tool r
 If an agent works in a repository on your organization's [exclude list](config-capture.md#keep-repositories-out-captureexclude), Seshi doesn't read its runs. An agent with several repositories is excluded if any one of them is listed. An agent with no repository is never excluded, and entries for folders on a laptop don't match cloud agents.
 
 - **Adding a repository** stops new runs from the next check on. Sessions you already have stay until you delete them.
-- **Removing a repository** brings back only the runs created after Seshi last saw it excluded. Runs from while it was excluded are never imported.
+- **Removing a repository** brings back only the runs created after Seshi last saw it excluded. Runs from while it was excluded stay out, unless you run `seshi reprocess` without `--since`. That forgets the exclusion and can import them.
 
 ## The org's tool-call redaction list
 

@@ -42,6 +42,8 @@ Both modes store sessions the same way, so you can [switch](#switching-modes) la
    seshi search flaky checkout test
    ```
 
+If this machine already uses a server, `init` replaces it. New sessions then go to the bucket, and so does the whole of any earlier session that you continue.
+
 In a terminal, `init` asks for the bucket's key. Leave it empty to use the credentials in your environment. To save the key from your environment without a prompt, add `--key-from-env`.
 
 | Bucket | `--url` | Also needs |
@@ -85,7 +87,7 @@ An admin prepares the bucket once. Then each person connects a laptop.
      …
    ```
 
-On AWS, the [`serverless-aws`](../deploy/tofu/examples/serverless-aws) OpenTofu example makes the bucket, the policies, and a key for each person, and prints each person's `init` command.
+On AWS, the [`serverless-aws`](../deploy/tofu/examples/serverless-aws) OpenTofu example makes the bucket, the policies, and an IAM user for each person, and prints each person's `init` command. It doesn't make their access keys. Create those in the IAM console, or set `create_access_keys = true` on the `members` module, which keeps the secrets in the OpenTofu state.
 
 > [!TIP]
 > `init` saves the key you give it on your laptop. If you don't want the admin key there, run `seshi admin` commands with `--config <file>`, where the file is a server config whose `[store]` has the key.

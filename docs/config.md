@@ -32,7 +32,7 @@ auth.tokens."alice@acme.com" = "<secret: env ALICE_TOKEN>"  # file …/seshi.tom
 - **`check` also warns** about settings that are risky or do nothing, and lists every model provider that a review policy sends sessions to.
 - **`check` doesn't contact your bucket.** Once `seshi admin init` or the server has set the bucket up, `seshi doctor --config seshi.toml` tests the connection, the credentials, and the search index.
 - **`check` doesn't read** a review policy's `prompt_file`, or settings [kept in the bucket](#runtime-config-in-the-bucket-serverruntime_config--store). A mistake there can still stop the server.
-- **`show` never prints a secret,** and usually doesn't need to read one, so you can run it on a machine that doesn't have them. If your settings are kept in the bucket, it needs the bucket's credentials.
+- **`show` hides secrets,** except `auth.oidc.client_secret`, which the server [gives to anyone who asks](config-server.md). It usually doesn't need to read one, so you can run it on a machine that doesn't have them. If your settings are kept in the bucket, it needs the bucket's credentials.
 
 Both commands take `--json`, `--set path=value`, and `--cli` for the CLI's config.
 
@@ -96,8 +96,8 @@ You can also call `POST /v1/admin/reload` with a token that has the `sources:adm
 
 - **If anything is wrong, nothing changes.** The server keeps its running settings and logs the errors. The API answers `422 reload_rejected`.
 - **Settings that need a restart wait for one.** Seshi applies the rest and lists the waiting ones in `restart_required`.
-- **Sources keep their place.** New ones start, removed ones stop, and changed ones restart. A source you remove and add back continues where it stopped. To read older data again, use `seshi reprocess --source <id>`.
-- **New redaction rules and review prompts apply to new uploads.** For sessions that are already stored, run `seshi redact backfill`.
+- **Sources keep their place.** New ones start, removed ones stop, and changed ones restart. A source you remove and add back continues where it stopped. To read older data again, use [`seshi reprocess`](cli-admin.md#seshi-reprocess).
+- **New redaction rules and review prompts apply to new uploads.** To apply new redaction rules to sessions that are already stored, run `seshi redact backfill`. It doesn't run model review, so a new prompt doesn't change them.
 - **A server started without a config file has nothing to reload.** The API answers `409 not_reloadable`, unless its settings are kept in the bucket.
 
 `GET /v1/admin/reload` returns the last result. Its `generation` starts at `1` and goes up each time a reload changes something, so a script that writes the config can wait for it.

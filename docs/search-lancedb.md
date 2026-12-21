@@ -81,7 +81,7 @@ New records are written to the index right away, but the word lookup that makes 
 
 In one load test, 24 clients uploaded about 23,000 sessions in 7 minutes. During the upload, about 80% of searches were partial, and half of all searches took under 0.2 seconds. Ten minutes after it ended, every session in a random sample could be found.
 
-Deleted sessions and the old text of rewritten ones disappear from results right away, even from partial ones.
+A partial answer never brings back old text. Once the worker commits a deletion or a rewrite, the old text is gone from every search.
 
 `search.lance.scan_rows` sets how many waiting records a search will read. Leave it unset unless you have a reason:
 
@@ -110,7 +110,7 @@ Two more limits keep big searches fast. A search ranks at most 10,000 matching r
 
 When a session is deleted, taken back, or redacted, search and SQL stop returning its old text at the worker's next commit. The text itself stays in the index's files until the worker rewrites them, which Seshi calls a *scrub*. The worker does one at most every 24 hours (`search.lance.scrub`), and only when something was deleted. The old files go 15 minutes later, so that running searches can finish.
 
-To ask for one now:
+A session that was sent again doesn't start a scrub. If you sent it again to remove something, or don't want to wait, ask for a scrub now:
 
 ```sh
 seshi search --scrub --config /etc/seshi/seshi.toml

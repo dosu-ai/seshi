@@ -69,7 +69,7 @@ export interface Thresholds {
 }
 
 /** Each decision model's thresholds when a policy sets none, from the eval in
- * docs/seshi/decision-models.md. Jev's drop scores fall a little as a policy lists more drop
+ * docs/model-review-tuning.md. Jev's drop scores fall a little as a policy lists more drop
  * cases (0.88 on true drops with five cases), while it never scored ordinary work above 0.8, so
  * drop sits between them. OpenAI's probabilities run higher on the same parts: it flags with
  * confidence, so its redact threshold is high, and its drop threshold sits just above it.

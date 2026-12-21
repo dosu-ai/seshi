@@ -149,7 +149,7 @@ Every session that is stored, changed, or deleted adds an entry to its owner's c
 
 | TypeScript | What it does |
 | --- | --- |
-| `changes({ owner, after, since, limit })` | Reads one owner's feed. Yours by default. |
+| `changes({ after, since, limit })` | Reads your own feed. For another owner's, use Python's `changes(owner=…)` or [the API](http-api.md#follow-one-owner). |
 | `allChanges({ after, since, limit })` | Reads [everyone's feed](http-api.md#follow-new-sessions). Needs an admin or a service token, and a server with search on. |
 
 ```ts

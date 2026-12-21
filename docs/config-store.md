@@ -165,7 +165,7 @@ On Azure and Google Cloud, Seshi reads each trace back after it writes it, which
 | `deployment_id` | Generated | An ID for this deployment, kept in `seshi.json` in the bucket. If you set it and the bucket has a different one, the server doesn't start |
 | `org` | None | Your organization's name, recorded in `seshi.json` the first time. If the bucket names another organization, the server doesn't start |
 
-Set `deployment_id` or `org` if you want a wrong `url` to stop the server, instead of pointing it at another deployment's sessions.
+To stop a server whose `url` points at another deployment's sessions, set `deployment_id`. `org` stops it only if that bucket names a different organization. Neither one notices an empty bucket or prefix.
 
 `endpoint` means something different for each provider:
 

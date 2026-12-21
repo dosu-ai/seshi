@@ -46,13 +46,15 @@ If people sign in under different names from the ones they used before, map the 
 
 3. Put the settings that laptops should follow in the [shared config](serverless-admin.md#change-shared-settings), and [make a key for each person](serverless.md#example-aws-iam-policies).
 
+   Anyone whose key can read the whole bucket can also read the sessions that were private on the server. If those must stay private, use the [policy that limits reads too](serverless-aws.md#read-and-write-only-your-own-folder).
+
 4. On each laptop, run `init` with that person's key:
 
    ```sh
    seshi init --serverless --url s3://acme-sessions/seshi --region us-east-1 --owner alice
    ```
 
-   Use the owner each person had on the server, as `seshi whoami` prints it, so that their earlier sessions stay theirs.
+   Use the owner each person had on the server, as `seshi whoami` prints it, so that their earlier sessions stay theirs. Serverless mode makes owner names lowercase and ignores `auth.owner_aliases`, so someone whose ID on the server has capital letters starts a new folder.
 
 [Other sources](server-jobs.md#sources), such as Datadog, stop, because they need a server. Your tokens and sources stay in the bucket, unused, in case you switch back.
 

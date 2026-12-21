@@ -62,9 +62,9 @@ You can also send one JSON object with the log in a `transcript` string, as `app
 | `unchanged` | `200` | There was nothing new |
 | `duplicate` | `200` | The server already had this exact result |
 | `filtered` | `200` | The session is too short to keep, and nothing was stored. Send the whole log again when it has grown |
-| `dropped` | `200` | [Model review](model-review.md) dropped this part. Carry on from `bytes_total` |
+| `dropped` | `200` | [Model review](model-review.md) dropped this part. Carry on from `bytes_total`, unless you were [replacing the session](#when-an-agent-rewrites-its-log) |
 
-The filter looks only at a session's first upload. It keeps a session that has a user message, a reply, or a tool call, and at least 500 characters. That counts text, tool arguments, and tool results. You can change this in [`[filter]`](config-server.md#which-sessions-are-too-short-to-store-filter).
+The filter looks only at a session's first upload. It keeps a session that has a user message, a reply or tool call from the agent, and at least 500 characters. That counts text, tool arguments, and tool results. You can change this in [`[filter]`](config-server.md#which-sessions-are-too-short-to-store-filter).
 
 If a request fails halfway, send it again. The server remembers the last 16 uploads of each session, and gives the same answer to the same upload. To choose the key it goes by, send an `Idempotency-Key` header.
 
@@ -104,9 +104,9 @@ Some agents rewrite earlier messages, for example to save space. The log no long
 
 Send the whole log with `"replace": true` to replace the stored session. Your code has to notice a rewrite itself. Keep a hash of what you have sent, and compare it before you send more.
 
-Only the account that first uploaded a session, or an admin, can replace it. With the org key, you also need the session's [retraction secret](#take-a-session-back).
+Only the account that first uploaded a session, or an admin, can replace it. With the org key, you also need the session's [retraction secret](#take-a-session-back), in the upload's `X-Seshi-Retract` header.
 
-If model review drops a replacement, the stored session stays as it was.
+If model review drops a replacement, the stored session stays as it was, and `bytes_total` is still the end of the old log. Don't carry on from there. When the log has grown, send all of it with `replace` again. The same bytes get the same answer, unless you send a new `Idempotency-Key`.
 
 ### Rebuild sessions after an upgrade
 
@@ -168,7 +168,7 @@ Labels are up to 32 key and value pairs that you can [search by](search.md#narro
 
 A label that breaks these rules fails the upload with `400 bad_field`. The server removes secrets from values, as it does from the session.
 
-A session keeps the first labels it gets. To change them, send the whole log again with `replace` or `rebuild`. If the source in the server's config has labels too, the source's win.
+A session keeps the first labels it gets. To change them, send the whole log again with `"rebuild": true`. `replace` changes them only if the log no longer matches what is stored. If the source in the server's config has labels too, the source's win.
 
 ## Take a session back
 
@@ -188,7 +188,7 @@ Your code can delete a session that it uploaded, even though its token can't del
    {"removed":1}
    ```
 
-This is how `seshi capture off --session` removes what was already uploaded. You can't upload to that session ID again.
+This is how `seshi capture off --session` removes what was already uploaded. You can't upload to that session ID again. If the bucket keeps old versions of objects, the text stays in those until they expire, so change any secret that leaked.
 
 | Answer | Why |
 | --- | --- |
@@ -199,7 +199,7 @@ This is how `seshi capture off --session` removes what was already uploaded. You
 
 ## Errors
 
-These come on top of the [general ones](http-api.md#how-requests-and-responses-work). Nothing from the request is stored.
+These come on top of the [general ones](http-api.md#how-requests-and-responses-work). Nothing from the request is stored, with one exception. If a whole new log is larger than 8 MiB, the parts before the failure can stay.
 
 | Status | Code | What to do |
 | --- | --- | --- |

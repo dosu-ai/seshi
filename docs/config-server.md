@@ -53,7 +53,7 @@ You can sign people in through an identity provider or through GitHub, but not b
 | `client_id` | Required | The client ID you registered for the CLI, as a public client |
 | `client_secret` | None | Only for providers that require one from installed apps, such as Google |
 | `audience` | `client_id` | The `aud` claim an ID token must have |
-| `owner_claim` | `"sub"` | The claim to take a person's owner ID from, such as `sub`, `oid` on Entra, or `email`. Seshi refuses an email that isn't verified |
+| `owner_claim` | `"sub"` | The claim to take a person's owner ID from, such as `sub`, `oid` on Entra, or `email`. Seshi refuses an email that the provider marks as unverified, and trusts one if the provider doesn't say |
 | `admin_group` | None | People in this group are admins |
 | `groups_claim` | `"groups"` | The claim that lists a person's groups |
 | `hosted_domains` | `[]` | Google Workspace domains that may sign in. Required with Google |
@@ -67,7 +67,7 @@ You can sign people in through an identity provider or through GitHub, but not b
 | --- | --- | --- |
 | `client_id` | Required | The client ID of a GitHub OAuth app with device flow turned on |
 | `client_secret` | None | The app's secret, which stays on the server. With it, Seshi accepts only tokens issued to your app. `seshi config check` warns if you leave it out |
-| `orgs` | Required | Active members of these GitHub organizations may sign in. Someone you remove loses access within the hour |
+| `orgs` | Required | Active members of these GitHub organizations may sign in. Someone you remove can't read your team's sessions after an hour, but their laptop can upload for up to 90 days unless you [revoke their tokens](server-access.md#remove-someone) |
 | `admin_team` | None | People in this team are admins, as `org/team-slug` |
 | `owner` | `"login"` | Take owner IDs from the GitHub username, or use `"id"` for the numeric ID, which survives a rename |
 | `url` | `"https://github.com"` | Your GitHub Enterprise Server address. Must use `https` |
@@ -78,7 +78,7 @@ You can sign people in through an identity provider or through GitHub, but not b
 | --- | --- | --- |
 | `org_key.enabled` | `true` | Accept the shared organization key that `seshi admin init` creates |
 | `tokens` | `{}` | Fixed tokens, as `owner = token`, of 16 or more characters. Each one can do everything for that owner. For development, or a server only you use |
-| `admins` | `[]` | Email addresses of admins, for providers that don't send groups. The email must be verified |
+| `admins` | `[]` | Email addresses of admins, for providers that don't send groups. An email that the provider marks as unverified doesn't count |
 | `owner_aliases` | `{}` | `old = "new"` owner IDs. Sessions stored under the old ID are read as the new one, for example after a rename |
 | `session_keys` | `{}` | Keys that sign the one-hour session tokens, as `id = secret`, of 32 or more characters |
 | `session_key_id` | The only key | Which key signs new tokens. Required if there is more than one |

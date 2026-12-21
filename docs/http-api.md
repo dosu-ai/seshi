@@ -45,9 +45,9 @@ In TypeScript or Python, use the [client libraries](client.md). For every field 
 
 - **Sign in with a header.** Send `Authorization: Bearer <token>`. With the org key, also send `X-Seshi-User: <username>`. The [tokens table](server-access.md#tokens) says what each kind can do.
 - **Bodies are JSON** unless the reference says otherwise. You can compress any request with `Content-Encoding: gzip`. Other encodings get `415`.
-- **Lists come in pages.** If `truncated` is `true`, ask again and pass `cursor` back as `after`. Don't go by `cursor` alone, because the last page has one too. [Search](search.md) takes it as `cursor` instead.
+- **Lists come in pages.** If `truncated` is `true`, ask again and pass `cursor` back as `after`. Don't go by `cursor` alone, because the last page has one too. `GET /v1/search` takes it as `cursor` instead.
 - **Another person's sessions** need `owner`, as in `?owner=alice`. Without it, you get your own.
-- **Check your parameter names.** The search, events, and SQL endpoints answer `400 bad_query` to a query parameter they don't know.
+- **Check your parameter names.** The search, events, and SQL endpoints answer `400 bad_query` to a query parameter they don't know. `POST /v1/sql` answers `400 bad_field` to an unknown field in its body.
 
 Errors look like this:
 
@@ -186,7 +186,7 @@ To keep another system up to date, read the change feed instead of listing sessi
    }
    ```
 
-2. Handle each entry, and read the session if you need it. An entry tells you that something changed, but only the session itself has its current state.
+2. Handle each entry, and read the session if you need it. An entry tells you that something changed, but only the session itself has its current state. The server writes the entry just before it makes the change. If the session doesn't show the change yet, keep checking for up to five minutes. After that, count the entry as handled, because the change failed or a later one replaced it.
 
    | `kind` | What happened |
    | --- | --- |

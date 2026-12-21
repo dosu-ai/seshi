@@ -81,7 +81,7 @@ seshi config show  [--cli] [--config <file>] [--origin] [--json] [--set path=val
 seshi workers status [--config <file>] [--set path=value]… [--server <url>] [--json]
 ```
 
-It exits with `8` if the worker has stopped, if several are running, or if a job's last run failed. A bucket that never had a worker exits with `0`. [Background work](server-jobs.md) explains the output.
+It exits with `8` if the worker has stopped, if several are running, or if a job's last run failed. A bucket that never had a worker exits with `0`. In serverless mode there are no workers, and it exits with `3`. [Background work](server-jobs.md) explains the output.
 
 ## `seshi admin init`
 
@@ -136,7 +136,7 @@ Give a `service` token its permissions with `--scope`:
 | --- | --- |
 | `sessions:read`, `search` | Read and search every session, including private ones. A service token has both by default |
 | `sessions:write` | Upload as the source that `--service` names, and read what that source uploaded. The source has to be in the server's config |
-| `sql` | Run [SQL queries](sql.md) |
+| `sql` | Run SQL queries. In Seshi 0.63.0 the CLI refuses this scope, so [use the API](sql.md#who-can-run-sql) |
 
 A service token can read or write, but not both.
 
@@ -200,7 +200,7 @@ Each one also takes `--config` and `--set`. The last three take `--server` inste
 
 | Subcommand | What it does |
 | --- | --- |
-| `run` | Reads a source once |
+| `run` | Reads a source once. `--force` also runs a source that has `enabled = false` |
 | `assemble` | Turns spans that have gone quiet into sessions |
 | `prune` | Deletes old records of drops, failures, and source health |
 | `search` | Updates a [shared LanceDB index](search-lancedb.md) once |
@@ -220,7 +220,7 @@ seshi reprocess --source <id> [--since <time>] [--dry-run] [--run] [--json]
                 [--config <file>] [--set path=value]…
 ```
 
-This moves a source back, so that the worker reads its sessions again. `--since` says how far, `--dry-run` shows where that is, and `--run` reads at once. It works only while the other service still has the sessions.
+This moves a source back, so that the worker reads its sessions again. `--since` says how far, `--dry-run` shows where that is, and `--run` reads at once. Without `--since`, it goes back to the start and reads everything again. Always set `--since` for a [Cursor Cloud](cursor-cloud.md) source. It works only while the other service still has the sessions.
 
 For sessions that people uploaded, run [`seshi capture resend`](backfill.md#send-a-session-again) on the machine that sent them.
 

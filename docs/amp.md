@@ -4,7 +4,7 @@ Amp keeps threads on its own servers, so Seshi asks Amp for a copy. There are tw
 
 | | Use it for | Where threads go |
 | --- | --- | --- |
-| [The plugin](#capture-threads-as-you-work) (preview) | Threads you run on this machine, from now on | Your team's server or bucket |
+| [The plugin](#capture-threads-as-you-work) (preview) | Threads you run on this machine from now on, and the whole of an older thread that you continue | Your team's server or bucket |
 | [The sync script](#sync-older-threads) | Older threads, and ones you started on the web, a phone, or another machine | A private [sandbox](local-sandbox.md) on this machine |
 
 Both read threads through the Amp CLI, so you have to be signed in to it. Amp lets only a thread's creator export it.
@@ -27,7 +27,7 @@ Both read threads through the Amp CLI, so you have to be signed in to it. Amp le
    seshi capture status
    ```
 
-When a turn ends, the plugin has Seshi export the thread and upload it. Your [capture rules](capture-rules.md) and redaction apply, as they do for any agent. Amp has no in-session command, so use `seshi capture pause` to pause. If an export takes more than two minutes, Seshi gives up on it and tries again after your next turn.
+When a turn ends, the plugin has Seshi export the thread and upload it. Your [capture rules](capture-rules.md) and redaction apply, as they do for any agent. Amp has no in-session command. To turn capture off for one thread, run `seshi capture off --session <id> --agent amp`, which also deletes what it has uploaded. `seshi capture pause` stops every session on the machine, not only this thread. If an export takes more than two minutes, Seshi gives up on it and tries again after your next turn.
 
 [Supported agents](capture-agents.md#amp) has the plugin's details.
 
@@ -134,7 +134,7 @@ amp threads export "$id" | bun run seshi local --instance amp exec -- bun script
 
 | Option | What it does |
 | --- | --- |
-| `--stdin --replace` | Accepts a thread whose history you edited, and replaces the stored copy |
+| `--stdin --replace` | Accepts a thread whose history you edited, and replaces the stored copy. If the thread got shorter, also delete its entry from `state/seshi/amp-sync.json` in the sandbox's folder while no sync is running. Until you do, each sync counts it as `conflict` |
 | `--stdin --rebuild` | Updates token counts that arrived late, when the text is the same |
 
 With `--ids` or `--stdin`, a `filtered` or `dropped` thread also makes the command exit with `1`.

@@ -118,6 +118,9 @@ This sets `SESHI_SERVER` and `SESHI_TOKEN`, which the CLI reads and your code ca
 
 The tokens are real credentials for the sandbox. While `SESHI_SERVER` is set, every `seshi` command in that shell uses the sandbox. Open a new shell to go back.
 
+> [!WARNING]
+> If Seshi's hooks are installed on this machine, don't start a coding agent from that shell. Its sessions can go to the sandbox instead of your team's server.
+
 ## Use it in tests
 
 Start an empty sandbox on a free port that cleans up after itself, and read its address from the JSON:
@@ -162,6 +165,6 @@ Stop the sandbox first. Then:
 | `seshi local rm` | Deletes the whole sandbox |
 | `seshi local down --rm` | Stops a background sandbox and deletes it |
 
-`reset` and `rm` ask you to confirm. In a script, or with `--json`, add `--yes`.
+`reset` and `rm` ask you to confirm. In a script, or with `--json`, add `--yes`. `down --rm` doesn't ask.
 
 Seshi refuses to delete a folder that your real configuration points at, or one that doesn't look like a sandbox.

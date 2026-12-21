@@ -16,7 +16,7 @@ info:
     (`seshi/trace/1`), and never the transcript. The [storage layout](https://github.com/dosu-ai/seshi/blob/main/spec/layout.md)
     describes the objects in the bucket, and the JSON Schemas in `spec/schemas/` define them.
     You can read the bucket directly, or ask for a trace as Letta, OTLP, or ATIF with
-    `GET …/trace?format=`.
+    `GET …/trace?render=`.
 
     **Sign in.** Send `Authorization: Bearer <token>` with every request except `/healthz`, `/readyz`,
     `/join`, `/v1/auth/config`, `/v1/auth/exchange`, and `/v1/auth/invites/redeem` (X5). The token can
@@ -2333,7 +2333,7 @@ paths:
       summary: List a source's failed or dropped sessions
       operationId: adminSourceRecords
       description: |
-        Returns one record for each session that wasn't stored, oldest first (X6.4): `failed` for a
+        Returns one record for each upload that wasn't stored, oldest first (X6.4): `failed` for a
         permanent failure (X4.8), or `dropped` when model review dropped it (F3.4). Each record says
         when it happened, which session and idempotency key it was, and why. It never holds the
         content.
@@ -2433,7 +2433,8 @@ paths:
           wrong, the answer is `422` with `error.problems`, and nothing is written.
         - The change applies at once on this instance, and within `server.config_poll` on the
           others.
-        - Review keys must be `{ env = "NAME" }` references.
+        - Refer to a review key as `{ env = "NAME" }` or `{ stored = "<name>" }`. The key itself is
+          refused.
         - Seshi rewrites the file, so it loses any comments.
       parameters:
         - $ref: "#/components/parameters/if_match"

@@ -54,7 +54,7 @@ You may not need one. In [serverless mode](serverless.md), each laptop writes to
 > [!WARNING]
 > `seshi serve` speaks plain HTTP, and clients send it tokens and session text that may not be redacted yet. Always put a proxy or load balancer that handles TLS in front of it.
 
-When the server starts, it writes a marker and a test object to the bucket. If it can't, it stops there instead of failing on the first upload.
+The first time a server starts on an empty bucket, it writes a marker there, and stops if it can't. Later starts only read the marker, unless you use static tokens. So after you change the bucket's credentials, upload a session to check that writes work.
 
 ## Settings to start with
 

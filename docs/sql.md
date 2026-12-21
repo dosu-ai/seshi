@@ -23,6 +23,8 @@ seshi sql "SELECT …" --since 7d
 seshi sql "SELECT …" --since 2026-10-01 --until 2026-11-01
 ```
 
+The period picks sessions, not single requests. A session that was active at any time in it counts in full, including what happened before and after. For exact dates, also filter on the time of each request, `coalesce(c.started_at, c.ended_at)`.
+
 - `--json` prints the whole answer, with uncut values. The table view cuts each value at 60 characters.
 - `--schema` prints every column, the dialect, and three example queries.
 - `-` in place of the query reads it from standard input: `seshi sql - < report.sql`.
@@ -42,7 +44,7 @@ Join them with `USING (owner, archive_id)`.
 - **`text` can be cut short.** It holds what the [index keeps of each record](search-index.md#how-much-of-each-record-is-indexed). `chars` is the length of the whole record.
 - **`ok` is empty for most rows.** Only tool results that say whether they worked have a value.
 - **`input_tokens` means two things.** For Claude Code, pi, Oh My Pi, and Cursor Cloud it leaves out cached tokens. For other formats it includes them. Compare `cost_usd` instead when you mix agents.
-- **`llm_calls.started_at` can be empty.** Claude Code and Grok Build transcripts record only when a call ended. Use `coalesce(c.started_at, c.ended_at)` for the time of a call, and `--since` to limit the period. A filter such as `c.started_at > …` drops every Claude Code call without an error.
+- **`llm_calls.started_at` can be empty.** Claude Code and Grok Build transcripts record only when a call ended. Use `coalesce(c.started_at, c.ended_at)` for the time of a call. A filter such as `c.started_at > …` drops every Claude Code call without an error.
 
 ## Examples
 
@@ -150,23 +152,27 @@ seshi: function date_trunc is not allowed
 
 If the answer is cut, the count line says so and the API sets `truncated`. When a query hits another limit, the error names the setting. Admins can change them under [`[search.sql]`](config-search.md#sql-queries-searchsql).
 
-The time period and your access are part of the tables themselves, so no query can reach past them.
+The sessions from your time period, and the ones you may read, are all that the tables hold, so no query can reach past them.
 
 ## Who can run SQL
 
 | You are | You can query |
 | --- | --- |
 | An admin | Every session |
-| A service token created with `--scope sql` | Every session, or one person's view with [`as`](#ask-on-behalf-of-a-member) |
+| A service token with the `sql` scope | Every session, or one person's view with [`as`](#ask-on-behalf-of-a-member) |
 | A member who signed in | Your sessions and `org` ones, if the server [lets members run SQL](sql-lancedb.md#let-members-run-sql) |
 | Using the org key | Nothing. The org key never gets SQL. |
 | In serverless mode | What [your own index](serverless-laptops.md#search) holds. Other people's private sessions need `scope = "all"` and `--include-private`. |
 
-Create a token for a dashboard or a report:
+To create a token for a dashboard or a report, call the API with an admin token:
 
 ```sh
-seshi tokens create service --service reports --scope search --scope sql
+curl -X POST https://seshi.acme.com/v1/tokens \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"kind":"service","service":"reports","scopes":["search","sql"]}'
 ```
+
+The answer shows the token once. In Seshi 0.63.0, `seshi tokens create` doesn't accept `--scope sql`.
 
 SQL follows the index's latest update. Search also checks each result against the bucket, and SQL can't. After you make a session private or delete it, SQL can return it until the index catches up, which usually takes under a minute.
 
@@ -201,4 +207,4 @@ The answer holds `columns`, `rows`, `truncated`, `truncated_by` (`rows` or `byte
 | 503 `index_unavailable` | The index is still being built. | `7` |
 | 500 `internal` | A worker failed. Try again. | `7`, or `1` when the query ran on your machine |
 
-`seshi sql` exits with `3` when no server or bucket is set up, or search is off. Members, and services that send `as`, get a general message for `sql_runtime`, `sql_memory`, and `internal`, because a database's own error text can quote rows. The server's log has the detail for `internal`.
+`seshi sql` exits with `3` when no server or bucket is set up, or the server's search is off. With `--config`, it exits with `9` if that config turns search off. Members, and services that send `as`, get a general message for `sql_runtime`, `sql_memory`, and `internal`, because a database's own error text can quote rows. The server's log has the detail for `internal`.

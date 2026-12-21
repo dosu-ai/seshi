@@ -147,7 +147,7 @@ Seshi's maintainers ran decision models on made-up sessions in December 2026. Th
 
 | Model | Correct | Missed drops | Private strings let through | Time per call, median and 95th percentile |
 | --- | --- | --- | --- | --- |
-| raven-1, two runs | 28, 26 | 0, 1 | 0, 1 | 1.2 to 1.9 s, 1.4 to 2.9 s |
+| raven-1, three runs | 28, 27, 26 | 0, 2, 1 | 0, 0, 1 | 1.1 to 1.9 s, 1.4 to 2.9 s |
 | TypeSafe Jev | 20 | 9 | 0 | 0.12 s, 0.35 s |
 | TypeSafe Jev, `long_context` | 19 | 9 | 1 | 0.22 s, 0.52 s |
 
@@ -157,7 +157,7 @@ Seshi's maintainers ran decision models on made-up sessions in December 2026. Th
 - raven-1's three wrong drops were the same in every run: the prompt injection, tests of a library for company shares, and a coworker's health detail that should have been redacted.
 - The two strings Jev let through were customer email addresses.
 - On the long sessions, Jev marked every personal matter `redact` instead of `drop`. Those scores were 0.61 to 0.82, under its 0.85 threshold.
-- The two long runs of raven-1 used slightly different questions from the version that ships. That set wasn't run again on the final version.
+- The three runs of raven-1 on long sessions each used slightly different questions from the version that ships. That set wasn't run again on the final version.
 - Sending raven-1 a whole session in one call let six private strings through, so keep the default part size.
 - Gemini Decision 2 was tried on Seshi's 14 test sessions and 40 made-up ones. It scored sessions that should be dropped at 0.96 to 0.99, and all others at 0.15 or less. The median call took about 170 ms.
 

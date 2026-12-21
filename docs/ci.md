@@ -63,7 +63,9 @@ If you pin the action to a commit or a branch, set `version` too. Otherwise the 
 
 ### What it uploads
 
-The action uploads sessions that started after it did and that worked only inside the job's folder. That keeps out sessions from earlier jobs, and anyone else's on a shared runner. A session that recorded no folder is left out, which includes [Grok Build CLI sessions](#where-each-agent-keeps-sessions).
+The action uploads sessions that started after it did and that worked only inside the job's folder. That keeps out sessions from earlier jobs, and anyone else's on a shared runner. For Claude Code, it checks only the folder where the session started. A session that recorded no folder is left out, which includes [Grok Build CLI sessions](#where-each-agent-keeps-sessions).
+
+Everyone in your organization can read these sessions, unless your server stores new ones as private. To limit them to admins and to service tokens that read, add `visibility = "owner"` to the `ci` source.
 
 ### Runners
 

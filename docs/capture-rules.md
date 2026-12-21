@@ -37,7 +37,7 @@ If Seshi can't read your CLI config, or can't tell which folder a session ran in
 
 ### Sessions that move between folders
 
-Shared rules cover every folder a session worked in, not only the first. A session that enters an excluded repository stops uploading there. What it already uploaded stays stored. Subagents follow their parent's folders.
+Shared rules cover the folders a session worked in, not only the first. For Claude Code, Seshi sees only the folder where the session started and the one it is in when a turn ends. If it works in an excluded repository in between, that work can still be uploaded. A session that enters an excluded repository stops uploading there. What it already uploaded stays stored. Subagents follow their parent's folders.
 
 After an exclude rule stops a session, the session stays excluded even if the rule changes later. To have Seshi check it again:
 
@@ -83,6 +83,8 @@ To upload a paused session after all, including what you wrote during the pause,
 seshi capture on --session <id>
 ```
 
+That session then keeps uploading, even if you run `seshi capture pause` again before the pause ends. To stop it, run `seshi capture resume` first, and then pause.
+
 ## Take a session back
 
 Turning capture off for a session also deletes its stored copy. Seshi calls this a retraction.
@@ -91,25 +93,26 @@ Turning capture off for a session also deletes its stored copy. Seshi calls this
 seshi capture off --session <id>
 ```
 
-When Seshi first captures a session, it creates a random secret on your machine and uploads only the secret's hash. To retract, it sends the secret. The server deletes the session's text and leaves a marker, called a tombstone, with its ID, dates, project, branch, and your Git name and email.
+When Seshi first captures a session, it creates a random secret on your machine and uploads only the secret's hash. To retract, it sends the secret. The server deletes the session's text and leaves a marker, called a tombstone. The marker keeps the session's details, including its ID, dates, project, repository, branch, labels, and models, and your Git name, email, and agent account ID.
 
 - **If you are offline,** the retraction waits in the queue and goes out later. It can't be canceled.
 - **If you turn capture back on,** the session uploads again from the start, under a new ID that ends in `~1`.
 - **Subagents follow their parent,** unless you set one yourself. In Devin they always do.
 - **If the server refuses,** you see `retraction refused` in the status line. This happens when the session was uploaded under another username, for example. Turn capture off again to retry.
+- **If your bucket keeps old versions of objects,** the text stays in those until they expire. Change any secret that leaked.
 - **If you lost `state.json`,** the secret is gone with it, so [delete the session](#delete-a-session-without-its-secret) instead.
 - **An admin can turn this off** with `capture.allow_retract = false` on the server.
 
 ### Delete a session without its secret
 
-If you sign in through an identity provider, sign in again and delete the session within 10 minutes:
+If you sign in through an identity provider or GitHub, sign in again and delete the session within 10 minutes. If you keep your uploads private, add `--visibility owner` to `seshi login`.
 
 ```sh
 seshi login
 seshi sessions rm <agent> <id>
 ```
 
-Without an identity provider, ask an admin to delete it. The organization key can't delete sessions.
+In serverless mode, run only the second command. If you use the organization key or joined with an invite and no identity provider, ask an admin to delete it.
 
 ## Keep sessions private
 
@@ -124,7 +127,7 @@ By default, everyone on your team's server can read new sessions. To narrow that
 A private session can still be read by your server's admins, and by service tokens that read for the whole organization.
 
 > [!WARNING]
-> Privacy depends on how people sign in. If your server has no identity provider, anyone with the organization key can state your username and read your private sessions. In [serverless mode](serverless.md), anyone whose key can read the bucket can read them, and Seshi's commands only hide them.
+> Privacy depends on how people sign in. Until your admin turns the organization key off, anyone who has it can state your username and read your private sessions, even if people can also sign in with an identity provider. In [serverless mode](serverless.md), anyone whose key can read the bucket can read them, and Seshi's commands only hide them.
 
 ## Share a session
 
@@ -136,7 +139,7 @@ seshi unshare                        # Make it private
 seshi share claude-code <id>         # One of your stored sessions, by name
 ```
 
-Sharing covers the session's subagents too. In an agent, use `/session-capture share` and `/session-capture unshare`.
+Both commands change the session's subagents too, unless you name the session as `<format> <id>`. Then only that one changes, so after `seshi unshare claude-code <id>`, your team can still read its shared subagents until you unshare each of them. Run `seshi unshare` again after the session starts new subagents, or after you turn its capture off and on. In an agent, use `/session-capture share` and `/session-capture unshare`.
 
 A session must be uploaded before you can share it. If it isn't yet, or capture is off, `seshi share` says so and changes nothing. You don't have to sign in again, because Seshi uses the uploader's token. That token can upload, share, and read your own sessions. If your server has no identity provider, it can also read sessions shared with your team.
 
@@ -165,7 +168,7 @@ Your machine replaces the text with `[redacted:tool-call]` before it uploads any
 
 Seshi can do this for Claude Code, Codex, Grok Build, the grok CLI, Devin CLI, Factory Droid, OpenCode, pi, and Oh My Pi. For Copilot CLI, Antigravity, and Amp, it uploads nothing from the listed places, and `seshi capture status` shows `tool_calls_not_redactable`.
 
-The rule applies to uploads from then on. It doesn't change sessions that are already stored.
+The rule applies to uploads from then on. It doesn't change sessions that are already stored. If an admin takes a place off the list, Seshi can later upload one of its sessions again with the tool calls in full. If they must stay out, delete the sessions first.
 
 **On the server.** The server applies its own list too, for [Cursor Cloud](cursor-cloud.md#the-orgs-tool-call-redaction-list) and Devin Cloud sessions, and for laptops with an older Seshi. It can't apply the list to other sources, whose sessions don't name a repository. It sees sessions after they are converted, so it can't recognize everything a laptop can. Compaction summaries from an older laptop, for example, get through.
 

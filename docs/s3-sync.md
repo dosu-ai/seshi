@@ -116,7 +116,7 @@ With `role`, the keys Seshi finds first must be allowed to call `sts:AssumeRole`
 
 ## Troubleshooting
 
-Seshi skips an object it can't store, and tries it again when the object changes. `seshi sync failed` shows one of these codes, never the object's content:
+Seshi skips an object it can't store, and tries it again when the object's content changes. If you change only its metadata, Seshi may not notice, so [import it again](#import-objects-again), without `--since`. `seshi sync failed` shows one of these codes, never the object's content:
 
 | Code | What to do |
 | --- | --- |
@@ -139,3 +139,5 @@ seshi reprocess --source evals --since 2026-11-01 --run --config seshi.toml
 ```
 
 This covers objects modified since that date. Without `--since`, it covers every object. Sessions that come out the same aren't written again, and sessions you deleted in Seshi stay deleted.
+
+If your change gives objects new session IDs, sessions you deleted come back, and the others are stored twice.

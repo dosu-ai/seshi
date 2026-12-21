@@ -66,7 +66,7 @@ Each laptop keeps its own search index. Set what goes into it under `[search]` i
 
 If you change `scope` or your owner name, Seshi builds the index again.
 
-A search first picks up anything new, so a session you uploaded a moment ago is included. The first search builds the whole index, which can take a while in a large bucket. To turn search off, set `enabled = false`. Your index file stays on disk.
+A search first picks up what you uploaded from this machine, so a session you sent a moment ago is included. It can miss what teammates uploaded in the last 30 seconds. The first search builds the whole index, which can take a while in a large bucket. To turn search off, set `enabled = false`. Your index file stays on disk.
 
 `seshi sql` works too, on the same sessions and [over the last 30 days by default](sql.md). There is no change feed for the whole organization in this mode. A reader with a key for the whole bucket can [follow each owner's folder](../spec/layout.md#reading).
 

@@ -64,7 +64,8 @@ seshi capture status --json
 | What you see | What to do |
 | --- | --- |
 | `seshi: command not found` | Ask to install it, as below |
-| `whoami` exits with `5` | Nothing is set up yet. Go to [step 2](#2-ask-what-the-person-wants) |
+| `whoami` exits with `5` and says `not signed in: run seshi login --server <url>` | Nothing is set up yet. Go to [step 2](#2-ask-what-the-person-wants) |
+| `whoami` exits with `5` and says anything else | This machine is already set up, and needs a new sign-in or key. Ask the person before you change anything |
 | `whoami` exits with `0` | Seshi is already set up. Tell the person what `where` and `identity.owner` say, run [step 5](#5-check-that-it-works), and ask what they want to change |
 
 To install Seshi on macOS or Linux:
@@ -288,11 +289,11 @@ test -s secrets/admin-init.json && echo "already saved" || ( umask 077; mkdir -p
   else code=$?; rm -f secrets/admin-init.json.new; exit $code; fi )
 ```
 
-For Docker Compose, replace the `seshi admin init …` command in that script with `docker compose exec -T seshi seshi admin init --json`.
+For Docker Compose, replace the `seshi admin init …` command in that script with `docker compose exec -T seshi seshi admin init --json`. On Kubernetes, use `kubectl -n <namespace> exec deploy/<name> -- seshi admin init --json --set store.url=<the chart's store.url>`.
 
 Exit code `6` means that the server already has credentials. Stop and ask the person if they have them. Two options replace lost ones. Both need a clear yes, and a new file name in the script, so that you don't lose what is in the old file:
 
-- `--force` makes another admin token.
+- `--force` makes another admin token. The lost one keeps working, so find it with `seshi tokens ls --kind admin` and revoke it.
 - `--rotate-org-key` replaces the shared key. Everyone who uses it then has to sign in again.
 
 Ask the person to copy both secrets into a password manager.
