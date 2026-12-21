@@ -8,13 +8,15 @@ const { title = entry.data.title, tagline, actions = [] } = entry.data.hero ?? {
 
 // PP Mondwest, the title's typeface, is licensed to Dosu and stays out of this repository.
 // vercel.json serves dosu.dev's copy under the site's own path, because docs.dosu.dev only allows
-// fonts from itself. `astro dev` has no such path, so the second address covers it.
+// fonts from itself. `astro dev` has no such path, so it uses dosu.dev's address. A built page
+// never names that address, because Chrome logs an error for it even when the title loads.
 const mondwest = "/fonts/PPMondwest-Regular.woff2";
+const src = import.meta.env.DEV ? `https://dosu.dev${mondwest}` : withBase(mondwest);
 const fontFace = `@font-face {
   font-family: "PP Mondwest";
   font-weight: 400;
   font-display: swap;
-  src: url("${withBase(mondwest)}") format("woff2"), url("https://dosu.dev${mondwest}") format("woff2");
+  src: url("${src}") format("woff2");
 }`;
 ---
 
