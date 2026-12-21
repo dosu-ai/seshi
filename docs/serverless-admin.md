@@ -47,7 +47,7 @@ Everyone whose key can read `config/` can read the whole file. Both `push` and e
 
 - **Name secrets, don't write them.** Use `{ env = "NAME" }`, so that each laptop supplies its own value. This applies to every section, even the ones laptops ignore.
 - **Don't read secrets from files.** `{ file = "…" }` would name a path on someone else's laptop.
-- **Send keys only to their provider.** A review policy with a key can use only `https://api.anthropic.com` or `https://api.openai.com/v1`. Otherwise, someone who can edit this file could send everyone's keys to a server of their own.
+- **Send keys only to their provider.** A review policy with a key can use only its provider's default address, such as `https://api.anthropic.com` or `https://api.openai.com/v1`. Otherwise, someone who can edit this file could send everyone's keys to a server of their own.
 
 To send reviews through your own gateway, set `review.policies` in the file that `serverless.config` names on each laptop. It replaces the shared list. A policy without a key can use any address.
 
@@ -58,6 +58,7 @@ Each laptop looks for changes at most every 5 minutes, and keeps a copy.
 | If | The laptop |
 | --- | --- |
 | The new config has an error | Keeps the last good copy, and `seshi doctor` shows the error. Without a good copy, uploads wait with `bad shared settings` |
+| The new config has a setting that its Seshi is too old to know | Treats that as an error, so it keeps uploading under the old rules. Before you push a new setting, [require a version](#require-a-newer-version-of-seshi) that has it |
 | It can't reach the bucket | Uses its copy. Without one, uploads wait |
 | Its key can't read `config/` | Uploads wait with `bucket refused` |
 

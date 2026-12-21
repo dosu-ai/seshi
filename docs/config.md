@@ -32,7 +32,7 @@ auth.tokens."alice@acme.com" = "<secret: env ALICE_TOKEN>"  # file …/seshi.tom
 - **`check` also warns** about settings that are risky or do nothing, and lists every model provider that a review policy sends sessions to.
 - **`check` doesn't contact your bucket.** Once `seshi admin init` or the server has set the bucket up, `seshi doctor --config seshi.toml` tests the connection, the credentials, and the search index.
 - **`check` doesn't read** a review policy's `prompt_file`, or settings [kept in the bucket](#runtime-config-in-the-bucket-serverruntime_config--store). A mistake there can still stop the server.
-- **`show` never prints a secret,** and usually doesn't need to read one, so you can run it on a machine that doesn't have them. If your settings are kept in the bucket, it needs the bucket's credentials.
+- **`show` hides secrets,** except `auth.oidc.client_secret`, which the server [gives to anyone who asks](config-server.md). It usually doesn't need to read one, so you can run it on a machine that doesn't have them. If your settings are kept in the bucket, it needs the bucket's credentials.
 
 Both commands take `--json`, `--set path=value`, and `--cli` for the CLI's config.
 

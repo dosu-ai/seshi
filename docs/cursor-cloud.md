@@ -80,7 +80,7 @@ Those limits apply to a Cursor account across all of its keys. If another tool r
 If an agent works in a repository on your organization's [exclude list](config-capture.md#keep-repositories-out-captureexclude), Seshi doesn't read its runs. An agent with several repositories is excluded if any one of them is listed. An agent with no repository is never excluded, and entries for folders on a laptop don't match cloud agents.
 
 - **Adding a repository** stops new runs from the next check on. Sessions you already have stay until you delete them.
-- **Removing a repository** brings back only the runs created after Seshi last saw it excluded. Runs from while it was excluded are never imported.
+- **Removing a repository** brings back only the runs created after Seshi last saw it excluded. Runs from while it was excluded stay out, unless you run `seshi reprocess` without `--since`. That forgets the exclusion and can import them.
 
 ## The org's tool-call redaction list
 

@@ -15,7 +15,7 @@
 | [OpenCode](#opencode) 1.x and 2.x | `opencode` | Beside the prompt, and a notice at the start | `/session-capture` |
 | [pi](#pi) | `pi` | Footer | `/session-capture` |
 | [Oh My Pi](#oh-my-pi) (preview) | `omp` | Footer | `/session-capture` |
-| [Amp](#amp) (preview) | `amp` | A notice when the thread starts | None. Use `seshi capture pause` |
+| [Amp](#amp) (preview) | `amp` | A notice when the thread starts | None. [Use the CLI](amp.md#capture-threads-as-you-work) |
 
 Grok Build is Cursor's new name. It still keeps its settings in `~/.cursor`, and Seshi still calls it `cursor`. The grok CLI is a separate program, xAI's `grok` command.
 
@@ -26,7 +26,7 @@ In every agent but Amp, the in-session command takes `on`, `off`, `status`, `sha
 `seshi capture install` adds its own entries to an agent's settings and keeps yours. You can run it again at any time.
 
 - **Your status line stays.** If the agent already has one, Seshi runs yours first and adds its own after it. The grok CLI is the exception when it shows its built-in status row. Seshi leaves that alone and shows no status there.
-- **Uninstall removes only Seshi's entries.** `seshi capture uninstall` also puts your status line back. Sessions you have uploaded stay in the store.
+- **Uninstall removes only Seshi's entries.** `seshi capture uninstall` also puts your status line back. Sessions you have uploaded stay in the store. A session that Seshi has already seen keeps uploading its new turns, so start a new one.
 - **Settings Seshi can't merge stop the install.** You get an error, and the file is left as it was.
 - **Files that aren't Seshi's are left alone.** For OpenCode, pi, and Amp, Seshi writes one file that it manages. If another file is already at that path, Seshi doesn't capture that agent.
 

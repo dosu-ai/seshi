@@ -72,7 +72,7 @@ Know these limits before you rely on review:
 
 - **It judges one upload at a time.** A long session arrives in many uploads, and the model sees only the new part of each one. Seshi splits a large upload into parts. If one part is dropped, the whole upload is.
 - **It reads messages, reasoning, and tool inputs and results.** It doesn't read labels, the branch, the project name, or the error messages and parameters of LLM calls.
-- **It doesn't cover raw trace records.** For [OpenTelemetry](otlp.md) and [Datadog](datadog.md) sources, Seshi stores each span in the bucket before review, with only the redaction rules applied. Spans stay there even if review drops or redacts the session, until you delete the session.
+- **It doesn't cover raw trace records.** For [OpenTelemetry](otlp.md) and [Datadog](datadog.md) sources, Seshi stores each span in the bucket before review, with only the redaction rules applied. Spans stay there even if review drops or redacts the session, until you delete it. `seshi sessions rm` can't find a session that was never published, so delete its `spans/` folder from the bucket yourself.
 - **Text can try to steer it.** The prompts tell the model that session text is data and not instructions, but a page your agent read can still sway its answer.
 
 ### After a drop
@@ -126,14 +126,14 @@ A saved key goes only to the provider's own address, never to a `base_url` from 
 
 ## When the provider fails
 
-Seshi tries a failed call again, up to `retries` times (3 by default). If it still has no usable answer, `on_failure` decides:
+Seshi tries a failed call again, up to `retries` times (3 by default). It doesn't try again if the provider rejects your key or the model refuses. If it has no usable answer, `on_failure` decides:
 
 | `on_failure` | What happens |
 | --- | --- |
 | `"drop"` (default) | Nothing from the upload is stored. The drop is recorded with the reason `review_failed` |
 | `"skip"` | The upload is stored with only the redaction rules applied, and marked `skipped` |
 
-With `drop`, an outage at your provider costs you sessions. With `skip`, it lets unreviewed sessions in. To review skipped sessions later, [send them again](backfill.md#send-a-session-again) from the laptop that uploaded them.
+With `drop`, an outage at your provider costs you sessions, and a wrong or expired key costs you every session that should be reviewed until you fix it. With `skip`, it lets unreviewed sessions in. To review skipped sessions later, [send them again](backfill.md#send-a-session-again) from the laptop that uploaded them. If review drops one this time, the copy that was already stored stays. Delete it with `seshi sessions rm`.
 
 ## Choose what is dropped
 

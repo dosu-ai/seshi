@@ -35,7 +35,7 @@ People can also set rules for their own laptop. [Choose what to capture](capture
 From then on:
 
 - **Laptops** don't upload sessions from that repository or folder. They ask the server for the list about every 5 minutes, and hold every upload until they have it once. People can add entries of their own, but can't remove yours.
-- **The server** skips the repository when it reads Cursor Cloud and Devin Cloud. It also refuses any upload that names the repository, with `403 excluded`, so a laptop with an old version or an old list can't get past the rule. The server knows a session's repository but not its folder, so only laptops apply folder entries.
+- **The server** skips the repository when it reads Cursor Cloud and Devin Cloud. It also refuses any upload that names the repository, with `403 excluded`, which stops most uploads from a laptop with an old version or an old list. An upload names one remote, `origin` or else the first. If someone works in a fork and `origin` isn't on your list, a laptop like that can still get a session through. The server doesn't know a session's folder, so only laptops apply folder entries.
 
 > [!IMPORTANT]
 > A new entry doesn't delete sessions that are already stored. Remove those with `seshi sessions rm`.
@@ -46,9 +46,11 @@ If you remove an entry later, sessions that it kept out are not uploaded by them
 
 Seshi keeps prompts, replies, the names of tools, and whether each call worked. It replaces the text that went into a tool call and came out of it with `[redacted:tool-call]`, which removes file contents and command output.
 
-Laptops do this before they upload. The server does it for Cursor Cloud, Devin Cloud, and laptops with an older Seshi. If a place is on both lists, `exclude` wins and nothing is stored.
+Laptops do this before they upload. The server does it for Cursor Cloud and Devin Cloud. It also does it for laptops with an older Seshi, going by the one remote that an upload names. If a place is on both lists, `exclude` wins and nothing is stored.
 
 A new entry applies to uploads from then on. It doesn't remove tool calls from sessions that are already stored, and neither does `seshi redact backfill`.
+
+If you remove an entry later, Seshi can upload one of its sessions again with the tool calls in full, for example after an upgrade. If they must stay out, delete the sessions first.
 
 An agent can still quote a file in its reply, and that text is stored. For some agents, Seshi can't remove tool calls, so it uploads nothing. [Store sessions without their tool calls](capture-rules.md#store-sessions-without-their-tool-calls) lists what is kept for each agent.
 

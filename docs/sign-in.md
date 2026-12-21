@@ -77,7 +77,7 @@ Add `--server` the first time.
 
 The code flow works on a machine with no browser. To sign in through a browser on this machine instead, add `--browser`. Seshi also does this by itself when your identity provider has no code flow. GitHub sign-in always uses a code.
 
-To keep what this machine uploads private to you and your server's admins, add `--visibility owner`. You can [share a session](capture-rules.md#share-a-session) later.
+To keep what this machine uploads private to you and your server's admins, add `--visibility owner`. Add it every time you sign in, because a plain `seshi login` goes back to your server's default. You can [share a session](capture-rules.md#share-a-session) later.
 
 ### Organization key
 
@@ -158,7 +158,7 @@ Seshi prints a command for macOS and Linux and one for Windows, each with a sing
 | --- | --- |
 | `--email <address>` | Lets only that address use the invite. Needs an identity provider or GitHub sign-in |
 | `--expires <7d>` | How long the invite works. The default is 7 days and the most is 30 |
-| `--visibility <org\|owner>` | Who can read what they upload, by default. `owner` means them and admins |
+| `--visibility <org\|owner>` | Who can read what they upload, by default. `owner` means them and admins. It lasts until they sign in again without it |
 | `--json` | Prints the link, its ID, and both commands as JSON |
 
 What the invite allows depends on how your server signs people in:
@@ -173,4 +173,4 @@ seshi tokens ls --kind invite --all
 seshi tokens revoke <id>
 ```
 
-When somebody leaves, `seshi tokens revoke --owner alice@acme.com` cancels their tokens and keeps their sessions. If your team shares an organization key, [replace that too](server-access.md#create-the-first-credentials), because they still have it.
+When somebody leaves, first remove them from your identity provider or GitHub organization. Then revoke their tokens, as in [Remove someone](server-access.md#remove-someone). Their sessions stay. If your team shares an organization key, [replace that too](server-access.md#create-the-first-credentials), because they still have it.

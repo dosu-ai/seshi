@@ -70,7 +70,7 @@ When too many uploads arrive at once, the server answers `429` and clients try a
 
 To keep teams apart, run one server for each, with its own config and its own bucket or prefix. Seshi has no teams inside one server.
 
-To catch a server that points at the wrong bucket, set `store.deployment_id` or `store.org`. Seshi records them in the bucket's marker, and a server whose settings don't match refuses to start. A bucket that a server has already used has an ID. `seshi workers status` prints it.
+To catch a server that points at the wrong bucket, set `store.deployment_id`. Seshi records the ID in the bucket's marker, and a server whose ID doesn't match refuses to start. A bucket that a server has already used has an ID. `seshi workers status` prints it. Neither this nor [`store.org`](config-store.md) notices an empty bucket or prefix.
 
 ## Connect to cloud storage
 

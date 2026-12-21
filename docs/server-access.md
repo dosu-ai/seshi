@@ -17,7 +17,7 @@ It prints an admin token and the org key, once each, then the commands to run ne
 | Flag | What it does |
 | --- | --- |
 | `--owner <id>` | The owner of the admin token. `admin` by default |
-| `--force` | Makes another admin token, if you lost the first |
+| `--force` | Makes another admin token, if you lost the first. The first one keeps working until you [revoke it](#tokens) |
 | `--rotate-org-key` | Revokes the org key and makes a new one |
 | `--secrets-to <url>` | Writes the tokens to a file or a secret manager instead of printing them |
 
@@ -33,13 +33,13 @@ Either way, you get one JSON object with `admin_token`, `admin_id`, `admin_owner
 | | How it works | Is the owner verified? |
 | --- | --- | --- |
 | **Identity provider, Google, or GitHub** | Each person runs `seshi login` and signs in. [Set it up](#set-up-sign-in) | Yes |
-| **Invites** | You run `seshi invite alice` and send Alice the link. It works once | Yes. The token works only for the owner you named |
+| **Invites** | You run `seshi invite alice` and send Alice the link. It works once. Invites don't work yet on a server with GitHub sign-in (0.63.0) | Yes. The token works only for the owner you named |
 | **Org key** | Everyone shares one key and states a username | No |
 
 The org key is the quickest way to start. It is also the weakest, because anyone who has it can upload as anyone else.
 
 > [!WARNING]
-> While the org key works, `owner` visibility protects nothing. Anyone with the key can state another person's username and read that person's private sessions. Set `auth.org_key.enabled = false` once everyone has signed in or used an invite. `seshi config check` warns you until you do.
+> While the org key works, `owner` visibility protects nothing. Anyone with the key can state another person's username and read that person's private sessions. Once everyone has signed in or used an invite, set `auth.org_key.enabled = false` and restart the server. `seshi config check` warns you until you do.
 
 People join with the commands in [Signing in](sign-in.md) and [Joining with an invite](sign-in.md#join-with-an-invite). To set up many laptops at once, see [Fleet deployment](fleet.md#signing-in).
 
@@ -117,11 +117,17 @@ Take away their sign-in first, then revoke their tokens:
 seshi tokens revoke --owner alice
 ```
 
-This keeps their sessions. What else you have to do depends on how they signed in.
+This keeps their sessions. It covers only the tokens stored under that exact owner ID, so check for these too:
+
+- **An old ID.** If `auth.owner_aliases` maps an old ID to theirs, run the command again for the old one.
+- **Admin and service tokens they know.** Find them with `seshi tokens ls`, and revoke each one with `seshi tokens revoke <id>`.
+- **A static token.** Remove their entry from `[auth.tokens]` and restart the server.
+
+What else you have to do depends on how they signed in.
 
 | They signed in with | What to know |
 | --- | --- |
-| Identity provider, Google, or GitHub | Removing them there stops new sign-ins and renewals. Their laptop could still upload for up to 90 days, so revoke their tokens too. If they know the org key and it is on, which it is by default, rotate it or turn it off |
+| Identity provider, Google, or GitHub | Removing them there stops new sign-ins and renewals. Their laptop could still upload for up to 90 days, so revoke their tokens too. If they know the org key and it is on, which it is by default, rotate it, or turn it off and restart the server |
 | An invite | Revoking their tokens is enough, unless they also know the org key |
 | The org key | You can't take it back from one person. Rotate it with `--rotate-org-key` and send everyone else the new one |
 
@@ -170,7 +176,7 @@ A service token either reads or writes. By default it reads and searches every s
 | Device token from an invite, without an identity provider | The CLI and uploader | Upload, read, and search. No deletes | Until revoked |
 | Admin token | An admin | Everything | Until revoked, unless you set `--expires` |
 | Service token | A script or an exporter | Read or write, as above | Until revoked, unless you set `--expires` |
-| Static token | Whoever you give it to | Upload and delete one owner's sessions, and read and search those and every `org` session | As long as it is in the config |
+| Static token | Whoever you give it to | Upload and delete one owner's sessions, and read and search those and every `org` session | Until you remove it from the config and restart the server |
 | Invite | A new member | Sign in once | 7 days, at most 30 |
 
 Deleting with a session token needs one that is less than 10 minutes old. The CLI renews it for you.

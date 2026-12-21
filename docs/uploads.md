@@ -58,7 +58,7 @@ In serverless mode, one refused write stops every upload, because the key itself
 
 - **It starts when it is needed.** A hook starts one `seshi daemon` for the machine. It stops after 5 idle minutes. While uploads are failing, it keeps trying for 30 minutes after the last one that worked. The next hook starts it again, or you can [run it as a service](capture-agents.md#keep-the-uploader-running).
 - **It sends only what is new.** The first upload sends the whole session, and later ones send the new records.
-- **It picks up changes.** If you sign in somewhere else or change your config, a running uploader switches within a few seconds.
+- **It picks up changes.** If you sign in somewhere else or change your config, a running uploader switches within a few seconds. Earlier sessions stay on the old server, and `seshi capture off --session` can't delete them there, so do that before you switch.
 - **It looks for missed turns.** Every 15 minutes, it checks your agents' session folders for anything a hook missed since you installed capture. If it doesn't run as a service, it stops after five idle minutes, so the next check waits for your next turn.
 
 ### What goes with each session

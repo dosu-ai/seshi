@@ -23,6 +23,8 @@ seshi sql "SELECT …" --since 7d
 seshi sql "SELECT …" --since 2026-10-01 --until 2026-11-01
 ```
 
+The period picks sessions, not single requests. A session that was active at any time in it counts in full, including what happened before and after. For exact dates, also filter on the time of each request, `coalesce(c.started_at, c.ended_at)`.
+
 - `--json` prints the whole answer, with uncut values. The table view cuts each value at 60 characters.
 - `--schema` prints every column, the dialect, and three example queries.
 - `-` in place of the query reads it from standard input: `seshi sql - < report.sql`.
@@ -42,7 +44,7 @@ Join them with `USING (owner, archive_id)`.
 - **`text` can be cut short.** It holds what the [index keeps of each record](search-index.md#how-much-of-each-record-is-indexed). `chars` is the length of the whole record.
 - **`ok` is empty for most rows.** Only tool results that say whether they worked have a value.
 - **`input_tokens` means two things.** For Claude Code, pi, Oh My Pi, and Cursor Cloud it leaves out cached tokens. For other formats it includes them. Compare `cost_usd` instead when you mix agents.
-- **`llm_calls.started_at` can be empty.** Claude Code and Grok Build transcripts record only when a call ended. Use `coalesce(c.started_at, c.ended_at)` for the time of a call, and `--since` to limit the period. A filter such as `c.started_at > …` drops every Claude Code call without an error.
+- **`llm_calls.started_at` can be empty.** Claude Code and Grok Build transcripts record only when a call ended. Use `coalesce(c.started_at, c.ended_at)` for the time of a call. A filter such as `c.started_at > …` drops every Claude Code call without an error.
 
 ## Examples
 
@@ -150,7 +152,7 @@ seshi: function date_trunc is not allowed
 
 If the answer is cut, the count line says so and the API sets `truncated`. When a query hits another limit, the error names the setting. Admins can change them under [`[search.sql]`](config-search.md#sql-queries-searchsql).
 
-The time period and your access are part of the tables themselves, so no query can reach past them.
+The sessions from your time period, and the ones you may read, are all that the tables hold, so no query can reach past them.
 
 ## Who can run SQL
 

@@ -182,7 +182,7 @@ As root, `seshi managed status` checks only the parts that everyone shares. To s
 ## Update or remove Seshi
 
 - **Change the config** by running your script again with the new one. Capture uses it at once, and the next hourly run sets up any new agents.
-- **Stop capturing one agent** in two steps. Take it out of `managed.agents` and run your script again, then have each person run `seshi capture uninstall <agent>`. In the other order, the hourly run adds the hooks back.
+- **Stop capturing one agent** in two steps. Take it out of `managed.agents` and run your script again, then have each person run `seshi capture uninstall <agent>`. In the other order, the hourly run adds the hooks back. Sessions that Seshi has already seen keep uploading their new turns, so ask people to start new ones.
 
 To remove Seshi:
 

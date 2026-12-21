@@ -138,9 +138,11 @@ seshi capture resend --all | --session [<id>] [--agent <agent>] [--release]
 | `--release` | Sends a [held session](capture-rules.md#held-sessions) from where its folder is now |
 
 > [!CAUTION]
-> `seshi capture off --session` also deletes what the session has already uploaded. To stop uploading and keep it, use `pause`.
+> `seshi capture off --session` also deletes what the session has already uploaded. So does `seshi capture off --agent <agent>`, which acts on that agent's current session and doesn't turn the agent off.
+>
+> To stop uploading and keep what is stored, use `pause`. It stops every session Seshi has seen on this machine, and those stay stopped after you resume.
 
-`status` exits with `8` when it needs you to do something. `install` exits with `4` if it finds no agents. `resend` exits with `6` if a session can't be sent again.
+`status` exits with `8` when there is a problem with your sign-in, uploads, or config. It exits with `0` when a session is held or a server refused to delete one, so read its output for those. `install` exits with `4` if it finds no agents. `resend` exits with `6` if a session can't be sent again.
 
 ## `seshi upload`
 

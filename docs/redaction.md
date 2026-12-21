@@ -17,7 +17,7 @@ Seshi runs redaction rules on every session before it stores it. This page expla
 | --- | --- |
 | Keys and tokens with a known format, such as those from AWS, GitHub, GitLab, Stripe, Slack, npm, Anthropic, OpenAI, and Google | `[redacted:github-token]`, `[redacted:stripe-key]`, and so on |
 | A long value assigned to a name like `API_KEY`, `DB_PASSWORD`, or `access_token` | `[redacted:credential]` |
-| A password, secret, or token named in a sentence and written in quotes | `[redacted:quoted-secret]` |
+| A value in quotes right after a word such as `password`, `secret`, or `token`, with 6 to 80 characters | `[redacted:quoted-secret]` |
 | Private key blocks, JSON Web Tokens, and the token after `Bearer` or `Basic` | `[redacted:private-key]`, `[redacted:jwt]`, `[redacted:bearer-token]` |
 | The password in a URL such as `postgres://app:…@db/prod` | `[redacted:url-credentials]` |
 | Random strings that look like a key no other rule names | `[redacted:prefixed-token]`, `[redacted:entropy]` |
@@ -26,6 +26,8 @@ Seshi runs redaction rules on every session before it stores it. This page expla
 
 For a file or command that holds secrets, Seshi keeps the call itself, so you can see that the agent read `.env`, and withholds the result. If a tool writes the file, the contents in the call are withheld too. Seshi keeps every line that names the file, though, so it keeps all of a command such as `echo KEY=value > .env`, and only the other rules check it. A result that arrives in a later upload is still withheld.
 
+Seshi looks only at the call to decide this. A search over a folder, such as `grep -r KEY .`, doesn't name a file, so its result can include lines from `.env`, and only the other rules check them.
+
 The built-in rules are in [builtin.toml](../packages/ts/redact/packs/builtin.toml), with a description of each one.
 
 <details>
@@ -33,7 +35,7 @@ The built-in rules are in [builtin.toml](../packages/ts/redact/packs/builtin.tom
 
 **Files:** `.env` and `.env.*` (except `.example`, `.sample`, `.template`, and `.dist`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`, `*.jks`, SSH private keys such as `id_rsa` and `id_ed25519`, `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, `.git-credentials`, `.dockercfg`, `.docker/config.json`, `.aws/credentials`, Azure and Google Cloud credential files, `.kube/config`, `*.tfvars`, `*.tfstate`, `secrets.yml`, `secrets.yaml`, `.vault-token`, and Seshi's own credential files.
 
-**Commands:** `printenv`, `env`, `set`, and `export -p` on their own, and the commands that print secrets in `gh`, `glab`, `git credential`, `aws`, `gcloud`, `az`, `kubectl`, `vault`, `op`, `security`, `doppler`, `heroku`, `fly`, `sops`, `ansible-vault`, and `pass`.
+**Commands:** `printenv`, `env`, `set`, and `export -p` on their own, and the commands that print secrets in `gh`, `glab`, `git credential`, `aws`, `gcloud`, `az`, `kubectl`, `vault`, `op`, `security`, `doppler`, `heroku`, `fly`, `sops`, `ansible-vault`, and `pass`. Seshi misses one of these when something else comes first or in between, as in `kubectl -n prod get secret` or `docker exec app env`.
 
 Seshi recognizes a file by the path in the call, by a word in a shell command such as `cat .env`, or by a patch header. A sentence that mentions `.env` withholds nothing.
 
@@ -48,13 +50,16 @@ These are results from the built-in rules:
 | `DB_PASSWORD=hunter2hunter2hunter2` | `DB_PASSWORD=[redacted:credential]` |
 | `password is "hunter2"` | `password is "[redacted:quoted-secret]"` |
 | `password: hunter2` | Unchanged. An assigned value must have at least 16 characters |
+| `password: "hunter2"` | Unchanged. The colon makes this an assigned value, so quotes don't help |
+| `DB_PASSWORD=Sup3r$ecret!Passw0rd12345` | Unchanged. The value counts only up to the `$`, which is 5 characters |
 | `the admin password is hunter2` | Unchanged. Nothing marks which word is the secret |
 | `ssn 078-05-1120` | Unchanged. No rule looks for personal data |
 
 Expect these to get through:
 
 - **Short secrets.** An assigned value needs 16 characters, or 8 for an access, refresh, or ID token.
-- **Secrets in plain sentences,** unless they are in quotes or have a known format.
+- **Secrets with symbols or spaces.** Seshi reads an assigned value up to its first space or symbol other than `/ + = . _ -`. If fewer than 16 characters come before it, nothing is removed. If more do, the rest of the value stays.
+- **Secrets in plain sentences,** unless they have a known format, or are in quotes right after a word such as `password` or `password is`.
 - **Hex strings, file paths, and lowercase words** that aren't assigned to a name like `api_key`. They look the same as hashes and ordinary code.
 - **Names, email addresses, phone numbers, customer records, and private topics.** No built-in rule looks for them.
 - **Your source code.** Seshi stores what the agent read and wrote.
@@ -87,7 +92,7 @@ There is no setting that turns redaction off. A [rule pack](redaction-rules.md#t
 3. Your own text rules run, in the order of your packs.
 4. The built-in text rules run.
 
-If a source records its LLM calls, the text rules also run on their error messages and text parameters. They run on [label](uploads.md#labels) values too.
+If a source records its LLM calls, the text rules also run on their error messages and text parameters. They run on [label](uploads.md#labels) values too, when a session is uploaded.
 
 </details>
 
@@ -153,7 +158,7 @@ Use `-` as the file to read standard input. The command exits with `1` if one of
 
 You can leave out `--config` if the file is `/etc/seshi/seshi.toml` or `SESHI_CONFIG` names it. In serverless mode, [an admin's machine](serverless.md#what-you-are-trusting) runs it with a server config that points to the bucket.
 
-Seshi rewrites each session whose text changes under the new rules, deletes the old copy, and tells search and other readers to use the new one. It also redacts the stored [OpenTelemetry](otlp.md) and [Datadog](datadog.md) records behind those sessions, including records of sessions that were never published. It doesn't run model review.
+Seshi rewrites each session whose text changes under the new rules, deletes the old copy, and tells search and other readers to use the new one. It also redacts the stored [OpenTelemetry](otlp.md) and [Datadog](datadog.md) records behind those sessions, including records of sessions that were never published. It doesn't run model review, and it doesn't change label values that are already stored.
 
 If the command stops, or exits with `8` because a session changed or failed, run it again. Sessions that are already done are skipped.
 

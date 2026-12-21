@@ -42,7 +42,7 @@ Merge it with what is already there. If your Enterprise plan has settings for ea
 | --- | --- |
 | `ref` | A [release tag](https://github.com/dosu-ai/seshi/releases) you have reviewed, or a full commit SHA (Claude Code 2.1.324 or later). To upgrade, change it. Without it, you get whatever is on the main branch |
 | `CLOUD_SESHI_SERVER` | Your server's address. Without it, the plugin does nothing in the cloud |
-| `CLOUD_SESHI_VERSION` | Optional. The exact version to install from npm, as `X.Y.Z`. By default, it is the version of the tag in `ref` |
+| `CLOUD_SESHI_VERSION` | Optional. The exact version to install from npm, as `X.Y.Z`. By default, it is the version of the tag in `ref`. Don't set one before `0.58.0`. Those don't check each repository when a session has several |
 
 You don't need `"autoUpdate": true` with a pinned `ref`. If you add it without one, Claude Code installs new versions that nobody has reviewed.
 

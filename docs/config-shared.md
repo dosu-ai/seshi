@@ -95,7 +95,7 @@ curl -X PUT https://seshi.acme.internal/v1/admin/sources/datadog-prod \
   -d '{"type": "datadog", "api_key": "…", "app_key": "…"}'
 ```
 
-Seshi encrypts each secret with your key from [`[secrets]`](config-server.md#keys-for-sealed-secrets-secrets) before it writes the source to the bucket. Without such a key, it answers `422 sealing`. No request returns the secret again. You see only whether it is set, a short fingerprint, and when it changed. To change another setting, send the source without its secrets, and Seshi keeps the ones it has.
+Seshi encrypts each secret with your key from [`[secrets]`](config-server.md#keys-for-sealed-secrets-secrets) before it writes the source to the bucket. Without such a key, it answers `422 sealing`. No request returns the secret again. You see only whether it is set, a short fingerprint, and when it changed. The request replaces the whole source, so to change one setting, send all the others too. You can leave out the secrets. Seshi keeps the ones it has, as long as `type` is the same.
 
 A source in the bucket can't use `{ env = … }` or `{ file = … }`. Otherwise, anyone with an admin token could make the server send its own variables and files to an address of their choice. Keep a source like that in the server's file.
 

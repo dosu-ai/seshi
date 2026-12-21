@@ -45,7 +45,7 @@ A record is one message, one tool call, or one tool result. All the words have t
 
 A query can hold 1,000 characters and 32 words and phrases, and needs at least one word that isn't excluded. On a server with a [LanceDB index](#a-shared-index-lancedb), `word*` needs at least two letters, and an admin can turn it off.
 
-Seshi indexes the first 8,192 characters of each tool result and the first 32,768 of everything else, unless an admin changes that. [How much of each record is indexed](search-index.md#how-much-of-each-record-is-indexed) has the details. You can't find a secret by searching for it, because Seshi removes the secrets it recognizes before it stores a session.
+Seshi indexes the first 8,192 characters of each tool result and the first 32,768 of everything else, unless an admin changes that. [How much of each record is indexed](search-index.md#how-much-of-each-record-is-indexed) has the details. Seshi removes the secrets it recognizes before it stores a session, so a search doesn't find those. It can find one that [the rules missed](redaction.md#what-the-rules-can-miss).
 
 ## Narrow a search
 
@@ -194,6 +194,7 @@ When you delete a session, take it back, or redact it, search and SQL stop retur
 
 - **With SQLite**, they can stay in the index file, or in the `-wal` file beside it, until SQLite reuses the space. To be sure they are gone, stop the server and delete the index file with its `-wal` and `-shm` files. The server builds a new index when it starts. `seshi search --status` prints [where the file is](search-index.md#where-the-index-lives).
 - **With LanceDB**, they stay in your bucket until the worker rewrites the index, at most once a day. Run `seshi search --scrub --config seshi.toml` to ask for it sooner. [Remove deleted text](search-lancedb.md#remove-deleted-text) covers this, and what you see when a rewrite fails.
+- **In serverless mode**, each teammate whose [`scope`](serverless-laptops.md) includes the session has its text in the index on their own laptop, until that index updates.
 
 ## In this section
 

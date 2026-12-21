@@ -45,7 +45,7 @@ Once capture is on, it covers every session on the machine. You can [turn it off
 
    `uploader: not running` is normal between turns. The next hook starts it.
 
-Sessions from before you installed Seshi stay where they are until you [upload them](backfill.md).
+Sessions from before you installed Seshi stay where they are until you [upload them](backfill.md). If you continue one, Seshi uploads all of it, from its start.
 
 ## How capture works
 

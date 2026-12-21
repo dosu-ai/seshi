@@ -82,7 +82,9 @@ export OTEL_LOG_USER_PROMPTS=1
 export OTEL_LOG_TOOL_DETAILS=1
 ```
 
-`OTEL_LOG_USER_PROMPTS` is required. Without it, Claude Code hides prompts and replies, and Seshi stores nothing. `OTEL_LOG_TOOL_DETAILS` adds each tool call's input.
+`OTEL_LOG_USER_PROMPTS` is required. Without it, Claude Code hides prompts and replies. `OTEL_LOG_TOOL_DETAILS` adds each tool call's input.
+
+Leaving out `OTEL_LOG_USER_PROMPTS` doesn't keep a session out of Seshi. It still stores tool inputs if `OTEL_LOG_TOOL_DETAILS` is set, and replies if `OTEL_LOG_RAW_API_BODIES` is.
 
 To store what tools returned, and each reply with its complete tool calls, add these:
 
@@ -181,7 +183,7 @@ When the server is busy it answers `429` with a `Retry-After` header, and standa
 4. If more arrives later, Seshi publishes the session again with the new part.
 
 > [!IMPORTANT]
-> The spans from step 2 stay in the bucket, even if the filter or model review then drops the session or removes text from it. The API doesn't serve them, but anyone who can read the bucket can. Deleting the session deletes them. `seshi redact backfill` applies new redaction rules to them.
+> The spans from step 2 stay in the bucket, even if the filter or model review then drops the session or removes text from it. The API doesn't serve them, but anyone who can read the bucket can. Deleting the session deletes them. If a session was never published, because the filter or model review kept it out, `seshi sessions rm` can't find it. Delete its `spans/` folder from the bucket yourself. `seshi redact backfill` applies new redaction rules to them.
 
 The exception is a Claude Code or Devin session that never sends any text. Seshi deletes its spans once the session is quiet.
 

@@ -38,7 +38,7 @@ In serverless mode, your machine catches up before it answers, unless it did so 
 
 `seshi search` prints when the index last caught up. If you uploaded something from the same machine in the last 10 minutes and the index hasn't caught up since, it says so.
 
-Sessions that [model review](model-review.md) drops are never stored, so they are never indexed.
+Sessions that [model review](model-review.md) drops are never stored, so they are never indexed. If review drops a session that you [sent again](backfill.md#send-a-session-again), the earlier copy stays in the store and the index until you delete it.
 
 ## How much of each record is indexed
 

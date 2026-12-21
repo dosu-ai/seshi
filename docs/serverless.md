@@ -42,7 +42,7 @@ Both modes store sessions the same way, so you can [switch](#switching-modes) la
    seshi search flaky checkout test
    ```
 
-If this machine already uses a server, `init` replaces it, and new sessions go to the bucket instead.
+If this machine already uses a server, `init` replaces it. New sessions then go to the bucket, and so does the whole of any earlier session that you continue.
 
 In a terminal, `init` asks for the bucket's key. Leave it empty to use the credentials in your environment. To save the key from your environment without a prompt, add `--key-from-env`.
 

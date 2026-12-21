@@ -23,7 +23,7 @@ Without `--private`, everyone on your team's server can read what you send, unle
 | `seshi upload ~/exports/` | Every session file in a folder |
 | `seshi upload ~/exports/1f2e….jsonl` | One file |
 
-`seshi upload` follows the same [capture rules](capture-rules.md) as live capture, and you can take back what it sends in the same way. Seshi reads a session's repository from its folder on this machine. If that folder isn't here, rules that name a repository don't apply, so check those files before you send them. [Labels](uploads.md#labels) come from the environment you run it in and the session's folder.
+`seshi upload` follows the same [capture rules](capture-rules.md) as live capture, and you can take back what it sends in the same way. Seshi reads a session's repository from its folder on this machine. If that folder isn't here, rules that name a repository don't apply, so check those files before you send them. Claude Code's sessions name [only some of the folders](capture-rules.md#sessions-that-move-between-folders) they worked in. [Labels](uploads.md#labels) come from the environment you run it in and the session's folder.
 
 ## What to expect
 
@@ -57,6 +57,6 @@ seshi capture resend --session <id>    # One session. Without an ID, the one you
 seshi capture resend --all             # Every session uploaded from this machine
 ```
 
-Use this when your team's model review was down and let sessions through unreviewed, for example. If review dropped a session's first upload, that part stays out. `seshi capture status` shows `resending` until it is done.
+Use this when your team's model review was down and let sessions through unreviewed, for example. If review dropped a session's first upload, that part stays out. If review drops a session you send again, the copy that was already stored stays, so delete it with `seshi sessions rm`. `seshi capture status` shows `resending` until it is done.
 
 Seshi can only resend a session from the machine that uploaded it, and only while the agent still has the file. It lists the ones it skips. `--all` also skips excluded sessions, which you can send with `--session <id>`.
