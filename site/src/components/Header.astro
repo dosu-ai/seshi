@@ -66,6 +66,18 @@ const inApi = pathname.startsWith(API);
     });
   }
 
+  // The dark theme's pale text is unreadable on paper, so print in the light one.
+  const root = document.documentElement;
+  let theme: string | undefined;
+  addEventListener("beforeprint", () => {
+    theme ??= root.dataset.theme;
+    root.dataset.theme = "light";
+  });
+  addEventListener("afterprint", () => {
+    if (theme) root.dataset.theme = theme;
+    theme = undefined;
+  });
+
   // Starlight keeps focus in the phone menu only on pages with a sidebar. The home page has none.
   const homeMenu = document.querySelector<HTMLElement>(".home-menu > nav");
   if (homeMenu) {
@@ -236,6 +248,14 @@ const inApi = pathname.startsWith(API);
       overflow: auto;
       border: 0;
       background: var(--sl-color-bg);
+    }
+  }
+
+  /* Starlight's print:hidden is in a cascade layer, so the display rules above override it. */
+  @media print {
+    .masthead > nav,
+    .search {
+      display: none;
     }
   }
 </style>
