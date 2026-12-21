@@ -66,7 +66,7 @@ passes through and seshi checks when it starts. The ones most installs set:
 | `serviceAccount.annotations`, `podLabels` | Workload identity, in place of keys ([below](#buckets-and-keys)) |
 | `config` | The rest of `seshi.toml`, written as YAML: `auth`, `filter`, `limits`, `redaction`, `review`, `sources`, `search`, `worker`, `capture` and the others in [config.md](https://github.com/dosu-ai/seshi/blob/main/docs/config.md) |
 | `dropIns` | Files for `seshi.d/`, by name ([below](#drop-ins-and-rule-packs)) |
-| `redactionPacks` | Rule packs, by file name ([redaction-rules.md](https://github.com/dosu-ai/seshi/blob/main/docs/redaction-rules.md)) |
+| `redactionPacks` | Rule packs, by file name ([redaction.md](https://github.com/dosu-ai/seshi/blob/main/docs/redaction.md)) |
 | `bootstrap.*` | The first admin token ([below](#first-tokens)) |
 | `persistence.enabled` | `/data` on a PersistentVolumeClaim instead of an emptyDir ([below](#storage)) |
 | `api.replicas` | Several API pods and one worker pod, in place of one pod with both roles ([below](#several-api-pods)) |
