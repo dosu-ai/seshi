@@ -50,7 +50,7 @@ Some problems stop all uploads until someone fixes them. Your turns stay in the 
 | `needs review key` | Serverless mode. Your team requires model review, and this machine has no key for the provider | `seshi review key set <provider>`. You can also export the provider's variable, such as `ANTHROPIC_API_KEY`, but an uploader that runs as a service won't see it |
 | `needs update` | Serverless mode. The bucket needs a newer Seshi | [Upgrade Seshi](install.md) |
 | `bad shared settings` | Serverless mode. The team's settings in the bucket aren't valid, and this machine has no earlier copy to use | Run `seshi doctor` to see the error. An admin fixes the settings with `seshi admin config pull` and `push` |
-| `bucket refused` | Serverless mode. The key can't write to your folder or read the team's settings, or the bucket isn't set up | Run `seshi doctor` to see which. Then check the key's [permissions](serverless.md#credentials), and that `seshi whoami` shows the right owner |
+| `bucket refused` | Serverless mode. The key can't write to your folder or read the team's settings, or the bucket isn't set up | Run `seshi doctor` to see which. Then check the key's [permissions](serverless-laptops.md#which-key-seshi-uses), and that `seshi whoami` shows the right owner |
 
 In serverless mode, one refused write stops every upload, because the key itself is the problem. With a server, a `403` for one session stops only that session.
 
@@ -109,7 +109,7 @@ Servers store the converted session, never your agent's own file. When a new ver
 - When the sweep finds the session first, it uses the uploader's environment and the session's folder. If a hook sees the session before the first upload, the hook's labels win.
 - `seshi upload` uses the environment you run it in.
 
-The server keeps the first labels it receives ([Labels on the server](server.md#labels)). If a label is missing, look in `capture.log` or run `seshi doctor`.
+The server keeps the first labels it receives ([Labels on the server](http-api-upload.md#labels)). If a label is missing, look in `capture.log` or run `seshi doctor`.
 
 ## Files
 
@@ -124,7 +124,7 @@ Seshi keeps its state in `~/.local/state/seshi/`, which only your user can read.
 | `rules.json`, `redaction-rules.json`, `capture-rules.json` | Copies of your capture rules, and of the server's redaction and capture rules |
 | `kept/cursor/<conversation>/` | Tool results and the upload copy of a [Grok Build](grok-build.md) session |
 | `transcripts/opencode/` | Exported [OpenCode](capture-agents.md#opencode) sessions |
-| `serverless/<id>/` | One folder per bucket in [serverless mode](serverless.md#what-a-laptop-writes-and-keeps) |
+| `serverless/<id>/` | One folder per bucket in [serverless mode](serverless-laptops.md#what-a-laptop-writes-and-keeps) |
 
 Seshi deletes the copies in `kept/` and `transcripts/` when you turn a session off.
 

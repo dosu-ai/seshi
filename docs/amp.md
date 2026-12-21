@@ -88,7 +88,7 @@ Two syncs can't run at once in the same sandbox: a run holds `amp-sync.json.~loc
 exits. A lock whose process is gone is cleared. If a restart reused that process ID, delete
 the lock yourself while sync is stopped. Resetting the sandbox clears the checkpoint
 along with the sessions. If you lose only the checkpoint, the next sync resends full exports.
-Seshi recognizes [retries and continuations](server.md#post-v1sessions).
+Seshi recognizes [retries and continuations](http-api-upload.md#upload-a-session).
 
 | Count | Meaning |
 | --- | --- |

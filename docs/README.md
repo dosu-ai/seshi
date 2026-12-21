@@ -39,9 +39,21 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 
 | Guide | Description |
 |---|---|
-| [Server](server.md) | Run `seshi serve`, connect your identity provider, and decide who can read sessions. |
-| [Serverless mode](serverless.md) | Write from laptops straight to a shared bucket, with no server to run. |
+| [Server](server.md) | Run a Seshi server for your team, and choose the settings to start with. |
+| [Deploy the server](server-deploy.md) | What the server needs from any platform, such as images, health checks, timeouts, and bucket access. |
+| [Sign-in and access](server-access.md) | Set up sign-in, manage tokens, and decide who can read which sessions. |
+| [Background work](server-jobs.md) | Check on the worker's jobs and sources, run them from cron, and check the bucket for damage. |
 | [Roll out with MDM](fleet.md) | Install Seshi on every developer's machine with Jamf, Iru, Intune, or another tool. |
+
+## Serverless mode
+
+| Guide | Description |
+|---|---|
+| [Serverless mode](serverless.md) | Share a bucket with your team without running a server. |
+| [Laptops](serverless-laptops.md) | Which stores and keys a laptop can use, how search works, and what runs in the background. |
+| [AWS permissions](serverless-aws.md) | IAM policies to copy for the members and admins of a serverless bucket. |
+| [Manage the bucket](serverless-admin.md) | Change the settings every laptop follows, set up review keys, and delete sessions. |
+| [Switch modes](serverless-migrate.md) | Move between serverless mode and a server, and keep every session. |
 
 ## Configuration
 
@@ -80,6 +92,8 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 | Guide | Description |
 |---|---|
 | [Trace formats](formats.md) | The transcripts Seshi reads, the trace it stores, and the formats it exports. |
+| [Use the HTTP API](http-api.md) | Read, search, and follow sessions on a server from your own code. |
+| [Upload through the API](http-api-upload.md) | Send sessions to a server from your own code, in full or in parts. |
 | [Client libraries](client.md) | TypeScript and Python clients for the HTTP API. |
 
 ## Architecture and repository

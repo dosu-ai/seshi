@@ -4,7 +4,7 @@ Seshi normalizes every supported input into a single canonical trace format (`se
 
 ## Supported input formats
 
-When uploading a transcript to `POST /v1/sessions` ([server.md](server.md#post-v1sessions)), specify its `format` (both `seshi upload` and the capture uploader detect it automatically). Seshi normalizes each transcript to [Letta trajectory-v1](https://github.com/letta-ai/trajectory) records using `@letta-ai/trajectory` adapters (plus Seshi fixups) or Seshi's native adapters.
+When uploading a transcript to `POST /v1/sessions` ([server.md](http-api-upload.md#upload-a-session)), specify its `format` (both `seshi upload` and the capture uploader detect it automatically). Seshi normalizes each transcript to [Letta trajectory-v1](https://github.com/letta-ai/trajectory) records using `@letta-ai/trajectory` adapters (plus Seshi fixups) or Seshi's native adapters.
 
 | `format` | Description | Chunked uploads |
 |---|---|---|
@@ -31,7 +31,7 @@ Two additional ingest paths create sessions directly from spans without a transc
 
 [Trajectory](https://github.com/datadog-labs/trajectory) is Datadog's capture daemon for coding agents (Claude Code, Codex, Grok Build, pi, and other supported clients). It writes one canonical event per line to `~/.trajectory/trajectories/sessions/<date>/session-<id>.jsonl`.
 
-Seshi parses this format directly with a built-in adapter (`@letta-ai/trajectory` does not include one), requiring no Trajectory daemon, CLI, or dedicated endpoint. Upload Trajectory files to `POST /v1/sessions` with `agent: "datadog-trajectory"` and the file contents in `transcript`, either whole or [in chunks](server.md#in-chunks) as the daemon appends. Files without a `session_end` event represent active sessions: Seshi normalizes all available events and appends subsequent chunks as continuations.
+Seshi parses this format directly with a built-in adapter (`@letta-ai/trajectory` does not include one), requiring no Trajectory daemon, CLI, or dedicated endpoint. Upload Trajectory files to `POST /v1/sessions` with `agent: "datadog-trajectory"` and the file contents in `transcript`, either whole or [in chunks](http-api-upload.md#send-only-what-is-new) as the daemon appends. Files without a `session_end` event represent active sessions: Seshi normalizes all available events and appends subsequent chunks as continuations.
 
 ### Filing and event mapping
 

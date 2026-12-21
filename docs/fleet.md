@@ -58,7 +58,7 @@ A machine needs credentials before it can upload.
 
 This is the better choice. Your MDM distributes no secret, and Seshi knows who each session belongs to.
 
-1. [Set up sign-in on the server](server.md#setting-up-who-may-call-it). Without Okta or Entra, you can use [Google or GitHub](server.md#sign-in-without-okta-or-entra-google-or-github).
+1. [Set up sign-in on the server](server-access.md#create-the-first-credentials). Without Okta or Entra, you can use [Google or GitHub](server-access.md#set-up-sign-in).
 2. Ask each person to run `seshi login` once.
 
 Until they do, Seshi keeps their sessions on their machine, and uploads them after they sign in. The status line shows `sign in`.

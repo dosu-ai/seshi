@@ -60,7 +60,7 @@ const found = await db.search({ q: "flaky checkout test", repo: "widget", sort: 
 > [!WARNING]
 > Do not prefix your application's environment variables with `SESHI_` (notice `ACME_SESHI_TOKEN` above). Both the `seshi` CLI and server interpret every `SESHI_*` environment variable as a configuration setting and refuse to start if an unrecognized one is set ([config.md](config.md)).
 
-Upload semantics (whole documents, chunks, continuations, forks, and resends) are governed by the server ([server.md](server.md#post-v1sessions)). The client forwards your request payloads and maps server responses to typed objects or errors.
+Upload semantics (whole documents, chunks, continuations, forks, and resends) are governed by the server ([server.md](http-api-upload.md#upload-a-session)). The client forwards your request payloads and maps server responses to typed objects or errors.
 
 ### Methods
 
@@ -76,7 +76,7 @@ Upload semantics (whole documents, chunks, continuations, forks, and resends) ar
 | `reviews(format, id, {owner})` | `GET …/reviews`: returns model review decisions for each write. |
 | `getSessionByArchive(owner, archiveId)`, `getTraceByArchive(owner, archiveId, hash?, render?)`, `reviewsByArchive(owner, archiveId)` | `GET /v1/owners/:owner/sessions/:archive_id`, `/trace`, and `/reviews`: fetches sessions by the owner and archive ID returned in change entries or search results. |
 | `changes({after, since, limit})` | `GET /v1/changes`: reads the caller's change feed. |
-| `allChanges({after, since, limit})` | `GET /v1/changes/all`: unified change feed across all owners, each entry including `owner`; pass the previous page's opaque `cursor` as `after`. Requires a service token or admin (`Forbidden` otherwise). Throws `ServerError` with `503` while the search index performs its initial build, or `404` when search is disabled ([server.md](server.md#every-owners-change-feed)). |
+| `allChanges({after, since, limit})` | `GET /v1/changes/all`: unified change feed across all owners, each entry including `owner`; pass the previous page's opaque `cursor` as `after`. Requires a service token or admin (`Forbidden` otherwise). Throws `ServerError` with `503` while the search index performs its initial build, or `404` when search is disabled ([server.md](http-api.md#follow-new-sessions)). |
 | `search(request)` | `GET /v1/search` ([search.md](search.md)) |
 | `searchSessions(request)` | `GET /v1/search/sessions`: lists sessions overlapping a time window (last 7 days by default), newest first as `SessionList`. `since` and `until` accept timestamps or durations (such as `7d`); `after` accepts the previous page's `cursor` ([search.md](search.md#listing-and-reading-sessions)). |
 | `sessionEvents(format, id, request, {owner})`, `sessionEventsByArchive(owner, archiveId, request)` | `GET …/events`: reads a slice of session events numbered by `seq` across traces (`SessionEvents`). All refusals throw `ServerError` (`404`, `410 redacted`, `409 head_changed`, `400 bad_query`). |

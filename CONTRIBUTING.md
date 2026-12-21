@@ -164,9 +164,9 @@ for each user-facing feature; keep it up to date when a feature's behaviour chan
 - Documentation in the same change. A setting is documented in the
   `docs/config-*.md` page for its section, which `docs/config.md` lists (and
   `seshi.example.toml` or `.env.example` where it is one most people set); a command or flag in
-  `docs/cli.md` and the command's usage text; a route in `docs/server.md` and
-  `spec/openapi.yaml`; the object layout in `spec/layout.md`. A change to any of those is
-  incomplete without the matching doc edit. New pages go in the index, `docs/README.md`: its
+  `docs/cli.md` and the command's usage text; a route in `docs/http-api.md` (or
+  `docs/http-api-upload.md`) and `spec/openapi.yaml`; the object layout in `spec/layout.md`. A
+  change to any of those is incomplete without the matching doc edit. New pages go in the index, `docs/README.md`: its
   tables are the site's sidebar and the list on its home page, and a page's sentence there is its
   description for search engines and `llms.txt`. The site's build (the `docs` workflow) fails on
   a page they leave out, a page without a `# Title`, or a link to a page or heading that does not

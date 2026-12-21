@@ -21,7 +21,7 @@ admin_group = "seshi-admins"
 k1 = { env = "SIGNING_KEY" }   # 32 or more characters, such as from: openssl rand -hex 32
 ```
 
-Check it with `seshi config check --config seshi.toml`. To set up the identity provider itself, see [Setting up who may call it](server.md#setting-up-who-may-call-it).
+Check it with `seshi config check --config seshi.toml`. To set up the identity provider itself, see [Setting up who may call it](server-access.md#create-the-first-credentials).
 
 ## Address and process (`[server]`)
 
