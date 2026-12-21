@@ -1,131 +1,92 @@
-# Fleet deployment (MDM)
+# Roll out Seshi with MDM
 
-Deploy Seshi across managed developer workstations using Jamf Pro, Iru (formerly Kandji), Microsoft Intune, Workspace ONE, or any configuration management tool that runs scripts as root or SYSTEM.
+Install Seshi on every developer's machine from Jamf Pro, Iru (formerly Kandji), Microsoft Intune, Workspace ONE, or any tool that runs a script as root. Your script installs the program and one managed config for each machine. At every login, and once an hour, Seshi then sets up capture for the person who is signed in.
 
-The MDM installs the binary and a managed configuration once per machine. A per-user login task automatically runs `seshi managed reconcile` at login and every hour to register hooks for each developer's installed agents.
+1. [Create the managed config](#create-the-managed-config).
+2. Decide how people [sign in](#signing-in).
+3. [Deploy the script](#deploy-the-script) with your MDM.
+4. [Check a machine](#check-a-machine).
 
-```text
-MDM (as root / SYSTEM)                        Each user (at login and hourly)
-──────────────────────                        ───────────────────────────────
-install.sh --dir /opt/seshi/bin               seshi managed reconcile
-seshi managed install --config managed.toml     ├─ merges managed.toml with user CLI config
-  ├─ /…/seshi/managed.toml (0644, root)         ├─ runs capture install for configured agents
-  ├─ /…/seshi/org-key      (optional)           ├─ installs uploader service (if enabled)
-  └─ system login entry for all users           └─ records status for seshi managed status
-```
+## Create the managed config
 
-| Component | macOS | Linux | Windows |
-|---|---|---|---|
-| Binary | `/opt/seshi/bin/seshi` (symlinked in `/usr/local/bin`) | `/opt/seshi/bin/seshi` (symlinked in `/usr/local/bin`) | `C:\Program Files\seshi\seshi.exe` |
-| Managed config | `/Library/Application Support/seshi/managed.toml` | `/etc/seshi/managed.toml` | `%ProgramData%\seshi\managed.toml` |
-| Login entry | LaunchAgent `/Library/LaunchAgents/dev.seshi.managed.plist` | systemd user timer `/etc/systemd/user/seshi-managed.timer` (`--global`) | Task Scheduler task `seshi-managed` for the `Users` group |
-
-The login entry runs `seshi managed reconcile --quiet` as the signed-in user (never as root) at login and hourly, automatically picking up newly installed coding agents.
-
-## 1. Create the managed configuration
-
-`managed.toml` uses the same schema as the [CLI configuration](config.md#the-clis-config) plus a `[managed]` section controlling fleet reconciliation. See [`deploy/mdm/managed.example.toml`](../deploy/mdm/managed.example.toml) for a commented template:
+The managed config is a [CLI config](config-cli.md) with one more section, `[managed]`:
 
 ```toml
 server = "https://seshi.acme.internal"
 
 [capture]
-remotes = ["github.com/acme"]            # capture only company repositories
-exclude = ["acme/legal", "~/personal"]   # merged with the server's exclude list
-
-[labels]
-team = { env = "ACME_TEAM" }
+remotes = ["github.com/acme"]            # Capture only company repositories
+exclude = ["acme/legal", "~/personal"]   # Never capture these
 
 [managed]
-agents = ["claude-code", "codex", "cursor"]   # omit to wire all supported agents
-service = true                                # keep the background uploader running
+agents = ["claude-code", "codex", "cursor"]
+service = true
 ```
 
-Test the configuration locally before deploying without modifying your machine:
+| Key | Default | Description |
+| --- | --- | --- |
+| `managed.agents` | Every agent Seshi finds | The [agents](capture-agents.md) to set up, by name |
+| `managed.service` | `false` | Keep each person's uploader running, instead of starting it when an agent runs |
+
+The [example managed config](../deploy/mdm/managed.example.toml) explains every key. Try yours on your own machine first. These commands change nothing:
 
 ```sh
-# Preview the effective configuration each user will receive
 SESHI_MANAGED_CONFIG=./managed.toml seshi config show --cli --origin
-
-# Preview which agent files would be modified
 SESHI_MANAGED_CONFIG=./managed.toml seshi managed reconcile --dry-run
 ```
 
-### Precedence rules
+### What people can change
 
-| Setting | Precedence |
-|---|---|
-| `server`, `[serverless]` | **Managed overrides user.** User-level `server` or `[serverless]` settings are ignored with a warning. |
-| `capture.remotes` | **Managed overrides user.** Only repositories matching the organization's allowed remotes are captured. |
-| `capture.exclude`, `capture.redact_tool_calls` | **Merged.** Users can append additional entries but cannot remove managed entries. |
-| `[[capture.paths]]`, `[[labels.paths]]` | **Merged.** Path rules from both configs combine; longest path prefix wins. |
-| `capture.enabled`, `[labels]`, `theme`, `keychain`, `user`, `[search]` | **Defaults.** Users can override these in their own CLI config. |
+| Setting | What a person's own config can do |
+| --- | --- |
+| `server`, `[serverless]` | Nothing. Seshi ignores their own and shows a warning |
+| `capture.remotes` | Nothing |
+| `capture.exclude`, `capture.redact_tool_calls` | Add entries, not remove yours |
+| `capture.paths`, `labels.paths` | Add folders. The longest matching folder wins, even if it's theirs |
+| Everything else, such as `capture.enabled`, `labels` and `theme` | Replace your value |
 
-Developers can still pause or disable capture for a session, directory, or globally (`seshi capture off`, see [What is captured](capture-rules.md)), and repositories can still opt out via `.seshi/config.toml`. However, users cannot redirect uploads to a different server or capture repositories outside `capture.remotes`.
+People can still turn capture off for a session, a folder or everything. See [Choose what to capture](capture-rules.md).
 
 > [!NOTE]
-> `SESHI_*` environment variables and `--set` flags still override config for a single invocation. Managed config standardizes fleet deployment rather than acting as a tamper-proof lock against a local administrator.
+> A managed config sets defaults for people who cooperate. It isn't a lock. Anyone can replace a setting for one command with a `SESHI_…` variable or `--set`, or point `SESHI_MANAGED_CONFIG` at another file.
 
-Run `seshi config show --cli --origin` to inspect which file supplied each setting, and `seshi config check --cli` to validate both managed and user configs.
+## Signing in
 
-### File ownership and permissions
+A machine needs credentials before it can upload.
 
-Seshi loads `managed.toml` only when it is owned by root (or by the reading user) and is not group- or world-writable. If permissions are insecure, every `seshi` command reports an error and capture hooks pause until fixed.
+### With your identity provider
 
-On Windows, `%ProgramData%\seshi\` inherits administrator-write, user-read ACLs (enforced explicitly by `seshi managed install`).
+This is the better choice. Your MDM distributes no secret, and Seshi knows who each session belongs to.
 
-## 2. Choose an authentication method
+1. [Set up sign-in on the server](server.md#setting-up-who-may-call-it). Without Okta or Entra, you can use [Google or GitHub](server.md#sign-in-without-okta-or-entra-google-or-github).
+2. Ask each person to run `seshi login` once.
 
-Workstations require a credential to upload sessions. Two fleet options are supported:
+Until they do, Seshi keeps their sessions on their machine, and uploads them after they sign in. The status line shows `sign in`.
 
-### IdP authentication (recommended)
+### With the organization key
 
-Configure an identity provider on the server ([Server authentication](server.md#setting-up-who-may-call-it)). Google Workspace and GitHub organizations work without Okta or Entra ([Google and GitHub sign-in](server.md#sign-in-without-okta-or-entra-google-or-github)).
-
-- `managed.toml` contains only the `server` URL; no secret is distributed through your MDM.
-- Each developer signs in once with `seshi login` via device authorization flow.
-- Sessions captured before sign-in remain queued locally and upload once authenticated.
-- `seshi capture status`, agent status lines, and `seshi managed status` report `not signed in` until completed.
-- Every session's owner identity is cryptographically verified by the IdP.
-
-### Shared organization key (zero-touch)
-
-If you do not use an IdP, deploy the server's org key to an `org-key` file alongside `managed.toml` (`seshi managed install --org-key <file>`).
-
-- Users who have not run `seshi login` upload automatically to the managed server, claiming their username from CLI `user`, `git config user.email`, or the OS username (`owner_basis: claimed`).
-- An explicit `seshi login` always takes precedence over `org-key`.
+People do nothing. You put the server's shared key on each machine, and Seshi uploads under the person's `user` setting, their git email, or their system username. Someone who runs `seshi login` uses their own sign-in instead.
 
 > [!WARNING]
-> The org key can write sessions as any username and read all `org`-visibility sessions. Keep `org-key` root-owned with mode `0644` (users must be able to read it). When a device leaves the fleet, rotate the key with `seshi admin init --rotate-org-key` and redistribute the updated file.
+> Everyone on the machine can read the key. Anyone who has it can upload and read sessions under any username. When a machine leaves your fleet, run `seshi admin init --rotate-org-key` on the server and distribute the new key.
 
-Run `seshi whoami` on any workstation to inspect the active authentication mode.
+## Deploy the script
 
-## 3. Deploy to workstations
+Edit the managed config inside the script for your system, then upload the script to your MDM:
 
-Run `seshi managed install` as root or SYSTEM. It validates `managed.toml` before writing any files and aborts on configuration errors:
+| System | Script | Runs as |
+| --- | --- | --- |
+| macOS | [macos.sh](../deploy/mdm/macos.sh) | root |
+| Windows | [windows.ps1](../deploy/mdm/windows.ps1) | SYSTEM, in 64-bit PowerShell |
+| Linux with systemd | [linux.sh](../deploy/mdm/linux.sh) | root |
 
-```sh
-seshi managed install --config managed.toml \
-  [--org-key org-key] \
-  [--bin /opt/seshi/bin/seshi] \
-  [--dry-run] \
-  [--json]
-```
+Each script downloads Seshi, checks it against the release's checksums, and runs `seshi managed install`. You can run it again at any time. Set `SESHI_VERSION` in the script (`$SeshiVersion` on Windows) to the version you tested. Otherwise you get the latest one.
 
-This command writes `managed.toml` (and `org-key` if provided), installs the system-wide login entry, and on macOS loads the LaunchAgent immediately for the active console user. Re-run the command to push config updates.
+### Jamf Pro
 
-> [!IMPORTANT]
-> Because every user executes the registered binary at login and on agent hooks, `seshi managed install` rejects any binary path (or parent directory) writable by non-root users. On Intel Macs with Homebrew, `/usr/local/bin` is user-owned; install the binary to `/opt/seshi/bin/seshi` and symlink `/usr/local/bin/seshi` instead. On Windows, `install` locks `%ProgramData%\seshi\` permissions using `icacls` so standard users cannot pre-create a rogue `managed.toml`.
-
-Complete end-to-end deployment scripts (binary install + config write + `managed install`) are available in [`deploy/mdm/`](../deploy/mdm/).
-
-### Jamf Pro (macOS)
-
-1. Go to **Settings -> Scripts -> New** and paste [`deploy/mdm/macos.sh`](../deploy/mdm/macos.sh). Edit the embedded `managed.toml`.
-   - **Parameter 4:** Pin a tested Seshi version (defaults to latest).
-   - **Parameter 5:** Optional org key. Because Jamf passes script parameters on the command line (visible to local users in `ps`), prefer delivering `org-key` via a separate root-owned `0644` package and leaving Parameter 5 empty.
-2. Go to **Computers -> Policies -> New**, attach the script with trigger **Recurring Check-in** (or **Enrollment Complete**), frequency **Once per computer**, and scope to developer Macs. To update the config later, edit the script and flush policy logs.
-3. Add a compliance **Extension Attribute** script:
+1. Under **Settings > Scripts**, add `macos.sh`. Parameter 4 is the Seshi version, and parameter 5 is the organization key.
+2. Under **Computers > Policies**, add a policy that runs the script at **Recurring Check-in**, **Once per computer**.
+3. To see which machines are ready, add this script as an **Extension Attribute**:
 
    ```sh
    #!/bin/sh
@@ -138,99 +99,134 @@ Complete end-to-end deployment scripts (binary install + config write + `managed
    esac
    ```
 
-### Iru (formerly Kandji, macOS)
+Leave parameter 5 empty if you can. While the script runs, anyone on the machine can see its parameters. Deliver the key as a file instead, owned by root with mode `0644`, at `/Library/Application Support/seshi/org-key`.
 
-Create a **Custom Script** Library Item using [`deploy/mdm/macos.sh`](../deploy/mdm/macos.sh) as the audit-and-enforce script running **Once per device**. Because Iru does not support positional script parameters, set `SESHI_VERSION` and `ORG_KEY` directly at the top of the script. Re-run the script to distribute configuration changes.
+To change the config later, edit the script and flush the policy's log so it runs again.
 
-### Microsoft Intune (Windows)
+### Iru (formerly Kandji)
 
-1. Go to **Devices -> Scripts and remediations -> Platform scripts -> Add (Windows 10 and later)** and upload [`deploy/mdm/windows.ps1`](../deploy/mdm/windows.ps1).
-   - **Run this script using the logged on credentials:** `No` (runs as SYSTEM)
-   - **Run script in 64 bit PowerShell Host:** `Yes`
-2. Assign the script to your developer device group. Keep default `C:\Program Files\seshi` permissions (Administrators write, Users read), because `seshi managed install` refuses binaries outside protected system directories.
-3. Add a **Remediation** running as the logged-on user:
-   - **Detection script** (Intune triggers remediation on exit code `1`):
+Add `macos.sh` as a **Custom Script** that runs **Once per device**. Set `SESHI_VERSION`, and `ORG_KEY` if you use it, at the top of the script.
 
-     ```powershell
-     & "$env:ProgramFiles\seshi\seshi.exe" managed status --json | Out-Null
-     if ($LASTEXITCODE -eq 0) { exit 0 } else { exit 1 }
-     ```
+### Intune on Windows
 
-   - **Remediation script:**
+1. Under **Devices > Scripts and remediations > Platform scripts**, add `windows.ps1`. Set **Run this script using the logged on credentials** to **No**, and **Run script in 64 bit PowerShell Host** to **Yes**.
+2. Assign it to your developers' devices.
+3. Add a **Remediation** that runs as the signed-in user. This script detects a problem:
 
-     ```powershell
-     & "$env:ProgramFiles\seshi\seshi.exe" managed reconcile
-     exit $LASTEXITCODE
-     ```
+   ```powershell
+   & "$env:ProgramFiles\seshi\seshi.exe" managed status --json | Out-Null
+   if ($LASTEXITCODE -eq 0) { exit 0 } else { exit 1 }
+   ```
 
-### Intune (macOS) and Workspace ONE
+   This one repairs it:
 
-- **Intune macOS:** Upload [`deploy/mdm/macos.sh`](../deploy/mdm/macos.sh) under **Devices -> macOS -> Shell scripts** (runs as root).
-- **Workspace ONE:** Deploy [`deploy/mdm/macos.sh`](../deploy/mdm/macos.sh) (macOS, as root) or [`deploy/mdm/windows.ps1`](../deploy/mdm/windows.ps1) (Windows, as SYSTEM) under **Resources -> Scripts**.
-- **Compliance check:** Run `seshi managed status --json` as the signed-in user (configure as a *Sensor* in Workspace ONE).
+   ```powershell
+   & "$env:ProgramFiles\seshi\seshi.exe" managed reconcile
+   exit $LASTEXITCODE
+   ```
+
+### Intune on macOS, and Workspace ONE
+
+- **Intune:** Add `macos.sh` under **Devices > macOS > Shell scripts**.
+- **Workspace ONE:** Add `macos.sh` or `windows.ps1` under **Resources > Scripts**. To check machines, run `seshi managed status --json` as the signed-in user from a **Sensor**.
 
 ### Linux
 
-Run [`deploy/mdm/linux.sh`](../deploy/mdm/linux.sh) as root via Ansible, Puppet, Chef, Salt, or Fleet. The script installs a global systemd user timer (`systemctl --global`).
+Run `linux.sh` as root from Ansible, Puppet, Chef, Salt or Fleet.
 
-#### Linux without systemd
+<details>
+<summary>Linux without systemd</summary>
 
-Do not run `seshi managed install` or `linux.sh` on systems without systemd. Instead, deploy the files directly:
+`seshi managed install` needs systemd. Without it, put the files in place yourself:
 
-1. Install the binary in a root-owned directory such as `/opt/seshi/bin/seshi`.
-2. Write `/etc/seshi/managed.toml` (owned by root, mode `0644`) with `service = false` under `[managed]`. Hooks spawn the uploader on demand without a systemd unit.
-3. If using an org key, write `/etc/seshi/org-key` (owned by root, mode `0644`).
-4. Run `/opt/seshi/bin/seshi managed reconcile --quiet` from a global login profile such as `/etc/profile.d/seshi.sh`.
+1. Install Seshi in a folder that only root can change, such as `/opt/seshi/bin`.
+2. Write `/etc/seshi/managed.toml`, owned by root with mode `0644`. Leave out `service`.
+3. If you use the organization key, write `/etc/seshi/org-key` the same way.
+4. Run `/opt/seshi/bin/seshi managed reconcile --quiet` at login, for example from `/etc/profile.d/seshi.sh`.
 
-In this setup, `seshi managed status` reports the systemd login entry as missing. This warning is expected.
+`seshi managed status` then always reports that the login entry is missing.
 
-### Claude Code-only fleets
+</details>
 
-If your organization deploys only Claude Code, you can distribute Seshi's hooks through Claude Code's own managed settings or plugin marketplace using [`integrations/claude-code/plugin/`](../integrations/claude-code/plugin/). Still deploy the `seshi` binary and `managed.toml`, and omit `claude-code` from `[managed] agents` to avoid duplicate hook registration.
+### If you use only Claude Code
 
-## 4. Check a machine
+You can distribute Seshi's hooks as a [Claude Code plugin](../integrations/claude-code/plugin/), through Claude Code's own managed settings. You still need Seshi and the managed config on each machine. Leave `claude-code` out of `managed.agents`, so its hooks aren't set up twice.
 
-Run as the signed-in developer:
+## Check a machine
 
-```sh
-seshi managed status [--json]
-```
-
-The command reports the active managed config path, login entry status, per-agent hook state (`wired up`, `not wired up yet`, `not found here`, or error reason), uploader service status, and authentication state (`signed in`, org key, or `not signed in`).
-
-| Exit code | Meaning |
-|---|---|
-| `0` | Machine is fully compliant. |
-| `8` | Attention required (unregistered agent, missing sign-in, or service issue). |
-| `3` | Managed configuration is invalid or unreadable. |
-
-Running `seshi managed status` as root checks only the machine-level components.
-
-To trigger reconciliation manually as a developer (refuses to run as root):
+Run this as the person who uses the machine:
 
 ```sh
-seshi managed reconcile [--dry-run] [--json]
+seshi managed status
 ```
 
-> [!NOTE]
-> The scheduled login entry runs with the OS default environment and configures default agent folders (`~/.claude`, `~/.codex`, etc.). Developers who customize `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GROK_HOME`, `XDG_DATA_HOME`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, or Oh My Pi's `PI_CONFIG_DIR`, `OMP_PROFILE` or `PI_PROFILE` should run `seshi capture install` from their own shell, adding `--service` if the uploader runs as a service so its sweep checks those folders too (macOS and Linux only; a Windows task carries no environment).
+It shows the managed config, the login entry, each agent, the uploader service, and whether the person is signed in. It ends with `compliant`, or with `needs attention:` and what to fix.
 
-## Updating and removing
+| Exit code | What it means |
+| --- | --- |
+| `0` | Everything is set up |
+| `8` | Something needs attention, such as a missing sign-in, an agent that isn't set up, or no managed config |
+| `3` | Seshi can't use the managed config or the person's own config |
 
-- **Update configuration:** Re-run your MDM deploy script or `seshi managed install`. Active hooks pick up `managed.toml` changes immediately, and the next reconcile registers any newly added agents.
-- **Remove a single agent:** Removing an agent from `[managed] agents` does not automatically remove its existing hooks; run `seshi capture uninstall <agent>` as the user.
-- **Uninstall fleet management:**
+As root, `seshi managed status` checks only the parts that everyone shares. To set up new agents without waiting for the next hour, run `seshi managed reconcile` as the person. It refuses to run as root.
 
-  ```sh
-  sudo seshi managed uninstall
-  ```
+**If an agent keeps its files in another folder,** the hourly task doesn't know. People who set a variable such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `XDG_CONFIG_HOME` should run `seshi capture install` from their own shell, with `--service` if you use the service. On Windows, the service can't use these variables.
 
-  This removes the login entry, `managed.toml`, and `org-key`. User-level agent hooks remain until each user runs `seshi capture uninstall --service`, after which you can delete the binary ([Uninstalling](install.md#uninstalling)).
+<details>
+<summary>Every variable that moves an agent's files</summary>
 
-## Planned capabilities
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GROK_HOME`, `OPENCODE_DB`, `DEVIN_SESSIONS_DIR`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`.
 
-The following enterprise features are not yet supported:
+</details>
 
-- Native macOS configuration profiles (`.mobileconfig` managed preferences) and Windows Group Policy / registry configuration (currently managed via `managed.toml`).
-- Signed `.pkg` and `.msi` installers (use the install scripts).
-- Server-issued per-machine enrollment tokens as an intermediate option between the shared org key and interactive IdP sign-in.
+## Update or remove Seshi
+
+- **Change the config** by running your script again with the new one. Capture uses it at once, and the next hourly run sets up any new agents.
+- **Stop capturing one agent** in two steps. Take it out of `managed.agents` and run your script again, then have each person run `seshi capture uninstall <agent>`. In the other order, the hourly run adds the hooks back.
+
+To remove Seshi:
+
+1. As root, remove the login entry, the managed config and the organization key:
+
+   ```sh
+   sudo seshi managed uninstall
+   ```
+
+2. As each person, remove the hooks and the uploader service:
+
+   ```sh
+   seshi capture uninstall --service
+   ```
+
+3. [Delete the program](install.md#uninstalling).
+
+## What goes where
+
+| | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| Program | `/opt/seshi/bin/seshi` | `/opt/seshi/bin/seshi` | `C:\Program Files\seshi\seshi.exe` |
+| Managed config | `/Library/Application Support/seshi/managed.toml` | `/etc/seshi/managed.toml` | `%ProgramData%\seshi\managed.toml` |
+| Organization key | `org-key`, beside the managed config | `org-key`, beside the managed config | `org-key`, beside the managed config |
+| Login entry | `/Library/LaunchAgents/dev.seshi.managed.plist` | `/etc/systemd/user/seshi-managed.timer` | Scheduled task `seshi-managed` |
+
+On macOS and Linux, the scripts also link the program into `/usr/local/bin`.
+
+### Run the install step yourself
+
+If you install Seshi another way, run this as root:
+
+```sh
+seshi managed install --config managed.toml --org-key org-key --bin /opt/seshi/bin/seshi
+```
+
+Leave out `--org-key` if people sign in themselves. Add `--dry-run` to see what it would write.
+
+- **Only root may be able to change the program.** Everyone's agents run it, so Seshi refuses a file, or any folder above it, that another user can write to. Homebrew's `/usr/local/bin` on an Intel Mac is one. On Windows, the program must be under Program Files.
+- **Only root may be able to change the managed config.** If your tool writes the file itself on macOS or Linux, make root its owner and use mode `0644`. If others can write to it, every `seshi` command stops with an error, and nothing is captured.
+- **On Windows, always use `seshi managed install`.** Any user can create files in `%ProgramData%`, so the command locks Seshi's folder for you. Seshi doesn't check that later.
+
+## Not supported
+
+- macOS configuration profiles (`.mobileconfig`), Windows Group Policy and registry settings.
+- `.pkg` and `.msi` installers.
+- A separate credential for each machine.

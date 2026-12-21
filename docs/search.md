@@ -33,7 +33,7 @@ Each result lists the session (format, session ID, owner, repository, branch, la
 | `--harness <name>`, `--harness-version <v>` | Restrict to a harness (`claude-code`, `codex`, `cursor`) or `agent_version` (the version the session started on; for Grok Build, the version at its latest upload). |
 | `--model <name>` | Restrict to sessions that called this model at any point. |
 | `--role <role,…>` | Restrict to specific event roles: `user`, `assistant`, `reasoning`, `tool_call`, `tool_result`, `system`, `observation` (for example, `--role tool_result` searches tool output only). |
-| `--label <key>=<value>` | Restrict to sessions with an exact [label](config.md#labels) match (`--label dosu.project=github.com/acme/app`). Repeat to require multiple labels (AND). |
+| `--label <key>=<value>` | Restrict to sessions with an exact [label](config-cli.md#label-your-sessions) match (`--label dosu.project=github.com/acme/app`). Repeat to require multiple labels (AND). |
 | `--since`, `--until` | Restrict to records within a time range: date (`2026-11-01`), RFC 3339 timestamp with its offset (`2026-11-01T10:00:00Z`), or relative age (`7d`, `12h`). |
 | `--sort relevance\|recent` | Sort by BM25 relevance (default) or most recently active session first. |
 | `--limit <n>`, `--matches <n>`, `--cursor <c>` | Sessions per page (`20`, max `100`), matching records per session (`3`, max `20`), and pagination cursor. |

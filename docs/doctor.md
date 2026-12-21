@@ -39,7 +39,7 @@ Each check ends in `ok`, `warn`, `fail`, or `skip`, with a hint when there is so
 | **Redaction residue** | No redaction rule matches what is stored. If one does, you see the rule and the record's number, never the text |
 | **Staleness** | The current version of Seshi converted the session, or a rebuild is on its way |
 | **Change feed** | The latest change was published for readers |
-| **Labels** | The session's [labels](config.md#labels) are valid and stored |
+| **Labels** | The session's [labels](config-cli.md#label-your-sessions) are valid and stored |
 | **Search** | With `--deep`, a word from the session's last record finds it |
 
 With a server, `seshi doctor` can't see a session that model review dropped, so it tells you what this machine knows. In serverless mode, it reads the bucket directly.

@@ -29,7 +29,7 @@ Session Capture ⏸
 | `uploaded` | Stored |
 | `waiting`, `retrying`, `resending` | Seshi will send it |
 | `not sent` | A rule keeps it on this machine. `seshi capture status --session <id>` names the rule |
-| `too short yet` | The server's [session filter](config.md#filter) skipped it for now. Seshi sends the whole session once it grows |
+| `too short yet` | The server's [session filter](config-server.md#which-sessions-are-too-short-to-store-filter) skipped it for now. Seshi sends the whole session once it grows |
 | `off`, `off (retracted)`, `retracting` | You turned it off |
 | `retraction refused` | You turned it off, and the server wouldn't delete the stored copy |
 | `stopped by a pause` | A [pause](capture-rules.md#pause-capture) stopped it |
@@ -103,7 +103,7 @@ Servers store the converted session, never your agent's own file. When a new ver
 
 ## Labels
 
-[Labels](config.md#labels) are values you attach to sessions so you can search for them, such as a project or a team. Seshi works them out once, the first time it sees a session, and sends the same ones from then on.
+[Labels](config-cli.md#label-your-sessions) are values you attach to sessions so you can search for them, such as a project or a team. Seshi works them out once, the first time it sees a session, and sends the same ones from then on.
 
 - When a hook sees the session first, a label that reads an environment variable uses the agent's environment.
 - When the sweep finds the session first, it uses the uploader's environment and the session's folder. If a hook sees the session before the first upload, the hook's labels win.
