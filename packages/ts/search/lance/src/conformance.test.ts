@@ -640,6 +640,39 @@ describe.each(BACKENDS)("the search index on $name", (backend) => {
       expect((await page(index, [replace(1, ["newest words"], {}, 11)])).refused).toEqual([]);
     });
 
+    it("holds the feed's state back from a refused page that asks, and only then", async () => {
+      const index = await open();
+      await indexed(index, replace(1, ["newer words"], {}, 10));
+      const gen = await index.generation();
+      const feedPage = (read_at: number, cursor: string, holdIfRefused: boolean) =>
+        index.commit({
+          generation: gen,
+          owner: "alice",
+          updates: [replace(1, ["words"], {}, read_at), replace(2, ["other words"], {}, read_at)],
+          removals: [],
+          feed: [],
+          seen: [{ key: cursor, at: 1 }],
+          cursor,
+          forgetBefore: 0,
+          holdIfRefused,
+        });
+      // s1 is refused: s2 is written, the key seen and the cursor are not.
+      expect((await feedPage(5, "k1", true)).refused).toEqual([H(1)]);
+      expect((await index.sessions(gen, "alice", [H(2)])).size).toBe(1);
+      expect((await index.cursors(gen)).get("alice")).toBeUndefined();
+      expect((await index.seen(gen, "alice", ["k1"])).size).toBe(0);
+      // Without the hold, a refusal moves them as before.
+      expect((await feedPage(5, "k2", false)).refused).toEqual([H(1)]);
+      expect((await index.cursors(gen)).get("alice")).toBe("k2");
+      // Nothing refused: the hold changes nothing.
+      expect((await feedPage(20, "k3", true)).refused).toEqual([]);
+      expect((await index.cursors(gen)).get("alice")).toBe("k3");
+      expect([...(await index.seen(gen, "alice", ["k1", "k2", "k3"]))].sort()).toEqual([
+        "k2",
+        "k3",
+      ]);
+    });
+
     it("removes a session, remembering the removal against late updates", async () => {
       const index = await open();
       await indexed(index, replace(1, ["doomed words"]), replace(2, ["kept words"]));
