@@ -180,5 +180,78 @@ export const moved: Record<string, Record<string, string>> = {
     "switch-from-serverless-to-server-mode": "serverless-migrate#move-from-serverless-to-a-server",
     "switch-from-server-to-serverless-mode": "serverless-migrate#move-from-a-server-to-serverless",
     "moving-from-local-mode": "serverless-migrate#move-from-an-old-local-config"
+  },
+  "redaction": {
+    "rule-packs": "redaction-rules",
+    "redaction-order": "redaction#where-redaction-runs",
+    "writing-a-rule-pack": "redaction-rules#what-a-pack-can-hold",
+    "legacy-json-rule-files": "redaction-rules#json-rule-files-from-dosus-cli",
+    "reloading-and-client-side-redaction": "redaction-rules#load-your-rules",
+    "test-rule-packs-locally": "redaction#test-rules-on-a-file",
+    "backfill-stored-sessions": "redaction#apply-new-rules-to-stored-sessions",
+    "sweep-orphaned-trace-objects": "redaction#clear-leftovers-from-an-interrupted-rewrite"
+  },
+  "model-review": {
+    "how-the-review-pipeline-works": "model-review#what-happens-to-a-session",
+    "failures-retries-and-re-review": "model-review#when-the-provider-fails",
+    "data-boundaries-and-audit-records": "model-review#what-is-sent-and-under-whose-key",
+    "what-leaves-the-server": "model-review#what-is-sent-and-under-whose-key",
+    "what-is-stored": "model-review#see-what-review-did",
+    "configuring-drop-criteria": "model-review#choose-what-is-dropped",
+    "purpose-built-decision-models": "model-review-tuning#use-a-decision-model",
+    "scoring-and-thresholds": "model-review-tuning#set-the-thresholds",
+    "latency-and-context-settings": "model-review-tuning#set-how-much-text-goes-in-one-call",
+    "raven-1-through-openrouter-openrouter-decisions": "model-review-tuning#raven-1-through-openrouter",
+    "provider-privacy-terms": "model-review-tuning#provider-terms",
+    "evaluating-policy-changes": "model-review-tuning#test-a-policy",
+    "defaults": "model-review-tuning#choose-a-provider"
+  },
+  "otlp": {
+    "set-up-a-claude-console-destination": "otlp#set-up-claude-console",
+    "captured-claude-code-telemetry": "otlp#set-up-claude-code",
+    "metadata-only-batches-are-rejected": "otlp#troubleshooting",
+    "session-contents": "otlp#what-happens-to-spans",
+    "token-counting": "otlp#what-happens-to-spans"
+  },
+  "datadog": {
+    "setup": "datadog#set-it-up",
+    "polling-and-checkpoints": "datadog#settings",
+    "retries-and-error-handling": "datadog#troubleshooting",
+    "session-assembly": "datadog#what-is-stored",
+    "session-contents": "datadog#what-is-stored",
+    "capture-level": "datadog#what-it-imports",
+    "reprocessing": "datadog#import-again"
+  },
+  "s3-sync": {
+    "configuration": "s3-sync#set-it-up",
+    "how-syncing-works": "s3-sync#what-it-imports",
+    "ownership-metadata-and-labels": "s3-sync#name-sessions-and-people",
+    "credentials-and-cloud-providers": "s3-sync#sign-in-to-the-bucket",
+    "failures-and-error-handling": "s3-sync#troubleshooting",
+    "reprocessing": "s3-sync#import-objects-again"
+  },
+  "cursor-cloud": {
+    "setup": "cursor-cloud#set-it-up",
+    "the-24-hour-window": "cursor-cloud#troubleshooting",
+    "polling-and-checkpoints": "cursor-cloud#settings",
+    "checkpoints-filtering-and-conflicts": "cursor-cloud#restart-a-paused-agent",
+    "retries-and-error-handling": "cursor-cloud#troubleshooting",
+    "stream-rate-limits": "cursor-cloud#settings",
+    "session-contents": "cursor-cloud#what-it-imports"
+  },
+  "devin-cloud": {
+    "what-it-reads": "devin-cloud#what-it-imports",
+    "the-orgs-exclude-and-redaction-lists": "devin-cloud#exclude-a-repository",
+    "what-a-session-holds": "devin-cloud#what-it-imports"
+  },
+  "claude-compliance": {
+    "supported-surfaces": "claude-compliance#what-it-imports",
+    "setup": "claude-compliance#set-it-up",
+    "ownership-claims-and-labels": "claude-compliance#check-that-it-works",
+    "polling-and-checkpoints": "claude-compliance#settings",
+    "compactions-filtering-and-lookback": "claude-compliance#settings",
+    "checkpoints-and-reprocessing": "claude-compliance#import-again",
+    "retries-and-error-handling": "claude-compliance#troubleshooting",
+    "session-contents": "claude-compliance#what-it-imports"
   }
 };

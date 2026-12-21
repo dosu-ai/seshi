@@ -73,19 +73,21 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 
 | Guide | Description |
 |---|---|
-| [Redaction](redaction.md) | The built-in secret rules, your own rules, and cleaning sessions already stored. |
-| [Model review](model-review.md) | An optional check, by a model, for private details that the rules miss. |
+| [Redaction](redaction.md) | What Seshi removes before it stores a session, what it can miss, and how to apply new rules. |
+| [Redaction rules](redaction-rules.md) | Write, test, and load rules for your own secrets, files, and commands. |
+| [Model review](model-review.md) | Have a language model check sessions before they are stored, and see what is sent to it. |
+| [Choose a review model](model-review-tuning.md) | Test a review policy, use a decision model, and compare providers, results, and cost. |
 
 ## Data sources
 
 | Guide | Description |
 |---|---|
-| [OTLP ingest](otlp.md) | Receive OpenTelemetry traces and logs from Claude Code and GenAI exporters. |
-| [Datadog](datadog.md) | Import sessions from Datadog LLM Observability. |
-| [S3 sync](s3-sync.md) | Import transcripts that another tool writes to a bucket. |
-| [Cursor Cloud](cursor-cloud.md) | Import Cursor Cloud Agent runs. |
-| [Devin Cloud](devin-cloud.md) | Import a member's Devin Cloud sessions. |
-| [Claude Compliance API](claude-compliance.md) | Import Claude Projects, Cowork, and Claude Tag sessions. |
+| [OpenTelemetry](otlp.md) | Import conversations from Claude Console, Claude Code, Devin CLI, or any app that sends OpenTelemetry. |
+| [Datadog](datadog.md) | Import coding sessions that Datadog Trajectory sends to LLM Observability. |
+| [S3 and other buckets](s3-sync.md) | Import transcripts that another tool writes to S3, R2, Azure, Google Cloud, or a folder. |
+| [Cursor Cloud Agents](cursor-cloud.md) | Import runs of Cursor Cloud Agents through Cursor's API. |
+| [Devin Cloud](devin-cloud.md) | Import the sessions each person runs in Devin Cloud, with their access token. |
+| [Claude Enterprise](claude-compliance.md) | Import Cowork, Claude Tag, and project sessions through Anthropic's Compliance API. |
 
 ## Developers
 

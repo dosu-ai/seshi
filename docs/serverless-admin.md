@@ -14,7 +14,7 @@ The bucket holds one config that every laptop follows. Use it for redaction rule
    seshi admin config pull
    ```
 
-2. Edit `seshi-config/seshi.toml`. Put files that it uses, such as [rule packs](redaction.md#rule-packs), in the same folder, and refer to them by relative path.
+2. Edit `seshi-config/seshi.toml`. Put files that it uses, such as [rule packs](redaction-rules.md), in the same folder, and refer to them by relative path.
 
 3. Check it, then upload it.
 
@@ -104,7 +104,7 @@ seshi redact backfill --config seshi.toml --all
 ```
 
 > [!WARNING]
-> Redaction can't be undone. Push the new rules to the laptops first, and look through the dry run. See [Backfill stored sessions](redaction.md#backfill-stored-sessions).
+> Redaction can't be undone. Push the new rules to the laptops first, and look through the dry run. See [Backfill stored sessions](redaction.md#apply-new-rules-to-stored-sessions).
 
 To look for damaged sessions, run [`seshi store check`](server-jobs.md#check-the-bucket-for-damage).
 

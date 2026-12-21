@@ -169,7 +169,7 @@ packs = ["/etc/seshi/packs/acme.toml"]
 
 Write full paths. Seshi reads a relative path from the folder the server was started in, not from the config file's folder.
 
-The built-in rules always run. Seshi checks every pack at startup, on reload, and in `seshi config check`, including the test strings inside it. A pack with an error stops the server from starting. On reload, the old rules stay. [Redaction](redaction.md) explains how to write a pack, and how to apply new rules to stored sessions.
+The built-in rules always run. Seshi checks every pack at startup, on reload, and in `seshi config check`, including the test strings inside it. A pack with an error stops the server from starting. On reload, the old rules stay. [Write redaction rules](redaction-rules.md) explains how to write a pack, and [Redaction](redaction.md#apply-new-rules-to-stored-sessions) how to apply new rules to stored sessions.
 
 ## Background jobs (`[worker]`)
 
