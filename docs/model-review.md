@@ -2,7 +2,7 @@
 
 Regular expressions detect secrets with predictable formats. Model review is an optional second stage that catches what regular expressions miss: passwords and connection strings in prose, personal data, customer data, and entire sessions that should not be stored at all.
 
-Model review is disabled by default. Enable it by defining a review policy with a provider API key (`[[review.policies]]`, see [Review configuration](config.md#review)):
+Model review is disabled by default. Enable it by defining a review policy with a provider API key (`[[review.policies]]`, see [Review configuration](config-review.md)):
 
 ```toml
 [[review.policies]]

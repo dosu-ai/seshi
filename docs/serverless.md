@@ -112,9 +112,9 @@ Each laptop uses bucket credentials resolved in the following priority order:
 2. The key saved by `seshi init --serverless` (credential name `bucket <url>`).
 3. Environment variables:
    - **S3 / R2:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` (or `S3_*`, and `R2_*` for `r2://`), matching server mode.
-   - **Azure (`az://`):** `AZURE_STORAGE_KEY`, `AZURE_STORAGE_SAS_TOKEN`, `AZURE_STORAGE_CONNECTION_STRING`, then workload identity ([Azure Blob Storage](config.md#azure-blob-storage-az)).
-   - **GCS (`gs://`):** Application Default Credentials (`gcloud auth application-default login`, [Google Cloud Storage](config.md#google-cloud-storage-gs)).
-4. **AWS IAM roles (AWS `s3://` endpoints only):** ECS task role, EKS Pod Identity, or EC2 instance profile (IMDSv2) when no static keys are set ([Amazon S3](config.md#amazon-s3-s3)).
+   - **Azure (`az://`):** `AZURE_STORAGE_KEY`, `AZURE_STORAGE_SAS_TOKEN`, `AZURE_STORAGE_CONNECTION_STRING`, then workload identity ([Azure Blob Storage](config-store.md#azure-blob-storage-az)).
+   - **GCS (`gs://`):** Application Default Credentials (`gcloud auth application-default login`, [Google Cloud Storage](config-store.md#google-cloud-storage-gs)).
+4. **AWS IAM roles (AWS `s3://` endpoints only):** ECS task role, EKS Pod Identity, or EC2 instance profile (IMDSv2) when no static keys are set ([Amazon S3](config-store.md#amazon-s3-s3)).
 
 > [!NOTE]
 > `init` saves a session token if one is set in your environment, but temporary credentials expire. For short-lived credentials, omit storing a key and supply credentials via environment variables.
@@ -365,14 +365,14 @@ echo "$KEY" | seshi review key set anthropic --key -
 
 A stored key automatically satisfies `{ env = "..." }` for every policy step of that provider whenever the environment variable is unset, restricted strictly to the provider's official endpoint (stored keys are never sent to a custom `base_url`).
 
-When a laptop has no key for a configured review policy, behavior depends on `review.required` in the shared settings ([Review configuration](config.md#review)):
+When a laptop has no key for a configured review policy, behavior depends on `review.required` in the shared settings ([Review configuration](config-review.md)):
 
 - **`true`:** Uploads pause locally and nothing is uploaded unreviewed. The status line displays `needs review key`, and `capture status`, `upload`, and `doctor` print instructions for setting a key.
 - **`false` (default):** Sessions are stored with regex redaction only and recorded as `skipped` (identical to `on_failure = "skip"`). `seshi doctor` emits a warning.
 
 ## Search
 
-Each laptop builds and queries its own local SQLite search index. Under `[search]` in the CLI config ([Serverless mode config](config.md#serverless-mode)), configure `enabled` (defaults to the shared config's `search.enabled`) and `scope`:
+Each laptop builds and queries its own local SQLite search index. Under `[search]` in the CLI config ([Serverless mode config](config-cli.md#serverless-mode)), configure `enabled` (defaults to the shared config's `search.enabled`) and `scope`:
 
 | Scope | Indexed sessions |
 | --- | --- |

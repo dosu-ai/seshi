@@ -41,8 +41,21 @@ For a quick project overview and [supported agents](../README.md#supported-agent
 |---|---|
 | [Server](server.md) | Run `seshi serve`, connect your identity provider, and decide who can read sessions. |
 | [Serverless mode](serverless.md) | Write from laptops straight to a shared bucket, with no server to run. |
-| [Configuration](config.md) | Every server and CLI setting, with its default. |
-| [Fleet deployment (MDM)](fleet.md) | Install Seshi on managed laptops with Jamf Pro, Iru, Intune, or Workspace ONE. |
+| [Roll out with MDM](fleet.md) | Install Seshi on every developer's machine with Jamf, Iru, Intune, or another tool. |
+
+## Configuration
+
+| Guide | Description |
+|---|---|
+| [Configuration overview](config.md) | Where settings come from, how to check and reload them, and where each one is documented. |
+| [Server settings](config-server.md) | The server's address, who can sign in, upload limits, short sessions, and how long records are kept. |
+| [Storage](config-store.md) | Connect Seshi to Amazon S3, Cloudflare R2, Azure Blob Storage, or Google Cloud Storage. |
+| [Sources](config-sources.md) | Every setting for sessions the server imports itself, such as from Datadog or a bucket. |
+| [Capture rules](config-capture.md) | Keep repositories out of Seshi for everyone, or store their sessions without tool calls. |
+| [Model review settings](config-review.md) | Every setting for review policies, models, providers, and thresholds. |
+| [Search settings](config-search.md) | Settings for the search index, a shared LanceDB index, and SQL queries. |
+| [Change a running server](config-shared.md) | Add settings with drop-in files, or keep them in the bucket and change them through the API. |
+| [CLI config](config-cli.md) | Settings on your own machine for capture, labels, credentials, repository rules, and serverless mode. |
 
 ## Security and privacy
 

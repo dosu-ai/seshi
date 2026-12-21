@@ -81,7 +81,7 @@ Cursor allows 20 run-stream opens per minute and 600 per hour per member or serv
 
 ## The org's exclude list
 
-The server's `[capture] exclude` rules ([config.md](config.md#the-orgs-exclude-list-capture-exclude)) run before any agent data is fetched. On every poll, Seshi normalizes each agent's `repos[].url` the same way laptops normalize git remotes (so `https://github.com/Acme/App.git` and `git@github.com:acme/app` match identically) and checks them against repository entries:
+The server's `[capture] exclude` rules ([config.md](config-capture.md#keep-repositories-out-captureexclude)) run before any agent data is fetched. On every poll, Seshi normalizes each agent's `repos[].url` the same way laptops normalize git remotes (so `https://github.com/Acme/App.git` and `git@github.com:acme/app` match identically) and checks them against repository entries:
 
 - An agent working in a listed repository is excluded completely: none of its runs are listed, replayed, stored, or indexed.
 - An agent associated with multiple repositories is excluded if any one of them matches.
@@ -93,7 +93,7 @@ Runs created while an agent is excluded are skipped permanently: the poller reco
 
 ## The org's tool-call redaction list
 
-The server's `[capture] redact_tool_calls` rules ([config.md](config.md#the-orgs-tool-call-redaction-list-capture-redact_tool_calls)) match the same normalized repositories after the exclude list (if a repository appears in both lists, exclusion takes precedence).
+The server's `[capture] redact_tool_calls` rules ([config.md](config-capture.md#store-sessions-without-tool-calls-captureredact_tool_calls)) match the same normalized repositories after the exclude list (if a repository appears in both lists, exclusion takes precedence).
 
 Matching agents are synced and stored normally, except the pipeline replaces every tool call's input and output with `[redacted:tool-call]` before storage or indexing:
 

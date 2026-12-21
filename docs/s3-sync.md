@@ -20,7 +20,7 @@ interval = "5m"
 
 Apply new or updated sources without restarting by sending `SIGHUP` to the server or calling `POST /v1/admin/reload` ([config.md](config.md#reloading)). Active sources continue polling and all checkpoints are preserved.
 
-Use `seshi sync status evals` to inspect checkpoint state, counts, and health, or `seshi sync run evals` to trigger a single poll manually or from cron ([cli.md](cli.md)). For all available fields, see [config.md](config.md#sources).
+Use `seshi sync status evals` to inspect checkpoint state, counts, and health, or `seshi sync run evals` to trigger a single poll manually or from cron ([cli.md](cli.md)). For all available fields, see [config.md](config-sources.md).
 
 ## How syncing works
 
@@ -47,10 +47,10 @@ Each poll lists the configured prefix and compares every object's ETag and byte 
 
 | Provider | URL scheme | Permissions and credential fallback |
 |---|---|---|
-| **Amazon S3** | `s3://bucket/prefix` | Requires `s3:ListBucket` on the prefix and `s3:GetObject`. With `role` (S3 only), the configured keys, `AWS_*` environment, or host role must have `sts:AssumeRole` on the target role; temporary credentials renew automatically before expiration. Without `credentials`, falls back to `AWS_*` / `S3_*` environment variables, then ECS task role, EKS Pod Identity, or EC2 instance profile ([config.md](config.md#amazon-s3-s3)). |
+| **Amazon S3** | `s3://bucket/prefix` | Requires `s3:ListBucket` on the prefix and `s3:GetObject`. With `role` (S3 only), the configured keys, `AWS_*` environment, or host role must have `sts:AssumeRole` on the target role; temporary credentials renew automatically before expiration. Without `credentials`, falls back to `AWS_*` / `S3_*` environment variables, then ECS task role, EKS Pod Identity, or EC2 instance profile ([config.md](config-store.md#amazon-s3-s3)). |
 | **Cloudflare R2** | `r2://bucket/prefix` | Uses explicit `credentials` or falls back to `R2_*` / `S3_*` environment variables. |
-| **Azure Blob Storage** | `az://container/prefix` | Accepts `account_name`, `endpoint`, and `credentials.account_key` or `sas_token` (read and list permissions). Falls back to `AZURE_STORAGE_*` environment variables or workload identity ([config.md](config.md#azure-blob-storage-az)). |
-| **Google Cloud Storage** | `gs://bucket/prefix` | Accepts `credentials.service_account_key` or falls back to Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS`, `gcloud` login, or GKE Workload Identity) ([config.md](config.md#google-cloud-storage-gs)). The **Storage Object Viewer** role is sufficient. |
+| **Azure Blob Storage** | `az://container/prefix` | Accepts `account_name`, `endpoint`, and `credentials.account_key` or `sas_token` (read and list permissions). Falls back to `AZURE_STORAGE_*` environment variables or workload identity ([config.md](config-store.md#azure-blob-storage-az)). |
+| **Google Cloud Storage** | `gs://bucket/prefix` | Accepts `credentials.service_account_key` or falls back to Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS`, `gcloud` login, or GKE Workload Identity) ([config.md](config-store.md#google-cloud-storage-gs)). The **Storage Object Viewer** role is sufficient. |
 | **Local filesystem** | `file:///path` | Reads directly from a local directory on the same machine. |
 
 ## Failures and error handling

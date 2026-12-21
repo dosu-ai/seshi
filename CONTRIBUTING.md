@@ -161,7 +161,8 @@ for each user-facing feature; keep it up to date when a feature's behaviour chan
   would fail if it changed.
 - `bun run check`, `bun run typecheck` and `bun run test` clean. Biome formats and lints;
   `bun run format` fixes what it can.
-- Documentation in the same change. A setting is documented in `docs/config.md` (and
+- Documentation in the same change. A setting is documented in the
+  `docs/config-*.md` page for its section, which `docs/config.md` lists (and
   `seshi.example.toml` or `.env.example` where it is one most people set); a command or flag in
   `docs/cli.md` and the command's usage text; a route in `docs/server.md` and
   `spec/openapi.yaml`; the object layout in `spec/layout.md`. A change to any of those is

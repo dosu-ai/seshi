@@ -83,7 +83,7 @@ sign-in, which nothing in the job can stop; the action warns when it finds seshi
   hooks saw it. `folder` names another folder than the workspace, and `agents` (`codex,
   claude-code`) limits the upload to those agents.
 - It labels each session with the run that made it, so `--label run=<link>` on `seshi search`
-  finds that run's sessions ([labels](config.md#labels)). First thing, even when it then cannot
+  finds that run's sessions ([labels](config-cli.md#label-your-sessions)). First thing, even when it then cannot
   install seshi, it gives the later steps `SESHI_NO_UPLOADER=1` and a state folder of its own
   (`XDG_STATE_HOME`), so seshi's hooks, on a runner that has them, start no uploader and queue
   what they capture where only the action reads it. Every later step in the job sees both

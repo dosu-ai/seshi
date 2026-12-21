@@ -135,7 +135,7 @@ an export to ATIF without sending it.
 
 When your CLI config specifies `server`, session commands and the capture uploader communicate with the server over HTTP (`@dosu/seshi-client`) using credentials from `seshi login`.
 
-When configured for serverless mode (`[serverless]`, or legacy `[local]`), commands run the ingestion pipeline in-process and read/write the bucket directly using credentials saved by `seshi init --serverless` ([Serverless mode](serverless.md)). Pass `--server <url>` on any command to target a server instead. See [CLI configuration](config.md#the-clis-config).
+When configured for serverless mode (`[serverless]`, or legacy `[local]`), commands run the ingestion pipeline in-process and read/write the bucket directly using credentials saved by `seshi init --serverless` ([Serverless mode](serverless.md)). Pass `--server <url>` on any command to target a server instead. See [CLI configuration](config-cli.md).
 
 In serverless mode, access control follows these rules:
 

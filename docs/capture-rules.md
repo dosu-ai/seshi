@@ -27,9 +27,9 @@ seshi capture off --session <id> --agent codex
 The same rules apply to hooks, the sweep, the status line, and `seshi upload`. Seshi goes down this list and stops at the first one that applies:
 
 1. **Shared rules, which can only turn capture off.** You can't turn a session back on past these.
-   - Your organization's exclude list ([`[capture] exclude`](config.md#the-orgs-exclude-list-capture-exclude) on the server), plus `capture.exclude` in your own [CLI config](config.md#capture-rules).
+   - Your organization's exclude list ([`[capture] exclude`](config-capture.md#keep-repositories-out-captureexclude) on the server), plus `capture.exclude` in your own [CLI config](config-cli.md#choose-what-to-capture).
    - `capture.remotes`, which limits capture to repositories with a matching git remote.
-   - `capture = false` in a repository's [`.seshi/config.toml`](config.md#repository-config-seshiconfigtoml). If Seshi can't read that file, capture is off there until someone fixes it.
+   - `capture = false` in a repository's [`.seshi/config.toml`](config-cli.md#settings-for-one-repository-seshiconfigtoml). If Seshi can't read that file, capture is off there until someone fixes it.
 2. **Your choice to turn a session off, or a pause.**
 3. **Your own rules, most specific first.** Seshi uses what you set for the session, then the longest matching folder in `[[capture.paths]]`, then `capture.enabled`, which is on by default.
 
@@ -118,7 +118,7 @@ By default, everyone on your team's server can read new sessions. To narrow that
 | You want to keep private | Do this |
 | --- | --- |
 | This session | `/session-capture unshare` or `seshi unshare` |
-| Every new session from a repository | Set `visibility = "owner"` in its [`.seshi/config.toml`](config.md#repository-config-seshiconfigtoml) |
+| Every new session from a repository | Set `visibility = "owner"` in its [`.seshi/config.toml`](config-cli.md#settings-for-one-repository-seshiconfigtoml) |
 | Past sessions you upload | `seshi upload --private` |
 
 A private session can still be read by your server's admins, and by service tokens that read for the whole organization.
@@ -144,7 +144,7 @@ An admin can change anyone's session with `seshi share <format> <id> --owner <ow
 
 ## Store sessions without their tool calls
 
-For code that must not be stored, your organization can keep the conversation and blank out the tool calls. List the repository or folder in [`[capture] redact_tool_calls`](config.md#the-orgs-tool-call-redaction-list-capture-redact_tool_calls) on the server, or in `capture.redact_tool_calls` in your CLI config. The two lists add up.
+For code that must not be stored, your organization can keep the conversation and blank out the tool calls. List the repository or folder in [`[capture] redact_tool_calls`](config-capture.md#store-sessions-without-tool-calls-captureredact_tool_calls) on the server, or in `capture.redact_tool_calls` in your CLI config. The two lists add up.
 
 Your machine replaces the text with `[redacted:tool-call]` before it uploads anything:
 
@@ -167,7 +167,7 @@ Seshi can do this for Claude Code, Codex, Grok Build, the grok CLI, Devin CLI, F
 
 The rule applies to uploads from then on. It doesn't change sessions that are already stored.
 
-**On the server.** The server applies its own list too, for sessions it imports itself, such as [Cursor Cloud](cursor-cloud.md#the-orgs-tool-call-redaction-list), and for laptops with an older Seshi. It sees sessions after they are converted, so it can't recognize everything a laptop can. Compaction summaries from an older laptop, for example, get through.
+**On the server.** The server applies its own list too, for [Cursor Cloud](cursor-cloud.md#the-orgs-tool-call-redaction-list) and Devin Cloud sessions, and for laptops with an older Seshi. It can't apply the list to other sources, whose sessions don't name a repository. It sees sessions after they are converted, so it can't recognize everything a laptop can. Compaction summaries from an older laptop, for example, get through.
 
 ## Leave out text a plugin adds
 

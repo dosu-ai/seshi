@@ -77,7 +77,7 @@ The table below lists the settings most deployments require. See [config.md](con
 | `auth.github.*` | `SESHI_AUTH__GITHUB__CLIENT_ID`, `…__CLIENT_SECRET`, `…__ORGS` | GitHub OAuth sign-in for teams without an OIDC IdP ([Sign-in without Okta or Entra: Google or GitHub](#sign-in-without-okta-or-entra-google-or-github)). |
 | `auth.org_key.enabled` | `SESHI_AUTH__ORG_KEY__ENABLED` | Defaults to `true`. Allows members with the org key to upload as the username provided in `X-Seshi-User`. |
 | `store.url` | `SESHI_STORE__URL` | Required. Bucket location: `s3://bucket/prefix`, `r2://bucket/prefix`, `az://container/prefix`, `gs://bucket/prefix`, or `file:///path`. |
-| `store.credentials.*`, `store.region`, `store.endpoint`, `store.account_id`, `store.account_name` | `SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID`, `SESHI_STORE__ACCOUNT_NAME`, … | Bucket credentials and connection details. When omitted, falls back to standard provider mechanisms: `AWS_*`/`S3_*` (`R2_*` for `r2://`) and ECS task roles, EKS Pod Identity, or EC2 instance profiles for `s3://`; `AZURE_STORAGE_*` and workload identity for `az://` ([config.md](config.md#azure-blob-storage-az)); Application Default Credentials for `gs://` ([config.md](config.md#google-cloud-storage-gs)). |
+| `store.credentials.*`, `store.region`, `store.endpoint`, `store.account_id`, `store.account_name` | `SESHI_STORE__CREDENTIALS__ACCESS_KEY_ID`, `SESHI_STORE__ACCOUNT_NAME`, … | Bucket credentials and connection details. When omitted, falls back to standard provider mechanisms: `AWS_*`/`S3_*` (`R2_*` for `r2://`) and ECS task roles, EKS Pod Identity, or EC2 instance profiles for `s3://`; `AZURE_STORAGE_*` and workload identity for `az://` ([config.md](config-store.md#azure-blob-storage-az)); Application Default Credentials for `gs://` ([config.md](config-store.md#google-cloud-storage-gs)). |
 | `redaction.packs` | `SESHI_REDACTION__PACKS` | Custom redaction rule packs (TOML packs or JSON rule files) layered on top of the built-in pack ([redaction.md](redaction.md)). Startup fails if a pack is invalid or fails its self-tests. |
 | `store.deployment_id`, `store.org` | `SESHI_STORE__DEPLOYMENT_ID`, `SESHI_STORE__ORG` | Recorded in `seshi.json` at the bucket root. The server refuses to start against a bucket marked for a different deployment or organization ([layout.md](../spec/layout.md)). |
 | `server.listen` | `SESHI_SERVER__LISTEN` | Listen address. Defaults to `:7200` (CLI flag: `--listen`). |
@@ -158,7 +158,7 @@ The command exits `0` when there are no errors and `8` if any error is found. Be
 
 ## Sources
 
-A **source** is any ingestion path other than `POST /v1/sessions` (which uses the source ID `upload`). Each `[[sources]]` entry defines an ID, a service account (`svc:<id>`), default visibility, a checkpoint, and health counters ([config.md](config.md#sources)).
+A **source** is any ingestion path other than `POST /v1/sessions` (which uses the source ID `upload`). Each `[[sources]]` entry defines an ID, a service account (`svc:<id>`), default visibility, a checkpoint, and health counters ([config.md](config-sources.md)).
 
 | `type` | Ingestion method | Guide |
 |---|---|---|
@@ -228,13 +228,13 @@ Seshi supports each major cloud provider's native object-storage API directly wi
 
 | Cloud | `store.url` | Credential options |
 |---|---|---|
-| AWS | `s3://bucket/prefix` (with `store.region`) | ECS task role (Fargate or EC2), EKS Pod Identity, or EC2 instance profile (IMDSv2). Seshi requests and renews temporary role credentials automatically ([config.md](config.md#amazon-s3-s3)). Also supports `store.credentials` or `AWS_*` variables. |
-| Google Cloud | `gs://bucket/prefix` | GKE Workload Identity (Kubernetes service account bound to a Google service account with **Storage Object User** on the bucket), `store.credentials.service_account_key`, or `GOOGLE_APPLICATION_CREDENTIALS` ([config.md](config.md#google-cloud-storage-gs)). |
-| Azure | `az://container/prefix` (with `store.account_name`) | AKS Workload Identity (`AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` bound to a managed identity with **Storage Blob Data Contributor** on the container), or `store.credentials.account_key` / `sas_token` ([config.md](config.md#azure-blob-storage-az)). |
+| AWS | `s3://bucket/prefix` (with `store.region`) | ECS task role (Fargate or EC2), EKS Pod Identity, or EC2 instance profile (IMDSv2). Seshi requests and renews temporary role credentials automatically ([config.md](config-store.md#amazon-s3-s3)). Also supports `store.credentials` or `AWS_*` variables. |
+| Google Cloud | `gs://bucket/prefix` | GKE Workload Identity (Kubernetes service account bound to a Google service account with **Storage Object User** on the bucket), `store.credentials.service_account_key`, or `GOOGLE_APPLICATION_CREDENTIALS` ([config.md](config-store.md#google-cloud-storage-gs)). |
+| Azure | `az://container/prefix` (with `store.account_name`) | AKS Workload Identity (`AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` bound to a managed identity with **Storage Blob Data Contributor** on the container), or `store.credentials.account_key` / `sas_token` ([config.md](config-store.md#azure-blob-storage-az)). |
 
 **Using an EC2 instance profile (Docker or self-managed Kubernetes on EC2):**
 
-1. Attach an IAM instance profile with the IAM identity policy in [config.md](config.md#amazon-s3-s3) (no static keys needed).
+1. Attach an IAM instance profile with the IAM identity policy in [config.md](config-store.md#amazon-s3-s3) (no static keys needed).
 2. Set `HttpPutResponseHopLimit = 2` (or higher) on the EC2 instance metadata options so containers or pods can reach IMDSv2 (`169.254.169.254`):
    ```sh
    aws ec2 modify-instance-metadata-options --instance-id i-... --http-put-response-hop-limit 2
@@ -415,7 +415,7 @@ The formal API contract is defined in [`spec/openapi.yaml`](../spec/openapi.yaml
 | `POST /v1/tokens/revoke` | Revokes all active tokens for `{owner, kind?}`. Requires `tokens:admin`. |
 | `GET /v1/admin/jobs` | Returns worker, job, and source status matching `seshi workers status --json`. Requires `sources:admin`. |
 | `GET /v1/redaction/rules` | Returns operator redaction rule packs and rule-set hash for client-side pre-upload redaction. Any signed-in caller. Supports `ETag` / `If-None-Match` (`304`). |
-| `GET /v1/capture/rules` | Returns the org's exclude and tool-call redaction lists (`{schema: "seshi/capture-rules/1", exclude: [...], redact_tool_calls: [...]}`) with blank lines and `#` comments stripped ([config.md](config.md#the-orgs-exclude-list-capture-exclude), [Status line and uploads](uploads.md#your-organizations-capture-rules)). Any signed-in caller. Supports `ETag` / `If-None-Match` (`304`); updates immediately on reload. Older servers return `404`, which laptops treat as empty lists. |
+| `GET /v1/capture/rules` | Returns the org's exclude and tool-call redaction lists (`{schema: "seshi/capture-rules/1", exclude: [...], redact_tool_calls: [...]}`) with blank lines and `#` comments stripped ([config.md](config-capture.md#keep-repositories-out-captureexclude), [Status line and uploads](uploads.md#your-organizations-capture-rules)). Any signed-in caller. Supports `ETag` / `If-None-Match` (`304`); updates immediately on reload. Older servers return `404`, which laptops treat as empty lists. |
 | `GET /v1/sessions/:format/:session_id/reviews?owner` | Returns model review outcomes per stored write (other owners require `sessions:read`): full audit records for admins, or `{n, at, content_hash, decision}` for non-admin readers. |
 | `POST /otlp/v1/traces` | OTLP/HTTP trace ingestion (`ExportTraceServiceRequest`, protobuf or JSON) authenticated with a source's service token. Uses `google.rpc.Status` errors ([otlp.md](otlp.md)). |
 | `POST /otlp/v1/logs` | OTLP/HTTP log ingestion for Claude Code and Devin CLI events (`ExportLogsServiceRequest`), using the same auth and error format as `/otlp/v1/traces` ([otlp.md](otlp.md#set-up-claude-code)). |
@@ -494,8 +494,8 @@ The server inflates and decodes NDJSON bodies as they stream in, parsing only th
 
 Before running the ingestion pipeline, the server enforces organization-wide capture lists:
 
-- **Exclude list ([config.md](config.md#the-orgs-exclude-list-capture-exclude)):** Sessions whose `repo` matches an entry are rejected with `403 excluded` across all sources and callers. Nothing is read or stored, the error message does not expose the matched pattern, the refusal increments `excluded` in source health, and laptop uploaders mark the session permanently excluded.
-- **Tool-call redaction list ([config.md](config.md#the-orgs-tool-call-redaction-list-capture-redact_tool_calls)):** Sessions whose `repo` matches an entry have every tool call's input and output replaced with `[redacted:tool-call]` before regular redaction runs.
+- **Exclude list ([config.md](config-capture.md#keep-repositories-out-captureexclude)):** Sessions whose `repo` matches an entry are rejected with `403 excluded` across all sources and callers. Nothing is read or stored, the error message does not expose the matched pattern, the refusal increments `excluded` in source health, and laptop uploaders mark the session permanently excluded.
+- **Tool-call redaction list ([config.md](config-capture.md#store-sessions-without-tool-calls-captureredact_tool_calls)):** Sessions whose `repo` matches an entry have every tool call's input and output replaced with `[redacted:tool-call]` before regular redaction runs.
 
 #### Ingestion pipeline
 
@@ -582,7 +582,7 @@ Successful requests return `201` if a trace was written and `200` otherwise:
 
 #### Labels
 
-Clients can attach key/value `labels` resolved from CLI configuration ([config.md](config.md#labels)):
+Clients can attach key/value `labels` resolved from CLI configuration ([config.md](config-cli.md#label-your-sessions)):
 
 - **Constraints:** Keys must match `[a-z0-9][a-z0-9._-]{0,63}`, values must be 1–512 characters, and a session may carry at most 32 labels. Violations return `400 bad_field` identifying the offending label.
 - **Redaction and precedence:** Label values are redacted using the session's redaction rules. Source-level `labels` ([Sources](#sources)) override uploaded labels.

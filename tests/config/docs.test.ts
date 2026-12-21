@@ -1,6 +1,6 @@
 /** The example config and the config reference stay in step with the schema. */
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { authSettings } from "@seshi/auth";
 import {
@@ -29,8 +29,11 @@ describe("seshi.example.toml", () => {
   });
 });
 
-describe("docs/config.md", () => {
-  const doc = readFileSync(join(root, "docs", "config.md"), "utf8");
+describe("docs/config*.md", () => {
+  const doc = readdirSync(join(root, "docs"))
+    .filter((name) => /^config(-[a-z]+)?\.md$/.test(name))
+    .map((name) => readFileSync(join(root, "docs", name), "utf8"))
+    .join("\n");
   const { server } = configJsonSchemas() as {
     server: { properties: Record<string, { properties?: Record<string, unknown> }> };
   };

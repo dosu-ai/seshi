@@ -29,7 +29,7 @@ Seshi can sync coding-agent sessions from Datadog LLM Observability. [Datadog Tr
    # quiet_period = "10m"          # publish a session after this much span inactivity
    ```
 
-   See [config.md](config.md#sources) for every source field. To route requests through a proxy, set `api_url` to override `https://api.<site>`. Because keys travel in request headers, `api_url` must use `https` (plain `http` is permitted for `localhost` only).
+   See [config.md](config-sources.md) for every source field. To route requests through a proxy, set `api_url` to override `https://api.<site>`. Because keys travel in request headers, `api_url` must use `https` (plain `http` is permitted for `localhost` only).
 
 3. **Restart `seshi serve` with the worker role.** Confirm polling with `seshi sync status datadog-prod`, or trigger a single poll with `seshi sync run datadog-prod` (useful for testing or cron). If you run without a worker, also schedule `seshi sync assemble` via cron: polling stores spans, and the assembler publishes sessions.
 

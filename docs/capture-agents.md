@@ -42,7 +42,7 @@ This adds a launchd agent on macOS, a systemd user unit on Linux, or a Task Sche
 
 - On macOS and Linux, `install` copies the variables that move Seshi's or an agent's folders, such as `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, into the service.
 - On Windows, Task Scheduler can't carry them, so `install` warns you if an agent's folder has moved.
-- `install` also warns about `SESHI_*` variables. Put those settings in your [CLI config](config.md#the-clis-config) instead.
+- `install` also warns about `SESHI_*` variables. Put those settings in your [CLI config](config-cli.md) instead.
 
 ### Run Seshi through a wrapper
 

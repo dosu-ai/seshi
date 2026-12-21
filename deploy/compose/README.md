@@ -248,7 +248,7 @@ unpacked in `TMPDIR`. 4 GiB leaves room for several at once.
 
 The `-sql` image adds the `sql` workers: 2 processes by default, each allowed 2 GiB before the
 watchdog kills it (`[search.sql] workers` and `worker_memory`,
-[docs/config.md](../../docs/config.md)). In the worst case they alone fill 4 GiB, so with
+[docs/config-search.md](../../docs/config-search.md#workers-and-memory)). In the worst case they alone fill 4 GiB, so with
 `-sql` raise `KIT_MEMORY_LIMIT` to `8g`, or lower `SESHI_SEARCH__SQL__WORKER_MEMORY` (and
 `SESHI_SEARCH__SQL__MEMORY`, DuckDB's own limit, below it). A host with less memory than the cap
 gets no protection from it; set it below what the host has.
