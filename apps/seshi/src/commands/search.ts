@@ -537,7 +537,7 @@ async function inProcess(
     emit(ctx, json, { scrub: asked ? "requested" : "not_needed" }, () => [
       asked
         ? "Asked the worker to scrub the search index on its next pass: deleted, retracted and redacted text leaves the bucket then."
-        : "Nothing to scrub: SQLite removes deleted text from its file when it commits.",
+        : "Nothing to scrub: with SQLite, the pass that indexes a deletion clears the text from the index's files.",
     ]);
     return EXIT.ok;
   }
