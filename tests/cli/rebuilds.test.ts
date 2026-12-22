@@ -34,7 +34,7 @@ describe("seshi admin rebuilds", () => {
 
     const started = await machine.seshi(["admin", "rebuilds", "start", "claude-code"]);
     expect(started.code, started.err).toBe(0);
-    expect(started.out).toMatch(/^Started rebuilds of claude-code \S+, at their current versions/);
+    expect(started.out).toMatch(/^Started rebuilds of claude-code \(\S+\)\.$/m);
     expect(started.out).toContain("Uploaders resend their stale sessions");
 
     const after = await machine.seshi(["admin", "rebuilds"]);

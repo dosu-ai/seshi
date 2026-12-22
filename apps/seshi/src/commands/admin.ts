@@ -360,13 +360,13 @@ async function rebuilds(ctx: CommandContext, json: boolean, argv: string[]): Pro
     }
     const status = await db.startRebuilds(values.all ? undefined : names);
     const which = values.all
-      ? `all ${status.formats.length} formats`
+      ? `all ${status.formats.length} formats, at their current versions`
       : status.formats
           .filter((f) => names.includes(f.format))
-          .map((f) => `${printable(f.format)} ${printable(f.current)}`)
+          .map((f) => `${printable(f.format)} (${printable(f.current)})`)
           .join(", ");
     emit(ctx, json, status, () => [
-      `${style.status("Started", "success")} rebuilds of ${which}, at their current versions.`,
+      `${style.status("Started", "success")} rebuilds of ${which}.`,
       status.mode === "manual"
         ? "Uploaders resend their stale sessions after their next hourly check, spread over a day."
         : `Rebuilds on ${db.server} are automatic, so this changes nothing until capture.rebuilds = "manual".`,

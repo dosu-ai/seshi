@@ -37,7 +37,7 @@ export const captureSection = z
       .enum(REBUILD_MODES)
       .default("automatic")
       .describe(
-        "How sessions an older normalizer stored are rebuilt (X4.9). automatic: GET /v1/sessions/stale lists every one, and uploaders send them again whole within a day. manual: it lists a format's only once an admin has started a rebuild for its current normalizer version (POST /v1/admin/rebuilds, seshi admin rebuilds start), and a later version waits for another. Either way the server takes every rebuild it is sent (seshi capture resend). Serverless laptops do not read it.",
+        "How sessions an older normalizer stored are rebuilt (X4.9). automatic: GET /v1/sessions/stale lists every one, and uploaders send them again whole within a day. manual: it lists a format's only once an admin has started a rebuild for its current normalizer version (POST /v1/admin/rebuilds, seshi admin rebuilds start), and a later version waits for another. Either way the server takes every rebuild it is sent (seshi capture resend). Serverless laptops rebuild their own sessions whatever it says.",
       ),
   })
   .prefault({})

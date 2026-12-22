@@ -107,6 +107,7 @@ describe("drop-ins in seshi.d/", () => {
       allow_retract: true,
       exclude: ["acme/app"],
       redact_tool_calls: [],
+      rebuilds: "automatic",
     });
   });
 
