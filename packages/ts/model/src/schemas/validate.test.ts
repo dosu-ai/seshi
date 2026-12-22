@@ -54,6 +54,13 @@ describe("schemaProblems", () => {
     expect(withLabels({ team: "" })).toEqual(["/labels/team: must be at least 1 characters"]);
   });
 
+  it("checks label keys that match Object.prototype properties", () => {
+    expect(withLabels({ constructor: "" })).toEqual([
+      "/labels/constructor: must be at least 1 characters",
+    ]);
+    expect(withLabels({ constructor: "ok" })).toEqual([]);
+  });
+
   it("counts labels against the most the contract allows", () => {
     const labels = (n: number) =>
       Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, "v"]));

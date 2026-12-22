@@ -153,6 +153,8 @@ describe("schemaProblems (@seshi/model) agrees with ajv", () => {
       ["labels", { ...value, labels: { team: "payments", "a.b-c_1": "x" } }],
       ["a label with a bad key", { ...value, labels: { team: "payments", Team: "x" } }],
       ["a label with an empty value", { ...value, labels: { team: "" } }],
+      ["a constructor label with an empty value", { ...value, labels: { constructor: "" } }],
+      ["a constructor label with a value", { ...value, labels: { constructor: "ok" } }],
       ["32 labels", { ...value, labels: manyLabels(32) }],
       ["33 labels", { ...value, labels: manyLabels(33) }],
     ];

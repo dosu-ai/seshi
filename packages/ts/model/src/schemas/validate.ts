@@ -220,7 +220,7 @@ class Checker {
 
   private object(value: Record<string, unknown>, schema: Schema, file: string, path: string): void {
     for (const name of schema.required ?? []) {
-      if (!(name in value)) this.add(path, `is missing ${name}`);
+      if (!Object.hasOwn(value, name)) this.add(path, `is missing ${name}`);
     }
     const entries = Object.entries(value);
     if (schema.maxProperties !== undefined && entries.length > schema.maxProperties) {
@@ -231,7 +231,7 @@ class Checker {
       if (schema.propertyNames && !this.matches(name, schema.propertyNames, file)) {
         this.add(path + segment(name), "is not an allowed name");
       }
-      const prop = props[name];
+      const prop = Object.hasOwn(props, name) ? props[name] : undefined;
       if (prop) this.check(item, prop, file, path + segment(name));
       else if (schema.additionalProperties === false) {
         this.add(path + segment(name), "is not allowed");
