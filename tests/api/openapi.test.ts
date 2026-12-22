@@ -906,6 +906,46 @@ describe("identity and access (X5)", () => {
     seen.add("joinPage 200");
   });
 
+  it("invites, redeemed with a GitHub sign-in", async () => {
+    const github = new Auth(
+      {
+        staticTokens: [],
+        orgKey: false,
+        admins: [],
+        aliases: {},
+        sessionKeys: { k1: "k".repeat(32) },
+        github: {
+          client_id: "Ov23li",
+          orgs: ["acme"],
+          owner: "login",
+          url: "https://github.com",
+          api_url: "https://api.github.com",
+        },
+      },
+      {
+        store,
+        deployment: "test",
+        fetch: async (input) =>
+          new URL(String(input)).pathname === "/user"
+            ? Response.json({ id: 1, login: "bob", type: "User" })
+            : Response.json({ state: "active" }),
+      },
+    );
+    const app = createApp({ store, storage: { url: store.url }, auth: github });
+    const { admin } = await github.initAdmin({ owner: "ops" });
+    const made = await call("POST", "/v1/tokens", {
+      app,
+      token: admin?.token,
+      body: { kind: "invite", owner: "bob" },
+    });
+    const invite = (made.body as { token: string }).token;
+    const redeem = (body: Record<string, unknown>) =>
+      call("POST", "/v1/auth/invites/redeem", { token: null, app, body });
+    const redeemed = await redeem({ invite, machine: { id: "mbp" }, github_token: "gho_bob" });
+    expect(redeemed.status, JSON.stringify(redeemed.body)).toBe(200);
+    expect(redeemed.body).toMatchObject({ owner: "bob", session_token: expect.any(String) });
+  });
+
   it("owners, visibility and scopes", async () => {
     const { admin: first, org_key } = await auth.initAdmin({ owner: "ops" });
     const admin = { app: x5, token: first?.token };
