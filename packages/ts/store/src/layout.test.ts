@@ -56,6 +56,7 @@ describe("layout", () => {
     expect(() => keys.token("../../../etc")).toThrow(StoreError);
     expect(keys.checkpoint("datadog-prod")).toBe("sources/datadog-prod/checkpoint.json");
     expect(keys.heartbeat()).toBe("worker/heartbeat.json");
+    expect(keys.rebuilds()).toBe("runtime/rebuilds.json");
     expect(keys.pending(archive)).toBe(`assembly/pending/${archive}`);
     expect(keys.pendingAll()).toBe("assembly/pending/");
     expect(keys.health("upload", "2026-11-14", "i-01")).toBe(

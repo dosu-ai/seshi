@@ -1121,6 +1121,21 @@ describe("staleness", () => {
     expectStatus(check, "warn");
     expect(check.summary).toContain("a rebuild waits until");
   });
+
+  it("promises no rebuild the server has not asked for: one with manual rebuilds waits for an admin", () => {
+    const check = stalenessCheck(
+      evidence((ev) => {
+        ev.server.metadata = metadata({
+          normalizer: { name: "s", version: "0", format_version: "1" },
+        });
+      }),
+      deps(),
+    );
+    expectStatus(check, "warn");
+    expect(check.summary).toContain("once the server lists it");
+    expect(check.summary).toContain("only after an admin starts one");
+    expect(check.hint).toContain("seshi capture resend --session");
+  });
 });
 
 describe("change feed", () => {

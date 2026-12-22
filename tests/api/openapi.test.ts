@@ -302,6 +302,8 @@ describe("the document itself", () => {
         "GET /v1/admin/sources/{id}/{kind}",
         "GET /v1/admin/reload",
         "POST /v1/admin/reload",
+        "GET /v1/admin/rebuilds",
+        "POST /v1/admin/rebuilds",
         "GET /v1/admin/config",
         "PATCH /v1/admin/config",
         "PUT /v1/admin/config/files/{name}",
@@ -803,6 +805,8 @@ describe("the server honours it", () => {
       502,
     );
     expect((await call("GET", "/v1/admin/jobs", admin)).status).toBe(502);
+    expect((await call("GET", "/v1/admin/rebuilds", admin)).status).toBe(502);
+    expect((await call("POST", "/v1/admin/rebuilds", { ...admin, body: {} })).status).toBe(502);
     expect((await call("GET", "/v1/sessions/claude-code/x/reviews", { app: down })).status).toBe(
       502,
     );
@@ -1116,6 +1120,55 @@ describe("identity and access (X5)", () => {
     expect((await call("POST", "/v1/admin/reload", nobody)).status).toBe(401);
     // A server with no config file to read again.
     expect((await call("POST", "/v1/admin/reload", { ...admin, app: x5 })).status).toBe(409);
+  });
+
+  it("the rebuild routes (X4.9)", async () => {
+    const { admin: first, org_key } = await auth.initAdmin({ owner: "ops" });
+    const manual = createApp({
+      store,
+      storage: { url: store.url },
+      auth,
+      config: '[capture]\nrebuilds = "manual"\n',
+    });
+    const admin = { app: manual, token: first?.token };
+    const alice = { app: manual, token: org_key?.token, user: "alice" };
+    const nobody = { app: manual, token: null };
+
+    const before = await call("GET", "/v1/admin/rebuilds", admin);
+    expect(before.status).toBe(200);
+    expect(before.body).toMatchObject({ mode: "manual" });
+    expect((await call("GET", "/v1/admin/rebuilds", alice)).status).toBe(403);
+    expect((await call("GET", "/v1/admin/rebuilds", nobody)).status).toBe(401);
+
+    const started = await call("POST", "/v1/admin/rebuilds", {
+      ...admin,
+      body: { formats: ["claude-code"] },
+    });
+    expect(started.status).toBe(200);
+    expect(
+      (started.body as { formats: { format: string; open: boolean }[] }).formats.find(
+        (f) => f.format === "claude-code",
+      ),
+    ).toMatchObject({ open: true, started: { by: "ops" } });
+    expect((await call("POST", "/v1/admin/rebuilds", { ...admin, body: {} })).status).toBe(200);
+    expect(
+      (await call("POST", "/v1/admin/rebuilds", { ...admin, raw: '{"formats": []}' })).status,
+    ).toBe(400);
+    expect(
+      (await call("POST", "/v1/admin/rebuilds", { ...admin, raw: '{"formats": null}' })).status,
+    ).toBe(400);
+    const big = JSON.stringify({ formats: ["x".repeat(70 * 1024)] });
+    expect((await call("POST", "/v1/admin/rebuilds", { ...admin, raw: big })).status).toBe(413);
+    expect(
+      (await call("POST", "/v1/admin/rebuilds", { ...admin, raw: "{}", encoding: "br" })).status,
+    ).toBe(415);
+    expect(
+      (await call("POST", "/v1/admin/rebuilds", { ...admin, body: { formats: ["nope"] } })).status,
+    ).toBe(422);
+    expect((await call("POST", "/v1/admin/rebuilds", { ...alice, body: {} })).status).toBe(403);
+    expect((await call("POST", "/v1/admin/rebuilds", { ...nobody, body: {} })).status).toBe(401);
+    // The stale list answers in its usual shape either way.
+    expect((await call("GET", "/v1/sessions/stale", alice)).status).toBe(200);
   });
 
   it("the admin source routes", async () => {

@@ -65,9 +65,12 @@ import {
   getSession,
   getTrace,
   listSessions,
+  openRebuilds,
+  rebuildsStatus,
   type StoreSeshi,
   setVisibility,
   staleSessions,
+  startRebuilds,
   tombstone,
 } from "@seshi/pipeline";
 import { rulesDocument } from "@seshi/redact";
@@ -896,10 +899,17 @@ export function createApp(instance: Instance) {
     const principal = await caller(request, "sessions:write");
     const after = url.searchParams.get("after") ?? undefined;
     const limit = intParam(url, "limit", 1000, 1000);
+    // Manual rebuilds list only the formats an admin started one for: an uploader resends only
+    // what this lists, so those already in the field wait for the admin too.
+    const only =
+      instance.config.capture.rebuilds === "manual"
+        ? await openRebuilds(store, formats)
+        : undefined;
     return json(
       await staleSessions(store, principal.owner, formats, {
         ...(after !== undefined ? { after } : {}),
         limit,
+        ...(only ? { only } : {}),
       }),
     );
   });
@@ -1472,6 +1482,46 @@ export function createApp(instance: Instance) {
       return json({ error: { code: "reload_rejected", message }, ...body }, 422);
     }
     return json(body);
+  });
+
+  route("GET", "/v1/admin/rebuilds", async ({ request }) => {
+    await caller(request, "sources:admin");
+    return json(await rebuildsStatus(store, formats, instance.config.capture.rebuilds));
+  });
+
+  route("POST", "/v1/admin/rebuilds", async ({ request }) => {
+    const principal = await caller(request, "sources:admin");
+    const body = request.body === null ? {} : await readJson(request, 64 * 1024);
+    // Checked before the default: a misspelt field must not start every format.
+    for (const key of Object.keys(body)) {
+      if (key !== "formats") throw new HttpError(400, "bad_field", `unknown field ${key}`);
+    }
+    let names = formats.sources;
+    if (body.formats !== undefined) {
+      const listed = body.formats;
+      if (
+        !Array.isArray(listed) ||
+        listed.length === 0 ||
+        !listed.every((f): f is string => typeof f === "string")
+      ) {
+        throw new HttpError(
+          400,
+          "bad_field",
+          "formats lists the formats to rebuild; leave it out for all",
+        );
+      }
+      names = [...new Set(listed)].map((f) => assertKnownSource(formats, f));
+    }
+    return json(
+      await startRebuilds(
+        store,
+        formats,
+        instance.config.capture.rebuilds,
+        names,
+        principal.owner,
+        now().toISOString(),
+      ),
+    );
   });
 
   route("GET", "/v1/redaction/rules", async ({ request }) => {

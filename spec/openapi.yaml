@@ -764,6 +764,10 @@ paths:
         The server keeps no raw logs, so it can't rebuild a session itself. The uploader that sent
         it sends it again whole, with `rebuild`.
 
+        With `capture.rebuilds = "manual"`, the page lists only the stale sessions of formats an
+        admin started a rebuild for at their current version (`POST /v1/admin/rebuilds`). Until
+        then it lists none. Uploads with `rebuild` are taken in either mode.
+
         Needs `sessions:write`, which the uploader's credential holds. Pages are ordered by key, as
         in `GET /v1/sessions`, so a page can be empty and still be `truncated`.
       parameters:
@@ -2741,6 +2745,79 @@ paths:
                       reload: { $ref: "#/components/schemas/ReloadReport" }
                       config: { $ref: "#/components/schemas/ConfigStatus" }
 
+  /v1/admin/rebuilds:
+    get:
+      tags: [Admin]
+      summary: Get the status of rebuilds
+      operationId: adminRebuilds
+      description: |
+        Tells you how the server has stale sessions rebuilt (X4.9), and where each format stands.
+        `mode` is the server's `capture.rebuilds`:
+
+        - `automatic`, the default: `GET /v1/sessions/stale` lists every stale session, and
+          uploaders send each one again within a day.
+        - `manual`: it lists a format's stale sessions only after an admin started a rebuild for
+          the format's current normalizer version.
+
+        Each format has its current version, whether its stale sessions are listed now (`open`),
+        and the last rebuild an admin started for it (`started`). Needs `sources:admin`, which
+        admins have.
+      responses:
+        "200":
+          description: The status, read now.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RebuildsStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { $ref: "#/components/responses/StorageError" }
+    post:
+      tags: [Admin]
+      summary: Start rebuilds
+      operationId: startRebuilds
+      description: |
+        Starts rebuilds of the named formats, or of every format the server reads when the
+        body has no `formats` (or there is no body). The server records, in its own state in the
+        bucket (`runtime/rebuilds.json`), each format's current normalizer version, when, and
+        which admin started it. With `capture.rebuilds = "manual"`, `GET /v1/sessions/stale` then
+        lists those formats' stale sessions, so uploaders send them again within about a day.
+
+        A rebuild covers the version current when it starts. After a later release changes a
+        format's normalizer, its sessions wait until an admin starts a rebuild again. Starting one
+        that is open changes nothing but its time and admin. In automatic mode every stale session
+        is listed anyway, and the record only counts once the mode is manual.
+
+        A field other than `formats`, or a `formats` that is not a list of one or more names (`null`
+        included), is refused with `400 bad_field`, and nothing is started.
+
+        Needs `sources:admin`. Answers with the status, as `GET /v1/admin/rebuilds` does.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RebuildRequest" }
+      responses:
+        "200":
+          description: Started; the status after it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RebuildsStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413":
+          description: "`too_large`: the request body, decoded, is larger than 64 KiB. Nothing was started."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415": { $ref: "#/components/responses/UnsupportedEncoding" }
+        "422":
+          description: "`unsupported_agent`: the server reads no format by one of those names. Nothing was started."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502": { $ref: "#/components/responses/StorageError" }
+
 components:
   securitySchemes:
     bearer:
@@ -3368,6 +3445,44 @@ components:
       properties:
         key: { $ref: "#/components/schemas/ReviewKeyView" }
         version: { type: string }
+    RebuildRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        formats:
+          type: array
+          minItems: 1
+          items: { type: string }
+          description: The formats to rebuild. Every format the server reads when absent; `null` is refused.
+    RebuildsStatus:
+      type: object
+      required: [mode, formats]
+      properties:
+        mode:
+          enum: [automatic, manual]
+          description: The server's `capture.rebuilds`.
+        formats:
+          type: array
+          description: Every format the server reads, by name.
+          items:
+            type: object
+            required: [format, current, open]
+            properties:
+              format: { type: string }
+              current: { type: string, description: The format's current normalizer version. }
+              open:
+                type: boolean
+                description: |
+                  Whether `GET /v1/sessions/stale` lists the format's stale sessions: always in
+                  automatic mode, and in manual mode once an admin started a rebuild for `current`.
+              started:
+                type: object
+                description: The last rebuild an admin started for the format. Absent if none was.
+                required: [version, at, by]
+                properties:
+                  version: { type: string, description: The normalizer version it was started for. }
+                  at: { type: string, format: date-time }
+                  by: { type: string, description: The admin who started it. }
     ResealResult:
       type: object
       required: [key_id, resealed, changed, current]

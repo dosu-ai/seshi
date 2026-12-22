@@ -407,6 +407,22 @@ def test_admin_status(admin: SeshiClient, alice: SeshiClient) -> None:
     assert alice.stale_sessions().sessions == []
 
 
+def test_rebuilds(admin: SeshiClient, alice: SeshiClient) -> None:
+    status = admin.rebuilds()
+    assert status.mode == "automatic"
+    assert "claude-code" in {f.format for f in status.formats}
+    assert all(f.open for f in status.formats)
+    started = admin.start_rebuilds(["claude-code"])
+    claude = next(f for f in started.formats if f.format == "claude-code")
+    assert claude.started is not None
+    assert (claude.started.version, claude.started.by) == (claude.current, "admin")
+    assert admin.rebuilds() == started
+    with pytest.raises(Forbidden):
+        alice.rebuilds()
+    with pytest.raises(Forbidden):
+        alice.start_rebuilds()
+
+
 def test_reload(live_server: LiveServer, admin: SeshiClient) -> None:
     status = admin.config_status()
     assert status.reloadable

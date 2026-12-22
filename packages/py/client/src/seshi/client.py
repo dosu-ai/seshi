@@ -766,6 +766,20 @@ class SeshiClient(_Base):
         `ServerError` 409 `not_reloadable`."""
         return self._run(calls.reload())
 
+    def rebuilds(self) -> m.RebuildsStatus:
+        """`GET /v1/admin/rebuilds`: how the server has stale sessions rebuilt (`mode`, its
+        `capture.rebuilds`), and for each format its normalizer version, whether its stale
+        sessions are listed for uploaders to resend (`open`), and the last rebuild an admin
+        started for it."""
+        return self._run(calls.rebuilds())
+
+    def start_rebuilds(self, formats: list[str] | None = None) -> m.RebuildsStatus:
+        """`POST /v1/admin/rebuilds`: start rebuilds of `formats` (every format by default) at
+        their current normalizer versions. With manual rebuilds, uploaders then send those
+        formats' stale sessions again; a later normalizer version waits for another start. A
+        format the server does not read is `SessionRejected` (`unsupported_agent`)."""
+        return self._run(calls.start_rebuilds(formats))
+
     def sources(self, *, days: int | None = None) -> list[m.SourceStatus]:
         """`GET /v1/admin/sources`: every configured source and `upload`, with health over
         `days`."""
@@ -1395,6 +1409,14 @@ class AsyncSeshiClient(_Base):
     async def reload(self) -> m.ReloadResult:
         """`POST /v1/admin/reload`; a rejected reload is returned, not raised."""
         return await self._run(calls.reload())
+
+    async def rebuilds(self) -> m.RebuildsStatus:
+        """`GET /v1/admin/rebuilds`."""
+        return await self._run(calls.rebuilds())
+
+    async def start_rebuilds(self, formats: list[str] | None = None) -> m.RebuildsStatus:
+        """`POST /v1/admin/rebuilds`; every format by default."""
+        return await self._run(calls.start_rebuilds(formats))
 
     async def sources(self, *, days: int | None = None) -> list[m.SourceStatus]:
         """`GET /v1/admin/sources`."""
