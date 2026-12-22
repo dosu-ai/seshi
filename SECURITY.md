@@ -3,8 +3,8 @@
 ## Reporting a vulnerability
 
 Open a [private security advisory](https://github.com/dosu-ai/seshi/security/advisories/new)
-on GitHub. Do not open a public issue for anything that could expose a session transcript or a
-credential.
+on GitHub. If you can't, email the project's security contact, security@dosu.dev. Do not open a
+public issue for anything that could expose a session transcript or a credential.
 
 ## What seshi protects, and what it does not
 
