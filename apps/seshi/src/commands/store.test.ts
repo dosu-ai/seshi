@@ -41,12 +41,23 @@ const transcript =
   line({ role: "user", content: `hello ${"x".repeat(2000)}`, timestamp: ts }) +
   line({ role: "assistant", content: "hi", timestamp: ts });
 
-async function write(owner: string, sessionId: string): Promise<string> {
+async function write(
+  owner: string,
+  sessionId: string,
+  labels?: Record<string, string>,
+): Promise<string> {
   const store = new FsStore(bucket);
   const pipeline = new Pipeline({ store, formats: new FormatRegistry(BUILTIN_FORMATS) });
   const result = (await pipeline.submit(
     uploadEnvelope(
-      { owner, format: "trajectory", session_id: sessionId, transcript, encoding: "jsonl" },
+      {
+        owner,
+        format: "trajectory",
+        session_id: sessionId,
+        transcript,
+        encoding: "jsonl",
+        ...(labels ? { labels } : {}),
+      },
       { caller: { kind: "static", principal: owner }, owner_basis: "verified" },
     ),
   )) as StoreSessionResult;
@@ -70,6 +81,13 @@ describe("seshi store check (31)", () => {
       findings: [],
       counts: expect.objectContaining({ owners: 2, sessions: 2, errors: 0, warns: 0 }),
     });
+  });
+
+  it("checks a session that has labels", async () => {
+    await write("alice", "s1", { team: "payments", "dosu.project": "p-1" });
+    const result = await seshi(["store", "check", "--json"], inBucket());
+    expect(JSON.parse(result.out).findings).toEqual([]);
+    expect(result.code).toBe(EXIT.ok);
   });
 
   it("exits attention on an error, groups findings by session, and --owner narrows it", async () => {
