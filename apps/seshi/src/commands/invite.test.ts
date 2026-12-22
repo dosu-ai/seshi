@@ -1,6 +1,6 @@
 /** `seshi invite` and `seshi join` against a server over HTTP (a local `Bun.serve` of the real
- * routes) without an IdP: an admin mints a single-use invite for one person, who joins with
- * it and is that person, and only that person, from then on. */
+ * routes), without an IdP and with GitHub sign-in: an admin mints a single-use invite for one
+ * person, who joins with it and is that person, and only that person, from then on. */
 
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,12 +22,16 @@ let instance: Instance;
 let url: string;
 let admin: string;
 
-beforeEach(async () => {
+beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "seshi-invite-"));
+});
+
+/** Start the server, with `env` over its config. */
+async function start(env: Record<string, string> = {}): Promise<void> {
   const bucket = `file://${join(dir, "bucket")}`;
   await ensureLayout(new FsStore(bucket), { createdBy: "test" });
   const config = loadConfig(serverConfigSchema, {
-    env: { SESHI_STORE__URL: bucket, SESHI_SEARCH__ENABLED: "false" },
+    env: { SESHI_STORE__URL: bucket, SESHI_SEARCH__ENABLED: "false", ...env },
   }).config;
   instance = new Instance({
     config,
@@ -40,13 +44,15 @@ beforeEach(async () => {
   admin = (await instance.auth.initAdmin({ owner: "ops" })).admin?.token as string;
   server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: createApp(instance).fetch });
   url = `http://127.0.0.1:${server.port}`;
-});
+}
 
-afterEach(async () => {
+/** Only the tests of the commands start one. */
+async function stop(): Promise<void> {
   server.stop(true);
   await instance.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+}
+
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 /** Any seshi command, as the person whose home folder is `who`. */
 async function cli(who: string, argv: string[], options: { stdin?: string } = {}) {
@@ -85,6 +91,9 @@ describe("invite links", () => {
 });
 
 describe("seshi invite and seshi join, without an IdP", () => {
+  beforeEach(() => start());
+  afterEach(stop);
+
   it("joins as the person named, once", async () => {
     expect(
       (await cli("ops", ["login", "--server", url, "--token", "-"], { stdin: admin })).code,
@@ -172,5 +181,76 @@ describe("seshi invite and seshi join, without an IdP", () => {
     expect(commandFor(`https://seshi.acme.dev/join?x='$(id)'#${token}`)).not.toContain("id)");
     expect(commandFor(`https://seshi.acme.dev/a'b/join#${token}`)).toBeNull();
     expect(commandFor(`https://seshi.acme.dev/join#nope`)).toBeNull();
+  });
+});
+
+describe("seshi join, with GitHub sign-in", () => {
+  /** A GitHub Enterprise Server: the device flow, which `signedIn` completes, and the API the
+   * server asks whose the token is. Each person's token is `gho_<login>`. */
+  let github: ReturnType<typeof Bun.serve>;
+  let signedIn: string;
+
+  beforeEach(async () => {
+    github = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        const { pathname } = new URL(request.url);
+        if (pathname === "/login/device/code") {
+          return Response.json({
+            device_code: "dc",
+            user_code: "WDJB-MJHT",
+            verification_uri: `http://127.0.0.1:${github.port}/login/device`,
+            interval: 0,
+            expires_in: 900,
+          });
+        }
+        if (pathname === "/login/oauth/access_token") {
+          return Response.json({ access_token: `gho_${signedIn}`, scope: "read:org" });
+        }
+        const login = /^Bearer gho_(\w+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
+        if (login === undefined) return new Response("", { status: 401 });
+        if (pathname === "/api/v3/user") return Response.json({ id: 1, login, type: "User" });
+        if (pathname === "/api/v3/user/memberships/orgs/acme") {
+          return Response.json({ state: "active" });
+        }
+        return new Response("", { status: 404 });
+      },
+    });
+    await start({
+      SESHI_AUTH__GITHUB__CLIENT_ID: "Ov23li",
+      SESHI_AUTH__GITHUB__ORGS: "acme",
+      SESHI_AUTH__GITHUB__URL: `http://127.0.0.1:${github.port}`,
+      SESHI_AUTH__SESSION_KEYS__K1: "k".repeat(32),
+    });
+    await cli("ops", ["login", "--server", url, "--token", "-"], { stdin: admin });
+  });
+  afterEach(async () => {
+    await stop();
+    github.stop(true);
+  });
+
+  it("joins as the GitHub account that signs in, if the invite is for it", async () => {
+    const made = await cli("ops", ["invite", "alice", "--json"]);
+    expect(made.code, made.err).toBe(EXIT.ok);
+    const { link } = JSON.parse(made.out) as { link: string };
+
+    // The wrong account is refused, and does not use the invite up.
+    signedIn = "Mallory";
+    const wrong = await cli("mallory", ["join", link, "--no-capture"]);
+    expect(wrong.code).toBe(EXIT.auth);
+    expect(wrong.err).toContain("this invite is for alice, and you signed in as mallory");
+
+    signedIn = "Alice";
+    const joined = await cli("alice", ["join", link, "--no-capture", "--json"]);
+    expect(joined.code, joined.err).toBe(EXIT.ok);
+    expect(joined.err).toContain("WDJB-MJHT");
+    expect(JSON.parse(joined.out)).toMatchObject({ server: url, owner: "alice", mode: "oidc" });
+    const me = JSON.parse((await cli("alice", ["whoami", "--json"])).out);
+    expect(me.identity).toMatchObject({ owner: "alice", owner_basis: "verified" });
+
+    const again = await cli("alice", ["join", link, "--no-capture"]);
+    expect(again.code).toBe(EXIT.auth);
+    expect(again.err).toContain("refused the invite");
   });
 });
