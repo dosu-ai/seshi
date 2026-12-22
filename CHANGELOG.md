@@ -1,3 +1,26 @@
+# [0.64.0](https://github.com/dosu-ai/seshi/compare/v0.63.0...v0.64.0) (2026-12-22)
+
+
+### Bug Fixes
+
+* **api:** redeem an invite with a GitHub sign-in ([#297](https://github.com/dosu-ai/seshi/issues/297)) ([162a0f0](https://github.com/dosu-ai/seshi/commit/162a0f0bbc6506a404d5fae5d818c873184ab1f1))
+* **claude-code:** sign in from the Session Capture chip, and show it from the start ([#300](https://github.com/dosu-ai/seshi/issues/300)) ([7fecf73](https://github.com/dosu-ai/seshi/commit/7fecf7347a6c9a070bad54c0b5d753ccb061e64e))
+* **cli:** let seshi tokens create take the sql scope ([#301](https://github.com/dosu-ai/seshi/issues/301)) ([2a9e551](https://github.com/dosu-ai/seshi/commit/2a9e55177cd5c1f922618581509d339e13172cda))
+* **config:** mask credentials written into URLs and repository lists ([#302](https://github.com/dosu-ai/seshi/issues/302)) ([0b0dfeb](https://github.com/dosu-ai/seshi/commit/0b0dfebaa1fb94c92a8750037bcae30a6707966d))
+* **doctor:** read a session's change entries by key, to the end of the feed ([#286](https://github.com/dosu-ai/seshi/issues/286)) ([d0bc48b](https://github.com/dosu-ai/seshi/commit/d0bc48b193f4e6650c659925c7d3ff552a771bde)), closes [#122](https://github.com/dosu-ai/seshi/issues/122)
+* **prices:** refresh model prices from Tokedex 4532d43 ([#306](https://github.com/dosu-ai/seshi/issues/306)) ([942abec](https://github.com/dosu-ai/seshi/commit/942abec9feec7f1aab40a34ce68f76ee48e99d95))
+* **sandbox:** stop demo.sh hanging on a leftover watchdog sleep ([#304](https://github.com/dosu-ai/seshi/issues/304)) ([4dc9a02](https://github.com/dosu-ai/seshi/commit/4dc9a0282e50314b5db9bd5d4cd34c6d5be0a5ef))
+* **search:** clear deleted text from the SQLite index's files ([#299](https://github.com/dosu-ai/seshi/issues/299)) ([625a032](https://github.com/dosu-ai/seshi/commit/625a032fe80658d5bae04f154cd4216b43820811))
+* **search:** keep a refused page's cursor until its sessions are planned again ([#285](https://github.com/dosu-ai/seshi/issues/285)) ([87a741c](https://github.com/dosu-ai/seshi/commit/87a741c3c0fb82eb858429d88babe2d243781cab)), closes [#125](https://github.com/dosu-ai/seshi/issues/125)
+* **search:** retry a failed LanceDB events optimize on time ([#305](https://github.com/dosu-ai/seshi/issues/305)) ([966d435](https://github.com/dosu-ai/seshi/commit/966d435f1d8c8228acb01ea2634b932563dad1a0)), closes [#123](https://github.com/dosu-ai/seshi/issues/123)
+* **store:** check sessions that have labels ([#296](https://github.com/dosu-ai/seshi/issues/296)) ([a1ff6b5](https://github.com/dosu-ai/seshi/commit/a1ff6b5c52e6dcf5ff5d7b56d7513992909e37ef))
+* **store:** say when an S3 refusal's missing-object check failed, and why ([#284](https://github.com/dosu-ai/seshi/issues/284)) ([3a47a36](https://github.com/dosu-ai/seshi/commit/3a47a36f286faa6899b3e10c2b35460198bbb421))
+
+
+### Features
+
+* **server:** let admins start rebuilds of stale sessions (capture.rebuilds = manual) ([#303](https://github.com/dosu-ai/seshi/issues/303)) ([574c7ec](https://github.com/dosu-ai/seshi/commit/574c7ecb29bc8511a4f2605c0c7d162935ac35ca))
+
 # [0.63.0](https://github.com/dosu-ai/seshi/compare/v0.62.0...v0.63.0) (2026-12-21)
 
 
