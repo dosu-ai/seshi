@@ -155,6 +155,9 @@ Send one more message, then run `seshi capture status` again. The session is now
 | No `cloud-setup.log` | Setup is still running, or failed | Wait three minutes, which is the longest it can take, and send the prompt again. If it is still missing, check the variables and start a new session. Setup runs only when a session starts |
 | `could not install` | The VM can't reach npm, and it has no Seshi of its own | Turn on **Allow package managers** in step 1 |
 | `could not sign in` | The host isn't allowed, or the network secret is missing or wrong | Check steps 1 and 2 |
+| The chip under the prompt says `sign in` | The same, or `CLOUD_SESHI_SERVER` isn't set | Click it. It tries to sign in again, and says what to fix if it can't |
+
+After you fix the allowed domains or the network secret, click the chip again in the same session. Once it signs in, whatever was waiting uploads.
 
 ## Sessions with several repositories
 

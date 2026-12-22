@@ -47,6 +47,8 @@ export class Machine {
   /** What commands asked to start detached (a hook starting the uploader): recorded, never
    * run. */
   readonly spawned: { words: string[]; self: boolean }[] = [];
+  /** The environment each of `spawned` was given, where the command chose one. */
+  readonly spawnedEnvs: (Record<string, string | undefined> | undefined)[] = [];
   /** Programs commands ran and waited for (a service manager): recorded, answered 0. */
   readonly executed: string[][] = [];
 
@@ -86,6 +88,7 @@ export class Machine {
       secrets: this.secrets,
       spawn: async (words, spawnOptions) => {
         this.spawned.push({ words, self: spawnOptions?.self === true });
+        this.spawnedEnvs.push(spawnOptions?.env);
       },
       exec: async (words) => {
         this.executed.push(words);

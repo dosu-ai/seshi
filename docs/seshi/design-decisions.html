@@ -1569,7 +1569,7 @@ pre.tree .d { color: var(--accent); font-weight: 500; }
           <dt>Detail</dt><dd><code>seshi statusline</code> reads local state and spool filenames, with no network call. States: capturing, off for this session, paused (until a time), excluded by a rule (and which level), uploads queued for at least five minutes, sign-in needed, upload failing. It prints <code>Session Capture ◉</code> or <code>Session Capture ⏸</code>, plus a short problem after a separator (<a href="#brand">B1.6</a>).</dd>
           <dt>Where it shows</dt><dd><ul>
             <li>Claude Code in a terminal: its <code>statusLine</code> command.</li>
-            <li>Claude desktop app (Code tab), which has no status line: a mod with a clickable <code>Session Capture ◉/⏸</code> chip in the footer, as in the Session Capture prototype (dosu-ai/dosu PR 13997). Clicking it sets the session toggle below.</li>
+            <li>Claude desktop app (Code tab), which has no status line: a mod with a clickable <code>Session Capture ◉/⏸</code> chip in the footer, as in the Session Capture prototype (dosu-ai/dosu PR 13997). Clicking it sets the session toggle below, or signs in (<code>seshi login</code>) while the chip says <code>sign in</code>.</li>
             <li>Cursor and Codex: <code>seshi capture status</code> and a first-run notice.</li>
           </ul></dd>
         </dl>

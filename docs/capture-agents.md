@@ -74,7 +74,7 @@ Devin, the grok CLI, Copilot, and the Grok Build editor can also run Claude Code
 
 Seshi also finds Claude Code when `claude` is on your `PATH`, even if you have never opened it.
 
-In the Claude desktop app's Code tab, a chip under the prompt shows capture and turns it on or off. The chip comes with the plugin, not with `seshi capture install`. Add it with `/plugin install seshi --marketplace dosu-ai/seshi` ([The desktop chip](../integrations/claude-code/plugin/README.md#the-desktop-chip)).
+In the Claude desktop app's Code tab, a chip under the prompt shows capture. Click it to turn capture on or off, or to sign in while it says `sign in`. The chip comes with the plugin, not with `seshi capture install`. Add it with `/plugin install seshi --marketplace dosu-ai/seshi` ([The desktop chip](../integrations/claude-code/plugin/README.md#the-desktop-chip)).
 
 For sessions on claude.ai/code, see [Claude Code cloud sessions](claude-code-cloud.md).
 

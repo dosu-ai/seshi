@@ -2,8 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readState } from "@seshi/capture";
-import { type Account, inspectAccount } from "../account/account";
-import { isLoopbackServer } from "../account/credential";
+import { type Account, inspectAccount, withoutLoopbackEnvTarget } from "../account/account";
 import { EXIT, type ExitCode } from "../cli/exit";
 import { failWith } from "../cli/failures";
 import { emit, fail, helpOrUsageError } from "../cli/output";
@@ -65,17 +64,6 @@ export type RealDestinationResult =
       protectedPaths: ProtectedPath[];
     }
   | { ok: false; error: unknown; message: string };
-
-function withoutLoopbackEnvTarget(
-  env: Record<string, string | undefined>,
-): Record<string, string | undefined> {
-  if (!env.SESHI_TOKEN?.trim() || !env.SESHI_SERVER?.trim()) return env;
-  if (!isLoopbackServer(env.SESHI_SERVER.trim())) return env;
-  const cleanEnv = { ...env };
-  delete cleanEnv.SESHI_SERVER;
-  delete cleanEnv.SESHI_TOKEN;
-  return cleanEnv;
-}
 
 export function resolveRealDestination(ctx: CommandContext): RealDestinationResult {
   try {

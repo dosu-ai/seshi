@@ -25,6 +25,6 @@ export async function startUploader(ctx: CommandContext, paths: CapturePaths): P
   if (ctx.env[NO_UPLOADER_ENV] === "1" || !ctx.spawn) return false;
   const { uploaderRunning } = await import("@seshi/capture/fast");
   if (uploaderRunning(paths)) return false;
-  await ctx.spawn(["daemon"], { self: true });
+  await ctx.spawn(["daemon"], { self: true, env: ctx.env });
   return true;
 }

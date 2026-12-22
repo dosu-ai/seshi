@@ -15,8 +15,10 @@ import {
   fallbackWarning,
   openAccount,
   serverOf,
+  withoutLoopbackEnvTarget,
 } from "../account/account";
 import { writeCliKeyIfValid } from "../account/cli-file";
+import { matchesLoopbackEnvTarget } from "../account/credential";
 import { githubDeviceFlow } from "../account/github";
 import type { LoginProfile } from "../account/logins";
 import {
@@ -34,6 +36,7 @@ import { CREDENTIAL_USAGE, emit, helpOrUsageError, takeJson } from "../cli/outpu
 import { printable, type Style, styleFor } from "../cli/style";
 import { isServerless } from "../serverless/settings";
 import { USER_AGENT } from "../user-agent";
+import { pathsOf, startUploader } from "./capture-host";
 import type { CommandContext } from "./index";
 
 const USAGE = `usage: seshi login [--server <url>] [--key <org key>|-] [--token <token>|-] [--user <name>]
@@ -285,6 +288,26 @@ export function summary(profile: LoginProfile, style: Style): string[] {
   return lines;
 }
 
+/** Send what waited for this sign-in now, not at the next hook: the status line stops asking for
+ * it, and the uploader starts if none runs. Not for a sign-in to the sandbox `seshi local env`
+ * points this shell at: what waits is for the person's own server, and the uploader must not
+ * take the sandbox from this environment either. */
+async function releaseUploads(ctx: CommandContext, server: string): Promise<void> {
+  if (matchesLoopbackEnvTarget(ctx.env, server)) return;
+  const { appendSpool, readState, updateState } = await import("@seshi/capture");
+  const { paths } = pathsOf(ctx);
+  try {
+    if (!readState(paths).problems?.sign_in) return;
+    await updateState(paths, (state) => {
+      delete state.problems?.sign_in;
+    });
+    appendSpool(paths, { v: 1, kind: "wake", at: new Date().toISOString() });
+    await startUploader({ ...ctx, env: withoutLoopbackEnvTarget(ctx.env) }, paths);
+  } catch {
+    // The sign-in stands: the next hook sends what waits, and says what is wrong here.
+  }
+}
+
 export async function run(ctx: CommandContext): Promise<number> {
   const { json, rest } = takeJson(ctx.argv);
   let values: Values;
@@ -465,6 +488,7 @@ export async function run(ctx: CommandContext): Promise<number> {
     if (values.user !== undefined && values.user !== account.cli.user) {
       writeCliKeyIfValid(account.cliFile, "user", values.user, ctx.env);
     }
+    await releaseUploads(ctx, server);
     const warning = fallbackWarning(account);
     if (warning) ctx.stderr(`seshi: warning: ${warning}`);
     emit(

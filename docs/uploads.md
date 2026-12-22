@@ -46,7 +46,7 @@ Some problems stop all uploads until someone fixes them. Your turns stay in the 
 
 | Message | Cause | Fix |
 | --- | --- | --- |
-| `sign in` | You aren't signed in, or the server refused your credentials | `seshi login --server <url>` |
+| `sign in` | You aren't signed in, or the server refused your credentials | `seshi login --server <url>`, or click the chip in the Claude desktop app |
 | `needs review key` | Serverless mode. Your team requires model review, and this machine has no key for the provider | `seshi review key set <provider>`. You can also export the provider's variable, such as `ANTHROPIC_API_KEY`, but an uploader that runs as a service won't see it |
 | `needs update` | Serverless mode. The bucket needs a newer Seshi | [Upgrade Seshi](install.md) |
 | `bad shared settings` | Serverless mode. The team's settings in the bucket aren't valid, and this machine has no earlier copy to use | Run `seshi doctor` to see the error. An admin fixes the settings with `seshi admin config pull` and `push` |
