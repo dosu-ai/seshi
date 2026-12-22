@@ -13,7 +13,10 @@ export interface CommandContext {
   noColor?: boolean;
   terminal?(): Promise<Terminal>;
   secrets?: SecretBackend;
-  spawn?(words: string[], options?: { self?: boolean }): Promise<void>;
+  spawn?(
+    words: string[],
+    options?: { self?: boolean; env?: Record<string, string | undefined> },
+  ): Promise<void>;
   exec?(words: string[]): Promise<{ code: number; output: string }>;
 }
 

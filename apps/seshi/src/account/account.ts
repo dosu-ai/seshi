@@ -53,6 +53,17 @@ export function hasLoopbackEnvTarget(env: Record<string, string | undefined>): b
   return Boolean(server && token && isLoopbackServer(server));
 }
 
+/** `env` without the local sandbox `seshi local env` points a shell at. */
+export function withoutLoopbackEnvTarget(
+  env: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  if (!hasLoopbackEnvTarget(env)) return env;
+  const cleanEnv = { ...env };
+  delete cleanEnv.SESHI_SERVER;
+  delete cleanEnv.SESHI_TOKEN;
+  return cleanEnv;
+}
+
 function explicitServerFlag(argv: readonly string[]): string | undefined {
   for (let i = 0; i < argv.length; i++) {
     const w = argv[i] ?? "";

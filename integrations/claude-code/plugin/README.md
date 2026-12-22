@@ -98,7 +98,7 @@ puts a chip in the prompt footer, beside the mode labels:
   prompt says what happened for five seconds.
 - `/session-capture on` and `off` set it, and `/session-capture` or `/session-capture status` says
   why it is as it is. The chip's module answers these itself, without a turn; `share`, `unshare`
-  and anything else go to the skill. The name is the skill's, so the module hooks its runs
+  and anything else go to the skill, as these do when the module can't find `seshi`. The name is the skill's, so the module hooks its runs
   (`seshi:session-capture`) and registers no command: Claude Code refuses a name a skill holds.
 
 The chip runs `seshi`. The desktop app does not always see your shell's `PATH`: when the chip says

@@ -139,6 +139,32 @@ describe("signing in through the IdP (X5.7)", () => {
     expect(machine.spawned).toEqual([{ words: ["daemon"], self: true }]);
   });
 
+  it("never sends what waited to the sandbox `seshi local env` points the shell at", async () => {
+    const paths = capturePaths({
+      env: machine.env,
+      home: machine.dir,
+      platform: process.platform,
+    });
+    await updateState(paths, (state) => {
+      state.problems = { sign_in: { message: "not signed in", at: "2026-12-01T00:00:00.000Z" } };
+    });
+    const env = { SESHI_SERVER: "http://127.0.0.1:9", SESHI_TOKEN: "sandbox" };
+    const signedIn = await machine.seshi(["login", "--server", server.url], { env });
+    expect(signedIn.code).toBe(0);
+    expect(machine.spawned).toEqual([{ words: ["daemon"], self: true }]);
+    expect(machine.spawnedEnvs[0]?.SESHI_SERVER).toBeUndefined();
+    expect(machine.spawnedEnvs[0]?.SESHI_TOKEN).toBeUndefined();
+    expect(machine.spawnedEnvs[0]?.HOME).toBe(machine.env.HOME);
+
+    // Signed in to the sandbox itself: what waits is not for it.
+    await updateState(paths, (state) => {
+      state.problems = { sign_in: { message: "not signed in", at: "2026-12-01T00:00:00.000Z" } };
+    });
+    const sandbox = { SESHI_SERVER: server.url, SESHI_TOKEN: "sandbox" };
+    expect((await machine.seshi(["login"], { env: sandbox })).code).toBe(0);
+    expect(machine.spawned).toHaveLength(1);
+  });
+
   it("signs in again on the same machine, replacing its device token", async () => {
     expect((await machine.seshi(["login", "--server", server.url])).code).toBe(0);
     idp.pendingPolls = 0;

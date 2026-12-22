@@ -15,6 +15,8 @@ const CLOUD_SETUP =
 const REFRESH_MS = 30_000;
 /** The problem `seshi statusline` names while uploads wait for a sign-in. */
 const SIGN_IN = "sign in";
+/** The problem shown when seshi could not be run at all. */
+const NOT_FOUND = "seshi not found";
 /** `/session-capture` as the engine names it: this plugin's own skill, or the one `seshi capture
  * install` wrote. A skill holds the name, so `$.command.register` refuses it. */
 const COMMANDS = ["seshi:session-capture", "session-capture"] as const;
@@ -140,7 +142,7 @@ async function refresh($: EngineInterface, program: string): Promise<Capture> {
   );
   let next: Capture;
   if (ran === undefined) {
-    next = { capturing: false, reason: "seshi was not found", problems: ["seshi not found"] };
+    next = { capturing: false, reason: "seshi was not found", problems: [NOT_FOUND] };
   } else {
     try {
       const said = JSON.parse(ran.stdout) as Partial<Capture>;
@@ -165,11 +167,12 @@ async function flash($: EngineInterface, text: string | Banner, ms = BANNER_MS):
   });
 }
 
+/** What happened, or undefined when seshi could not be run. */
 async function setCapture(
   $: EngineInterface,
   program: string,
   which: "on" | "off",
-): Promise<string> {
+): Promise<string | undefined> {
   const session_id = await $.session.id();
   const ran = await seshi($, program, [
     "capture",
@@ -182,8 +185,7 @@ async function setCapture(
   ]);
   if (ran === undefined) {
     await refresh($, program);
-    await flash($, `${NOT_CAPTURING} ${LABEL}: seshi was not found`);
-    return `${LABEL} could not change: seshi was not found. Set its full path in the seshi plugin's options.`;
+    return undefined;
   }
   if (ran.exitCode !== 0) {
     await flash($, `${NOT_CAPTURING} ${LABEL} could not change`);
@@ -324,6 +326,11 @@ function startTicking($: EngineInterface, program: string): void {
 /** A click does what the chip says needs doing: it signs in while uploads wait for that (paused
  * or not), opens the page again while a sign-in runs, and else turns capture off or on. */
 async function press($: EngineInterface, program: string): Promise<void> {
+  const notFound = () =>
+    flash(
+      $,
+      `${NOT_CAPTURING} ${LABEL}: seshi was not found. Set its full path in the seshi plugin's options.`,
+    );
   const now = (await read($, capture)) ?? (await refresh($, program));
   if (signingIn) {
     const url = (await read($, signInPage))?.url;
@@ -331,11 +338,18 @@ async function press($: EngineInterface, program: string): Promise<void> {
     return;
   }
   if (now.problems.includes(SIGN_IN)) {
+    // The person may have signed in elsewhere since the chip last asked. Then the chip now says
+    // so, and this click, meant as a sign-in, does not pause capture.
+    const { problems } = await refresh($, program);
+    if (problems.includes(NOT_FOUND)) return notFound();
+    // Another click may have started one meanwhile.
+    if (!problems.includes(SIGN_IN) || signingIn) return;
     // Not awaited: a sign-in lasts as long as the person takes.
     void signIn($, program);
     return;
   }
-  await setCapture($, program, now.capturing ? "off" : "on");
+  const said = await setCapture($, program, now.capturing ? "off" : "on");
+  if (said === undefined) await notFound();
 }
 
 export const register: Register = (on, options) => {
@@ -370,11 +384,18 @@ export const register: Register = (on, options) => {
     return done;
   });
 
-  // Answered here without a turn; anything else (share, unshare, a sentence) is the skill's.
+  // Answered here without a turn; anything else (share, unshare, a sentence) is the skill's. So
+  // are these where seshi cannot be run from here: the session's shell may still find it.
   on("command.run", { command: COMMANDS }, async ($, e, next) => {
     const arg = e.args.trim().toLowerCase();
-    if (arg === "on" || arg === "off") return { text: await setCapture($, program, arg) };
-    if (arg === "" || arg === "status") return { text: describe(await refresh($, program)) };
+    if (arg === "on" || arg === "off") {
+      const text = await setCapture($, program, arg);
+      return text === undefined ? next(e) : { text };
+    }
+    if (arg === "" || arg === "status") {
+      const now = await refresh($, program);
+      return now.problems.includes(NOT_FOUND) ? next(e) : { text: describe(now) };
+    }
     return next(e);
   });
 

@@ -207,7 +207,7 @@ test("the chip says ⏸ and what needs action when the session is not captured",
   await ui.unmount();
 });
 
-test("without seshi on the PATH the chip says so, and a toggle says how to fix it", async ($, on) => {
+test("without seshi on the PATH the chip says so, a click says how to fix it, and the skill gets the command", async ($, on) => {
   const world: World = { capturing: false, sent: false, problems: [], missing: true, calls: [] };
   seshi(on, world);
   await start($);
@@ -216,8 +216,16 @@ test("without seshi on the PATH the chip says so, and a toggle says how to fix i
     "Session Capture ⏸ · seshi not found",
   );
   await ui.unmount();
-  const answer = await typed($, "off");
-  expect(answer.text).toContain("seshi was not found");
+  const chip = await footer($, "desktop");
+  await chip.click();
+  await until(async () =>
+    (await chip.band()).text.endsWith("Set its full path in the seshi plugin's options."),
+  );
+  await chip.unmount();
+  // The session's shell may find a seshi that this module cannot.
+  for (const args of ["off", "on", "status", ""]) {
+    expect((await typed($, args)).text).toBe(`skill: ${args}`);
+  }
 });
 
 test("clicking the chip turns capture off, retracts, shows the banner for five seconds", async ($, on) => {
@@ -428,6 +436,20 @@ test("signed out, a click signs in, opens the page once, and never pauses captur
   }
 });
 
+test("signed in elsewhere since the chip last asked, a click starts no login and does not pause", async ($, on) => {
+  const world: World = { capturing: true, sent: true, problems: ["sign in"], calls: [] };
+  seshi(on, world);
+  await start($);
+  const ui = await footer($, "desktop");
+  expect(await ui.label()).toBe("Session Capture ◉ · sign in");
+  world.problems = [];
+  await ui.click();
+  await until(async () => (await ui.label()) === "Session Capture ◉");
+  expect(world.logins ?? 0).toBe(0);
+  expect(toggles(world)).toEqual([]);
+  await ui.unmount();
+});
+
 test("a sign-in that fails says why, and the chip can be clicked again", async ($, on) => {
   const world: World = { capturing: true, sent: true, problems: ["sign in"], calls: [] };
   const clock = seshi(on, world);
@@ -479,7 +501,7 @@ test("a server the chip cannot sign in to says what to run", async ($, on) => {
 
   world.missing = true;
   await ui.click();
-  await until(async () => (await ui.band()).text.endsWith("seshi login could not run"));
+  await until(async () => (await ui.label()) === "Session Capture ⏸ · seshi not found");
   expect(toggles(world)).toEqual([]);
   await ui.unmount();
 });
@@ -635,7 +657,7 @@ test("where a repository's cloud hooks capture the session, the chip runs their 
   await ui.click();
   await until(async () => (await ui.label()) === "Session Capture ◉");
   const theirs = `/root/.local/state/${folder}/npm/bin/seshi`;
-  expect(world.calls[0]).toEqual([
+  expect(world.calls.find((c) => c[1] === "login")).toEqual([
     theirs,
     "login",
     "--server",

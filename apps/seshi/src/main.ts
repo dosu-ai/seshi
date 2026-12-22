@@ -110,7 +110,7 @@ export async function main(argv: string[], options: MainOptions = {}): Promise<n
       options.spawn ??
       (async (words, spawnOptions) => {
         const { selfCommand, spawnDetached } = await import("./cli/spawn");
-        const env = options.env ?? process.env;
+        const env = spawnOptions?.env ?? options.env ?? process.env;
         // Seshi itself starts in the home folder, not the agent's repository: run from source,
         // bun would otherwise read that repository's bunfig.toml (and its preload).
         await spawnDetached(
