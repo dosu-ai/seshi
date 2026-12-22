@@ -63,7 +63,7 @@ In the image `.oss-scanner/Dockerfile` builds, in `/src`, as root. None of it ne
 
 ```sh
 bun run typecheck
-bun run test                                  # everything; several minutes on two CPUs
+bun run test                                  # everything; about 12 minutes on two CPUs
 bun run test packages/ts/auth tests/api       # some files or folders
 bun run test:sql-fuzz                         # SQL checks and views, on SQLite and DuckDB; a few minutes
 bun run scenarios:process                     # real server, uploader and hooks, killed midway; about 1 min
@@ -110,10 +110,17 @@ stored layout is in `spec/layout.md`. Sign-in through an identity provider and c
 network; `packages/ts/auth/src/*.test.ts` and `packages/ts/store/src/*.test.ts` use local stand-ins.
 
 Skipped here: tests against live S3, Azure and GCS buckets, tests that need a user other than root,
-Windows, macOS or PowerShell, and a test with a real agent. Two tests can fail without a bug: the
-one in `scripts/github-action/action.test.ts` that "can't copy the runner's config", when `/tmp` is on
-btrfs, and "answers a search when the index catches up between two polls" in
-`packages/ts/search/src/service.test.ts`, on a busy machine.
+Windows, macOS or PowerShell, and a test with a real agent.
+
+These can fail without a bug. The first depends on the file system, the others on timing, and pass
+alone or on an idle machine:
+
+- `scripts/github-action/action.test.ts`, "when it can't copy the runner's config at the end", when
+  `/tmp` is on btrfs
+- `packages/ts/search/src/service.test.ts`, "when the index catches up between two polls"
+- `packages/ts/search/sql/src/sql-hostile.test.ts`, "with several statements per worker"
+  (`sql_timeout`)
+- `scenarios:process`, `02-uploader-killed-after-commit.yaml`, on two CPUs
 
 A good report starts from one of the inputs above and shows the effect on a running server or CLI,
 or in a test. Say which credential the attacker holds and which settings differ from the defaults.
