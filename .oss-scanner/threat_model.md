@@ -137,9 +137,12 @@ Rate by what an attacker gains and what they must already hold.
   repository, a stored session, the shared `config/`.
 
 **High**
-- A valid credential going past its scope: a member reading another owner's `owner` sessions; a
-  device token reading anyone else's; a service token that writes, writing as another source; the
-  org key deleting a session, or changing one whose owner was verified.
+- A valid credential going past its scopes: a member reading another owner's `owner` sessions; a
+  write-only device or service token reading anyone else's; a service token that writes, writing as
+  another source; the org key deleting a session without its retraction secret, or changing one
+  whose owner was verified. Members reading each other's `org` sessions is ordinary sharing. That
+  includes the device token an invite gives on a server without an identity provider, which carries
+  `sessions:read` and `search`.
 - SQL that reaches rows, files or settings its caller may not, or that writes.
 - Raw text stored, logged or sent to a model without the redaction pass running on it, or a
   transcript that switches redaction off for other content.
