@@ -158,6 +158,7 @@ describe("the server's exclude list", () => {
     "https://github.com/acme/app.git",
     "https://github.com/@acme/app",
     "https://git.acme.com:8443/acme/app",
+    "https://git.acme.com:8443/@acme/app",
     "git@github.com:acme/app.git",
     "git@github.com/acme/app",
     "ssh://git@github.com/acme/app.git",
@@ -213,9 +214,11 @@ describe("the server's exclude list", () => {
       "https://seshi.acme.dev",
       "http://localhost:17200",
       "https://acme.com/users/alice@acme.com",
+      "https://acme.com:8443/users/alice@acme.com",
       "https://acme.com?as=alice@acme.com",
       "ssh://git@github.com/acme/app",
       "see https://acme.com or mail alice@acme.com",
+      "see http://localhost:17200 or mail alice@acme.com",
       "",
     ]) {
       expect(maskedUrls(text)).toBe(text);

@@ -222,7 +222,7 @@ function withoutUser(rest: string, kind: Location): string {
 
 /** A host that reads as one wherever it stands: an address, `localhost`, or a name with a dot. */
 const CLEAR_HOST = String.raw`(?:\[[\da-f:.]+\]|localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:[\w*-]+\.)+[a-z][a-z\d-]*)`;
-const ONLY_HOST = new RegExp(`^${CLEAR_HOST}$`, "i");
+const ONLY_HOST = new RegExp(`^${CLEAR_HOST}(?::\\d+)?$`, "i");
 const URL_HOST = new RegExp(`^${CLEAR_HOST}(?::\\d+)?(?=[/?#\\s]|$)`, "i");
 const SCP_HOST = new RegExp(`^${CLEAR_HOST}(?=[:/]|$)`, "i");
 const SHORT_HOST = /^[\w*.-]+(?::\d+)?(?=[/?#\s]|$)/;
