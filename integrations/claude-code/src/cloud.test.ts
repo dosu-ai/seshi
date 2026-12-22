@@ -203,6 +203,8 @@ describe("the script", () => {
   }
 
   it("gives every server URL a directory of its own", () => {
+    // As plugin/hooks/register.tsx (repositorySeshi) works it out; plugin/tests pins the same one.
+    expect(cloudFolder("https://repo.acme.com")).toBe("seshi-cloud-repo.acme.com-e8263b5baa25992f");
     const dirs = [
       "https://seshi.example.com/a/b",
       "https://seshi.example.com/a_b",

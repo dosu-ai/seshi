@@ -94,7 +94,8 @@ function repositoryCloudHooks(project: string): { server: string; folder: string
  * have signed in on this VM (their `signed-in` file): every other seshi leaves the session to
  * them, so it is uploaded once. Until then (hooks that managed settings keep from running, a
  * sign-in that failed), it is not theirs. Their own calls say so with `CLOUD_HOOKS_ENV`: a
- * `seshi` that runs their install (the session's PATH, through `CLAUDE_ENV_FILE`) is not them. */
+ * `seshi` that runs their install (the session's PATH, through `CLAUDE_ENV_FILE`) is not them.
+ * plugin/hooks/register.tsx (`repositorySeshi`) makes the same test. */
 function leftToRepository(host: CaptureHost): string | undefined {
   const project = host.env.CLAUDE_PROJECT_DIR;
   if (host.env.CLAUDE_CODE_REMOTE !== "true" || !project) return undefined;

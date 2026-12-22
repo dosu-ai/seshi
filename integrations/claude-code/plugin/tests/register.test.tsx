@@ -47,6 +47,14 @@ type World = {
   finish?: (exitCode: number, said?: string) => void;
   /** What `seshi login` says first; the device flow's prompt when left out. */
   prompt?: string[];
+  /** The session's environment: a laptop's, with nothing of a cloud VM, when left out. */
+  env?: Record<string, string>;
+  /** Files on the VM, by path. */
+  files?: Record<string, string>;
+  /** The environment each command line ran with, beside `calls`. */
+  envs?: (Record<string, string> | undefined)[];
+  /** How `seshi login --proxy-auth` ends. */
+  proxyLogin?: { exitCode: number; stderr: string };
 };
 
 const PAGE = "https://idp.test/activate";
@@ -82,6 +90,17 @@ function seshi(on: On, world: World) {
       runtimes: [],
     },
   }));
+  on("env.get", (_, e) => ({ value: world.env?.[e.name] }));
+  on("process.hookEnv", () => ({ value: { CLAUDE_PROJECT_DIR: "/repo" } }));
+  on("fs.read", (_, e) => {
+    const text = world.files?.[e.path];
+    if (text === undefined) throw new Error("ENOENT");
+    return { value: text };
+  });
+  on("fs.stat", (_, e) => {
+    if (world.files?.[e.path] === undefined) throw new Error("ENOENT");
+    return { value: { kind: "file", size: 0, mtimeMs: 0, isLink: false } };
+  });
   on("process.spawn", async function* (_, e) {
     world.calls.push([...e.argv]);
     if (world.missing) throw new Error("spawn seshi ENOENT");
@@ -98,7 +117,15 @@ function seshi(on: On, world: World) {
     const argv = [...e.argv];
     world.calls.push(argv);
     if (world.missing) throw new Error("spawn seshi ENOENT");
+    world.envs?.push(e.init?.env);
     const [, sub, which] = argv;
+    if (sub === "login") {
+      const { exitCode, stderr } = world.proxyLogin ?? { exitCode: 0, stderr: "" };
+      if (exitCode === 0) world.problems = [];
+      return {
+        value: { exitCode, stdout: "", stderr, isStdoutTruncated: false, isStderrTruncated: false },
+      };
+    }
     if (sub === "statusline") {
       const capturing = world.capturing && world.excluded === undefined;
       const reason = world.excluded ?? (capturing ? "captured" : "turned off for this session");
@@ -489,5 +516,140 @@ test("paused and signed out, a click signs in and leaves the pause; the command 
   expect((await typed($, "on")).text).toBe("Session Capture is now ON.");
   expect((await typed($, "off")).text).toContain("Session Capture is now OFF.");
   world.finish?.(0);
+  await ui.unmount();
+});
+
+const CLOUD = {
+  CLAUDE_CODE_REMOTE: "true",
+  CLOUD_SESHI_SERVER: "https://seshi.acme.com",
+  HOME: "/root",
+};
+const SETUP =
+  "https://github.com/dosu-ai/seshi/blob/main/docs/claude-code-cloud.md#prepare-each-cloud-environment";
+
+test("in a cloud session a click signs in through the environment's proxy, with no page", async ($, on) => {
+  const world: World = {
+    capturing: true,
+    sent: true,
+    problems: ["sign in"],
+    env: CLOUD,
+    calls: [],
+  };
+  seshi(on, world);
+  await start($);
+  const ui = await footer($, "desktop");
+  await ui.click();
+  await until(async () => (await ui.label()) === "Session Capture ◉");
+  expect(world.calls).toContainEqual([
+    "seshi",
+    "login",
+    "--server",
+    "https://seshi.acme.com",
+    "--proxy-auth",
+  ]);
+  expect(await ui.band()).toEqual({ href: undefined, text: "Session Capture: signed in" });
+  expect(opened(world)).toEqual([]);
+  expect(world.logins).toBeUndefined();
+  expect(toggles(world)).toEqual([]);
+  await ui.unmount();
+});
+
+test("a cloud sign-in that fails says why, with the setup page, for a minute", async ($, on) => {
+  const world: World = {
+    capturing: true,
+    sent: true,
+    problems: ["sign in"],
+    env: CLOUD,
+    calls: [],
+  };
+  const clock = seshi(on, world);
+  await start($);
+  const ui = await footer($, "desktop");
+  const cases = [
+    [
+      "seshi: https://seshi.acme.com got no credential it accepts: does the network's proxy add a token for its host?\n",
+      "Session Capture: not signed in: https://seshi.acme.com does not accept this environment's network secret (missing or wrong)",
+    ],
+    [
+      "seshi: not allowed: HTTP 403\n",
+      "Session Capture: not signed in: not allowed: HTTP 403. Is https://seshi.acme.com an allowed domain?",
+    ],
+  ] as const;
+  for (const [stderr, text] of cases) {
+    world.proxyLogin = { exitCode: 5, stderr };
+    await ui.click();
+    await until(async () => (await ui.band()).text !== "");
+    expect(await ui.band()).toEqual({ href: SETUP, text });
+    await until(async () => (await ui.label()) === "Session Capture ◉ · sign in");
+    await clock.advance(59_000);
+    expect((await ui.band()).href).toBe(SETUP);
+    await clock.advance(1_000);
+    expect((await ui.band()).text).toBe("");
+  }
+  expect(toggles(world)).toEqual([]);
+  await ui.unmount();
+});
+
+test("a cloud session with no server set starts no login, and says so", async ($, on) => {
+  const world: World = {
+    capturing: true,
+    sent: true,
+    problems: ["sign in"],
+    env: { CLAUDE_CODE_REMOTE: "true", HOME: "/root" },
+    calls: [],
+  };
+  seshi(on, world);
+  await start($);
+  const ui = await footer($, "desktop");
+  await ui.click();
+  await until(async () => (await ui.band()).text !== "");
+  expect(await ui.band()).toEqual({
+    href: SETUP,
+    text: "Session Capture: not signed in: CLOUD_SESHI_SERVER is not set, so there is no server to sign in to",
+  });
+  expect(world.calls.filter((c) => c[1] === "login")).toEqual([]);
+  await ui.unmount();
+});
+
+test("where a repository's cloud hooks capture the session, the chip runs their seshi", async ($, on) => {
+  // `cloudFolder("https://repo.acme.com")`, which src/cloud.test.ts pins.
+  const folder = "seshi-cloud-repo.acme.com-e8263b5baa25992f";
+  const world: World = {
+    capturing: true,
+    sent: true,
+    problems: ["sign in"],
+    env: CLOUD,
+    files: { "/repo/.claude/seshi-cloud.sh": "#!/bin/sh\nserver='https://repo.acme.com'\n" },
+    calls: [],
+    envs: [],
+  };
+  const clock = seshi(on, world);
+  await start($);
+  // Until those hooks have signed in, the plugin's own capture the session.
+  expect(world.calls[0]?.[0]).toBe("seshi");
+  world.files = { ...world.files, [`/root/.local/state/${folder}/signed-in`]: "" };
+  await clock.advance(30_000);
+  Object.assign(world, { calls: [], envs: [] });
+
+  const ui = await footer($, "desktop");
+  await ui.click();
+  await until(async () => (await ui.label()) === "Session Capture ◉");
+  const theirs = `/root/.local/state/${folder}/npm/bin/seshi`;
+  expect(world.calls[0]).toEqual([
+    theirs,
+    "login",
+    "--server",
+    "https://repo.acme.com",
+    "--proxy-auth",
+  ]);
+  expect((await typed($, "off")).text).toContain("Session Capture is now OFF.");
+  expect(world.calls.map((c) => c[0]).filter((program) => program !== theirs)).toEqual([]);
+  for (const env of world.envs ?? []) {
+    expect(env).toEqual({
+      SESHI_SERVER: "https://repo.acme.com",
+      XDG_CONFIG_HOME: `/root/.config/${folder}`,
+      XDG_STATE_HOME: `/root/.local/state/${folder}`,
+    });
+  }
   await ui.unmount();
 });

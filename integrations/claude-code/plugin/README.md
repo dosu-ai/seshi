@@ -86,6 +86,13 @@ puts a chip in the prompt footer, beside the mode labels:
   runs out, the line says why and the chip says `sign in` again. Where no browser opens (a remote
   or headless session), use the link. A server that takes only the org key needs `seshi login` in
   a terminal. To pause while signed out, use `/session-capture off`.
+- In a cloud session (`CLAUDE_CODE_REMOTE=true`), that click signs in as `hooks/capture.sh` does:
+  `seshi login --server "$CLOUD_SESHI_SERVER" --proxy-auth`, with no page to open. It works once
+  the environment's allowed domain and network secret are right, even if they were fixed after the
+  session started. Until then a line above the prompt says for a minute what is wrong, or that no
+  `CLOUD_SESHI_SERVER` is set, and links to the setup guide.
+- Where a repository's own cloud hooks have signed in, they capture the session, so the chip, its
+  clicks and `/session-capture on|off|status` all run their seshi, with its server and folders.
 - Otherwise, clicking it turns capture off or on for this session: `seshi capture off|on --session <id>`,
   as the `/session-capture` skill does. Turning it off retracts what was uploaded (F9.7). A line above the
   prompt says what happened for five seconds.

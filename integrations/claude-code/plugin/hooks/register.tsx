@@ -1,13 +1,17 @@
 import type { EngineInterface, Register } from "claude-code";
 import { atom, read, update } from "claude-code";
 
-import type { Capture, CaptureShape } from "../types";
+import type { Banner, Capture, CaptureShape } from "../types";
 
 const LABEL = "Session Capture";
 const CAPTURING = "◉";
 const NOT_CAPTURING = "⏸";
 const BANNER_MS = 5_000;
 const SIGN_IN_FAILED_MS = 20_000;
+/** Longer where the line has a page to open. */
+const CLOUD_FAILED_MS = 60_000;
+const CLOUD_SETUP =
+  "https://github.com/dosu-ai/seshi/blob/main/docs/claude-code-cloud.md#prepare-each-cloud-environment";
 const REFRESH_MS = 30_000;
 /** The problem `seshi statusline` names while uploads wait for a sign-in. */
 const SIGN_IN = "sign in";
@@ -27,7 +31,56 @@ let tick: { cancel(): void } | undefined;
 /** Whether this module's `seshi login` runs: a reload ends the child and starts this over. */
 let signingIn = false;
 
+/** The seshi that captures this session: how to run it, and in a cloud session the server it
+ * signs in to with the token the environment's proxy adds. */
+type Seshi = {
+  program: string;
+  env?: Record<string, string>;
+  isCloud?: true;
+  server?: string;
+};
+
 type Ran = { exitCode: number; stdout: string; stderr: string };
+
+/** A repository's own cloud hooks (`.claude/seshi-cloud.sh`), once they have signed in: they
+ * capture the session, with a seshi and folders of their own, and the plugin's hooks leave it to
+ * them. The same test as `leftToRepository` in ../../src/capture.ts. */
+async function repositorySeshi($: EngineInterface): Promise<Seshi | undefined> {
+  try {
+    const { CLAUDE_PROJECT_DIR } = await $.process.hookEnv();
+    const script = await $.fs.read(`${CLAUDE_PROJECT_DIR}/.claude/seshi-cloud.sh`);
+    const server = /^server='([^']+)'$/m.exec(script)?.[1];
+    if (!server) return undefined;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(server));
+    const key = [...new Uint8Array(digest)]
+      .slice(0, 8)
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+    const host = new URL(server).hostname.replace(/[^A-Za-z0-9.-]/g, "_");
+    const home = await $.env.get("HOME");
+    const state = `${home}/.local/state/seshi-cloud-${host}-${key}`;
+    // Rejects until they have signed in.
+    await $.fs.stat(`${state}/signed-in`);
+    return {
+      program: `${state}/npm/bin/seshi`,
+      env: {
+        SESHI_SERVER: server,
+        XDG_CONFIG_HOME: `${home}/.config/seshi-cloud-${host}-${key}`,
+        XDG_STATE_HOME: state,
+      },
+      isCloud: true,
+      server,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function seshiHere($: EngineInterface, program: string): Promise<Seshi> {
+  if ((await $.env.get("CLAUDE_CODE_REMOTE")) !== "true") return { program };
+  const server = await $.env.get("CLOUD_SESHI_SERVER");
+  return (await repositorySeshi($)) ?? { program, isCloud: true, ...(server ? { server } : {}) };
+}
 
 async function seshi(
   $: EngineInterface,
@@ -36,8 +89,10 @@ async function seshi(
   stdin?: string,
 ): Promise<Ran | undefined> {
   try {
-    return await $.process.run([program, ...args], {
+    const here = await seshiHere($, program);
+    return await $.process.run([here.program, ...args], {
       timeoutMs: 15_000,
+      ...(here.env ? { env: here.env } : {}),
       ...(stdin === undefined ? {} : { stdin }),
     });
   } catch {
@@ -102,7 +157,7 @@ async function refresh($: EngineInterface, program: string): Promise<Capture> {
   return next;
 }
 
-async function flash($: EngineInterface, text: string, ms = BANNER_MS): Promise<void> {
+async function flash($: EngineInterface, text: string | Banner, ms = BANNER_MS): Promise<void> {
   await update($, banner, () => text);
   hide?.cancel();
   hide = $.clock.after(ms, () => {
@@ -187,6 +242,19 @@ async function openPage($: EngineInterface, url: string): Promise<void> {
   } catch {}
 }
 
+/** Sign in as the cloud setup (capture.sh) does, never as a person: the environment's proxy sends
+ * its own token whatever seshi holds. Why it failed, or undefined once signed in. */
+async function cloudLogin($: EngineInterface, here: Seshi): Promise<string | undefined> {
+  if (!here.server) return "CLOUD_SESHI_SERVER is not set, so there is no server to sign in to";
+  const ran = await seshi($, here.program, ["login", "--server", here.server, "--proxy-auth"]);
+  if (ran === undefined) return "seshi login did not finish";
+  if (ran.exitCode === 0) return undefined;
+  const why = failure(ran).replace(/^seshi: /, "");
+  return why.includes("got no credential it accepts")
+    ? `${here.server} does not accept this environment's network secret (missing or wrong)`
+    : `${why}. Is ${here.server} an allowed domain?`;
+}
+
 /** Run `seshi login` to its end. Why it failed, or undefined once signed in. */
 async function login($: EngineInterface, program: string): Promise<string | undefined> {
   let said = "";
@@ -215,10 +283,16 @@ async function signIn($: EngineInterface, program: string): Promise<void> {
     await update($, signInPage, () => ({}));
     // Why the last one failed would cover this one's page and code.
     await update($, banner, () => null);
-    const failed = await login($, program);
+    const here = await seshiHere($, program);
+    const failed = await (here.isCloud ? cloudLogin($, here) : login($, program));
     await refresh($, program);
-    if (failed === undefined) await flash($, `${LABEL}: signed in`);
-    else await flash($, `${LABEL}: not signed in: ${failed}`, SIGN_IN_FAILED_MS);
+    if (failed === undefined) {
+      await flash($, `${LABEL}: signed in`);
+      return;
+    }
+    const text = `${LABEL}: not signed in: ${failed}`;
+    if (here.isCloud) await flash($, { text, href: CLOUD_SETUP }, CLOUD_FAILED_MS);
+    else await flash($, text, SIGN_IN_FAILED_MS);
   } finally {
     signingIn = false;
     await update($, signInPage, () => null);
@@ -325,11 +399,11 @@ export const register: Register = (on, options) => {
   });
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
-    const text = await read($, banner);
+    const said = await read($, banner);
     const page = await read($, signInPage);
-    if ((text === null && !page?.url) || e.props.hasSurvey) return next(e);
+    if ((said === null && !page?.url) || e.props.hasSurvey) return next(e);
     const { Box, Link, Text } = $.ui.resolve(e);
-    if (text === null && page?.url) {
+    if (said === null && page?.url) {
       return (
         <Box key="seshi-sign-in" flexDirection="row" gap={1}>
           <Text dimColor>To sign in, open</Text>
@@ -338,9 +412,11 @@ export const register: Register = (on, options) => {
         </Box>
       );
     }
+    const [text, href] = typeof said === "string" ? [said] : [said?.text, said?.href];
     return (
-      <Box key="seshi-banner">
+      <Box key="seshi-banner" flexDirection="row" flexWrap="wrap" gap={1}>
         <Text dimColor>{text}</Text>
+        {href ? <Link href={href} label="Cloud setup" /> : null}
       </Box>
     );
   });
