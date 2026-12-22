@@ -42,6 +42,7 @@ export {
   excludingEntry,
   globSource,
   isFolderEntry,
+  maskedEntry,
   normalizeRemote,
   type RepoExcludes,
   readExcludeEntry,

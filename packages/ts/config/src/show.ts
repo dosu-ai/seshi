@@ -1,3 +1,4 @@
+import { maskedEntry, maskedUrls } from "@seshi/model/exclude";
 import type { Loaded } from "./load";
 import { formatPath, type Origin, type PathSegment } from "./origins";
 import { describeSecret, Secret } from "./secret";
@@ -11,11 +12,26 @@ export interface ConfigEntry {
   origin: Origin;
 }
 
-function display(value: unknown, node: JsonSchema | undefined): unknown {
+/** The lists of repositories, which may be written without a scheme (`token@github.com/acme`). */
+const REPOSITORIES = new Set([
+  "capture.remotes",
+  "capture.exclude",
+  "capture.redact_tool_calls",
+  "review.policies.repos",
+]);
+
+/** A value as shown: a secret as where it comes from, a URL or a repository without the
+ * credential written into it, a duration or a size in units. */
+function display(value: unknown, path: PathSegment[], node: JsonSchema | undefined): unknown {
   if (value instanceof Secret) {
     const where = describeSecret(value);
     return where === "literal" ? "<secret>" : `<secret: ${where.replace(/^from /, "")}>`;
   }
+  if (typeof value === "string") {
+    const setting = path.filter((segment) => typeof segment === "string").join(".");
+    return REPOSITORIES.has(setting) ? maskedEntry(value) : maskedUrls(value);
+  }
+  if (Array.isArray(value)) return value.map((item) => display(item, path, undefined));
   if (typeof value === "number") {
     const format = formatOf(node);
     if (format === "duration") return formatDuration(value);
@@ -48,7 +64,7 @@ export function configEntries<T>(loaded: Loaded<T>): ConfigEntry[] {
     entries.push({
       path,
       name: formatPath(path, idAt),
-      value: display(value, nodeAt(loaded.shape, root, path)),
+      value: display(value, path, nodeAt(loaded.shape, root, path)),
       origin: loaded.origins.get(path),
     });
   };

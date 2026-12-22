@@ -247,6 +247,47 @@ describe("seshi config show", () => {
     expect(out).toContain('capture.paths[0].path = "~/clients/acme"');
     expect(out).not.toContain("store.url");
   });
+
+  it("masks a credential written into a URL or a repository, however it is printed", async () => {
+    const path = file(
+      "config.toml",
+      `server = "https://bot:SECRET@seshi.acme.dev"
+[capture]
+remotes = ["https://bot:SECRET@github.com/acme", "SECRET@github.com/acme/app", "github.com/open/*"]
+exclude = ["https://bot:SEC/RET@github.com/acme/payroll"]
+redact_tool_calls = ["https://bot:SECRET@github.com/acme/research"]
+[labels]
+wiki = "https://bot:SECRET@wiki.acme.dev"
+contact = "alice@acme.dev"
+`,
+    );
+    const shown = {
+      server: "https://***@seshi.acme.dev",
+      "capture.remotes": [
+        "https://***@github.com/acme",
+        "***@github.com/acme/app",
+        "github.com/open/*",
+      ],
+      "capture.exclude": ["https://***@github.com/acme/payroll"],
+      "capture.redact_tool_calls": ["https://***@github.com/acme/research"],
+      "labels.wiki": "https://***@wiki.acme.dev",
+      "labels.contact": "alice@acme.dev",
+    };
+    for (const flags of [[], ["--origin"], ["--json"], ["--json", "--origin"]]) {
+      const { code, out } = await seshi(["config", "show", "--cli", "--config", path, ...flags]);
+      expect(code).toBe(0);
+      expect(out).not.toMatch(/SEC|RET/);
+      if (flags.includes("--json")) continue;
+      for (const [name, value] of Object.entries(shown)) {
+        expect(out).toContain(`${name} = ${JSON.stringify(value)}`);
+      }
+    }
+    const nested = JSON.parse(
+      (await seshi(["config", "show", "--cli", "--config", path, "--json"])).out,
+    );
+    expect(nested.server).toBe(shown.server);
+    expect(nested.capture.remotes).toEqual(shown["capture.remotes"]);
+  });
 });
 
 describe("seshi config", () => {

@@ -151,7 +151,7 @@ The endpoints that change config, sources, or review keys work only when `server
 | `GET /join` | The page an invite link opens | No |
 | `GET /v1/me` | Who you are, and what you can do | Yes |
 | `GET /v1/redaction/rules` | Your organization's redaction rules, so that a client can redact before it uploads | Yes |
-| `GET /v1/capture/rules` | Your organization's exclude and tool-call lists | Yes |
+| `GET /v1/capture/rules` | Your organization's exclude and tool-call lists, with credentials before a host masked as `***` (query parameters are not masked) | Yes |
 
 The two rules endpoints support `ETag` and `If-None-Match`.
 

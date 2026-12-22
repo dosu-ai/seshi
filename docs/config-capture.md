@@ -73,6 +73,7 @@ Both lists take the same entries, and so do `capture.exclude` and `capture.redac
 - **A repository matches by its git remotes.** One match is enough. You can also paste a remote's URL.
 - **Empty entries,** and entries that start with `#`, are skipped.
 - **An entry that could never match is an error.** Seshi refuses a URL with a password in it, a repository name with a space, and control characters. The message hides the password. On reload, the list you had stays in effect. The exception is `capture.redact_tool_calls` in the CLI config, which Seshi doesn't check.
+- **Don't put a password or token in an entry.** Two kinds load even though they may hold one: a URL whose password contains a `/`, and a repository with only a user in front, such as `name@github.com/acme/app`. `seshi config check` warns about both in the server's lists. Every signed-in member's laptop can read those lists, so the server masks a credential before a host before it sends an entry; credentials in URL query parameters (such as `?token=…`) are not masked and remain as written.
 
 <details>
 <summary>How Seshi matches remotes, links, and worktrees</summary>

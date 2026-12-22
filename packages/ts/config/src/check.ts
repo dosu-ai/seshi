@@ -1,3 +1,4 @@
+import { maskedEntry, maskedUrls } from "@seshi/model/exclude";
 import { insecureRemoteUrl } from "./server/common";
 import {
   DEFAULT_MAX_INPUT_CHARS,
@@ -65,6 +66,16 @@ export function checkServerConfig(config: ServerConfig): CheckReport {
     );
   }
 
+  for (const list of ["exclude", "redact_tool_calls"] as const) {
+    config.capture[list].forEach((entry, i) => {
+      const masked = maskedEntry(entry);
+      if (masked === entry.trim()) return;
+      warnings.push(
+        `capture.${list}[${i}] has a user or a credential before its host: write host/owner/name, and change the credential if it was one`,
+      );
+    });
+  }
+
   for (const policy of config.review.policies) {
     const steps = resolveSteps(policy);
     if (
@@ -77,10 +88,11 @@ export function checkServerConfig(config: ServerConfig): CheckReport {
     }
     for (const step of ["decision", "redactor"] as const) {
       const model = steps[step];
-      const where = model.base_url ? ` at ${model.base_url}` : "";
+      const url = maskedUrls(model.base_url ?? "");
+      const where = url ? ` at ${url}` : "";
       if (model.api_key !== undefined && model.base_url && insecureRemoteUrl(model.base_url)) {
         warnings.push(
-          `review policy '${policy.id}' ${step} sends its api_key and session records unencrypted to ${model.base_url}: use https://, or a model on this machine`,
+          `review policy '${policy.id}' ${step} sends its api_key and session records unencrypted to ${url}: use https://, or a model on this machine`,
         );
       }
       notices.push(
