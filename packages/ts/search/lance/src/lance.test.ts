@@ -1475,8 +1475,8 @@ describe("LanceIndex", () => {
   });
 
   /** Makes every `optimize()` of `events` throw until `heal()`, and records each table's
-   * `optimize()` by name, the ones that threw too. */
-  async function failingEvents(gen: string) {
+   * `optimize()` by name, the ones that threw too. One of `sessions` takes `sessionsMs`. */
+  async function failingEvents(gen: string, sessionsMs = 0) {
     const db = await connect(join(uri, gen));
     const events = await db.openTable("events");
     const proto = Object.getPrototypeOf(events);
@@ -1488,6 +1488,7 @@ describe("LanceIndex", () => {
       options,
     ) {
       tried.push(this.name ?? "");
+      if (this.name === "sessions") clock += sessionsMs;
       if (failing && this.name === "events") throw new Error("bucket unreachable");
       return original.call(this, options);
     });
@@ -1557,6 +1558,177 @@ describe("LanceIndex", () => {
         await index.maintain(signal);
         expect(fails.tried).toHaveLength(before);
         expect(await names(index, "three")).toEqual(["s3"]);
+      } finally {
+        fails.restore();
+      }
+    },
+  );
+
+  it("indexes on the first pass after a restart the rows a failed optimize left, once a search cannot scan them", async () => {
+    const signal = new AbortController().signal;
+    const options = { optimizeRows: 3, scanRows: 1, optimizeCommits: 100 };
+    const { index, gen } = await caughtUp(options);
+    const fails = await failingEvents(gen);
+    try {
+      await commit(index, [replace(2, ["two"]), replace(3, ["three"]), replace(4, ["four"])]);
+      await index.afterCommit?.(signal);
+      expect(fails.tried).toEqual(["events"]);
+      // Two rows are left: too few to start a compaction, and more than a search scans.
+      await commit(index, [], [{ archive: H(4), read_at: 9, scrub: false }]);
+      expect(await unindexedEvents(gen)).toBe(2);
+      for (const open of opened.splice(0)) await open.close();
+      fails.heal();
+
+      // The new worker does not know of the failure, and does not wait for the hour.
+      const worker = await open({ optimizeEvery: 60 * 60_000, ...options });
+      clock += 1_000;
+      await worker.maintain(signal);
+      expect(await unindexedEvents(gen)).toBe(0);
+      expect(fails.tried).toEqual(["events", "events"]);
+      // Only its first count is held to what a search scans. Later rows wait for optimizeRows.
+      await commit(worker, [replace(5, ["five"]), replace(6, ["six"])]);
+      await worker.maintain(signal);
+      expect(await unindexedEvents(gen)).toBe(2);
+      expect(fails.tried).toHaveLength(2);
+    } finally {
+      fails.restore();
+    }
+  });
+
+  it("retries on the first pass after a restart an optimize that made no headway", async () => {
+    const signal = new AbortController().signal;
+    // Three rows LanceDB leaves out of `text_idx` on every optimize, and a search scans one.
+    const gen = await indexedWithUnindexed(3);
+    breakTextIndex(gen, "covering");
+    const options = {
+      optimizeEvery: 60 * 60_000,
+      optimizeCommits: 100,
+      optimizeRows: 10,
+      scanRows: 1,
+    };
+    const first = await open(options);
+    clock += 60 * 60_000;
+    // The hourly compaction leaves every table at its baseline, and the rows outside the index.
+    await first.maintain(signal);
+    for (const open of opened.splice(0)) await open.close();
+    const worker = await open(options);
+    const spy = await optimizes(gen);
+    try {
+      await worker.maintain(signal);
+      expect(spy.all().filter((name) => name !== "meta")).toEqual(["events"]);
+      // It made no headway either, so the next one waits a minute.
+      await worker.maintain(signal);
+      expect(spy.events()).toBe(1);
+      clock += 60_000;
+      await worker.maintain(signal);
+      expect(spy.events()).toBe(2);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it.each(["between pages", "at a pass's end"])(
+    "runs a due retry %s though the reads of the index keep failing",
+    async (when) => {
+      const signal = new AbortController().signal;
+      const { index, gen } = await caughtUp({ optimizeRows: 2 });
+      const fails = await failingEvents(gen);
+      const run = async () =>
+        when === "between pages" ? index.afterCommit?.(signal) : index.maintain(signal);
+      try {
+        await commit(index, [replace(2, ["one", "two"])]);
+        await index.afterCommit?.(signal);
+        expect(fails.tried).toEqual(["events"]);
+        fails.heal();
+        const failStats = await statsHook(gen, async () => {
+          throw new Error("stats unavailable");
+        });
+        try {
+          clock += 59_999;
+          await run();
+          expect(fails.tried).toEqual(["events"]);
+          clock += 1;
+          await run();
+          expect(fails.tried).toEqual(["events", "events"]);
+          // It went through, so nothing waits on another, however long the reads fail.
+          for (let i = 0; i < 20; i++) {
+            clock += 60_000;
+            await run();
+          }
+          expect(fails.tried).toEqual(["events", "events"]);
+        } finally {
+          failStats();
+        }
+        expect(await unindexedEvents(gen)).toBe(0);
+      } finally {
+        fails.restore();
+      }
+    },
+  );
+
+  it("keeps a retry's deadline when another table's compaction takes long meanwhile", async () => {
+    const signal = new AbortController().signal;
+    const { index, logs, gen } = await caughtUp({ optimizeRows: 2, optimizeCommits: 4 });
+    const fails = await failingEvents(gen, 40_000);
+    try {
+      await commit(index, [replace(2, ["one", "two"])]);
+      await index.afterCommit?.(signal);
+      const failedAt = clock;
+      await commit(index, [replace(3, ["three"])]);
+      clock += 1_000;
+      await index.maintain(signal);
+      expect(logs.info.at(-1)).toMatch(/trigger=commits .* deferred=events$/);
+      expect(clock - failedAt).toBe(41_000);
+      fails.heal();
+      clock = failedAt + 59_999;
+      await index.maintain(signal);
+      expect(await unindexedEvents(gen)).toBe(3);
+      clock += 1;
+      await index.maintain(signal);
+      expect(await unindexedEvents(gen)).toBe(0);
+    } finally {
+      fails.restore();
+    }
+  });
+
+  it.each(["commits", "time"])(
+    "waits for the retry after events throws in a compaction by %s, and compacts the other tables meanwhile",
+    async (trigger) => {
+      const signal = new AbortController().signal;
+      const { index, logs, gen } = await caughtUp({
+        optimizeCommits: trigger === "commits" ? 4 : 100,
+      });
+      if (trigger === "time") clock += 60 * 60_000;
+      const fails = await failingEvents(gen);
+      const tried = () => fails.tried.filter((name) => name === "events").length;
+      try {
+        await commit(index, [replace(2, ["two"])]);
+        await commit(index, [replace(3, ["three"])]);
+        await expect(index.maintain(signal)).rejects.toThrow("bucket unreachable");
+        expect(fails.tried).toEqual(["events"]);
+        // A light stream: a page every 15 s. The next pass compacts the other tables.
+        for (let n = 4; n <= 6; n++) {
+          clock += 15_000;
+          await commit(index, [replace(n, [`page ${n}`])]);
+          await index.maintain(signal);
+        }
+        expect(tried()).toBe(1);
+        expect(fails.tried).toContain("sessions");
+        expect(logs.info).toContainEqual(
+          expect.stringMatching(new RegExp(`trigger=${trigger} .* deferred=events$`)),
+        );
+        // The retry a minute after the failure throws too, and the next waits two minutes.
+        clock += 15_000;
+        await expect(index.maintain(signal)).rejects.toThrow("bucket unreachable");
+        expect(tried()).toBe(2);
+        fails.heal();
+        clock += 119_999;
+        await index.maintain(signal);
+        expect(tried()).toBe(2);
+        clock += 1;
+        await index.maintain(signal);
+        expect(tried()).toBe(3);
+        expect(await unindexedEvents(gen)).toBe(0);
       } finally {
         fails.restore();
       }
@@ -4237,6 +4409,28 @@ describe("LanceIndex", () => {
     return { ...fresh, gen: race.gen };
   }
 
+  /** Makes every `optimize()` of `sessions` throw, and counts them. */
+  async function failingSessions(gen: string) {
+    const db = await connect(join(uri, gen));
+    const events = await db.openTable("events");
+    const proto = Object.getPrototypeOf(events);
+    const optimize = proto.optimize;
+    let tried = 0;
+    const spy = vi.spyOn(proto, "optimize").mockImplementation(async function (
+      this: { name?: string },
+      options,
+    ) {
+      if (this.name === "sessions") {
+        tried += 1;
+        throw new Error("sessions failure");
+      }
+      return optimize.call(this, options);
+    });
+    events.close();
+    db.close();
+    return { tried: () => tried, restore: () => spy.mockRestore() };
+  }
+
   it.each(["error", "abort"] as const)(
     "keeps the hourly read due when the compaction it called for stops on an %s",
     async (mode) => {
@@ -4281,13 +4475,24 @@ describe("LanceIndex", () => {
           expect(logs.warn.some((l) => l.includes("aborted=true"))).toBe(true);
         }
         expect(await unindexedEvents(gen)).toBe(1);
-        // The next pass reads the index again and compacts, not an hour later.
+        // The next pass reads the index again and compacts, not an hour later. After an error it
+        // leaves out `events`, whose retry waits a minute.
         clock += 1;
         await worker.compact?.(new AbortController().signal);
-        expect(await unindexedEvents(gen)).toBe(0);
+        expect(await unindexedEvents(gen)).toBe(mode === "error" ? 1 : 0);
         expect(logs.info.filter((l) => l.includes("trigger=time scope=all"))).toEqual([
-          expect.stringContaining("versions_advanced=0 unindexed_rows=1 "),
+          expect.stringMatching(
+            mode === "error"
+              ? /versions_advanced=0 unindexed_rows=1 .* deferred=events$/
+              : /versions_advanced=0 unindexed_rows=1 .* aborted=false$/,
+          ),
         ]);
+        if (mode === "error") {
+          // One row, which a search scans: the retry runs for the compaction `events` is owed.
+          clock += 60_000;
+          await worker.compact?.(new AbortController().signal);
+          expect(await unindexedEvents(gen)).toBe(0);
+        }
       } finally {
         spy.mockRestore();
         events.close();
@@ -4296,7 +4501,34 @@ describe("LanceIndex", () => {
     },
   );
 
-  it("tries the hourly compaction it called for once an interval while its optimize keeps throwing", async () => {
+  it("tries the hourly compaction it called for once an interval while another table keeps throwing", async () => {
+    // LanceDB leaves the two rows out of `text_idx`, so the hourly read finds them every time.
+    const gen = await indexedWithUnindexed(2);
+    breakTextIndex(gen, "covering");
+    const first = await reopened();
+    const signal = new AbortController().signal;
+    clock += 60 * 60_000;
+    await first.worker.compact?.(signal);
+    const { worker, tried, restore } = { ...first, ...(await failingSessions(gen)) };
+    try {
+      clock += 60 * 60_000;
+      const seen: number[] = [];
+      for (let i = 0; i < 4; i++) {
+        await worker.compact?.(signal).catch(() => {});
+        seen.push(tried());
+        clock += 1_000;
+      }
+      // One failure retries on the next pass, then the hourly read waits an interval.
+      expect(seen).toEqual([1, 2, 2, 2]);
+      clock += 60 * 60_000;
+      await worker.compact?.(signal).catch(() => {});
+      expect(tried()).toBe(3);
+    } finally {
+      restore();
+    }
+  });
+
+  it("backs off events in the hourly compaction it called for while its optimize keeps throwing", async () => {
     const { worker, gen } = await restartedWithDebt();
     const db = await connect(join(uri, gen));
     const events = await db.openTable("events");
@@ -4329,8 +4561,8 @@ describe("LanceIndex", () => {
         seen.push(attempts);
         clock += 15_000;
       }
-      // One failure retries on the next pass, then the hourly read waits an interval.
-      expect(seen).toEqual([1, 2, 2, 2, 2]);
+      // The next pass compacts the other tables, and the retry comes a minute after the failure.
+      expect(seen).toEqual([1, 1, 1, 1, 2]);
       clock += 60 * 60_000;
       await run();
       expect(attempts).toBe(3);
