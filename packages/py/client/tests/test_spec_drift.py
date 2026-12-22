@@ -92,6 +92,8 @@ MODELS: dict[str, type[BaseModel]] = {
     "SecretView": m.SecretView,
     "StoredSourceWrite": m.StoredSourceWrite,
     "ResealResult": m.ResealResult,
+    "RebuildsStatus": m.RebuildsStatus,
+    "RebuildRequest": m.RebuildRequest,
     "ReviewKeyView": m.ReviewKeyView,
     "ReviewKeys": m.ReviewKeys,
     "ReviewKeyWrite": m.ReviewKeyWrite,
@@ -140,6 +142,7 @@ REQUESTS: dict[str, type[BaseModel]] = {
     "createToken": m.TokenRequest,
     "revokeOwnerTokens": m.OwnerRevocation,
     "patchAdminConfig": m.RuntimeConfigPatch,
+    "startRebuilds": m.RebuildRequest,
     "sql": m.SqlRequest,
 }
 UNTYPED_REQUESTS: dict[str, str] = {
@@ -186,6 +189,8 @@ RESPONSES: dict[str, dict[str, Reads]] = {
     "adminSourceRecords": {"200": m.RecordsPage},
     "adminReloadStatus": {"200": m.ConfigStatus},
     "adminReload": {"200": m.ReloadResult},
+    "adminRebuilds": {"200": m.RebuildsStatus},
+    "startRebuilds": {"200": m.RebuildsStatus},
     "adminConfig": {"200": m.RuntimeConfigStatus},
     "patchAdminConfig": {"200": m.RuntimeWrite},
     "putAdminConfigFile": {"200": m.RuntimeFileWrite},

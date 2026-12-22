@@ -1770,6 +1770,42 @@ class ReviewKeyDeleted(Response):
     version: str
 
 
+class RebuildStart(Response):
+    """A rebuild an admin started for one format, at the normalizer version then current."""
+
+    version: str
+    at: str
+    by: str
+    """The admin who started it."""
+
+
+class FormatRebuild(Response):
+    """One format in `GET /v1/admin/rebuilds`."""
+
+    format: str
+    current: str
+    """The format's current normalizer version."""
+    open: bool
+    """Whether `GET /v1/sessions/stale` lists its stale sessions: always in automatic mode, and in
+    manual mode once an admin started a rebuild for `current`."""
+    started: RebuildStart | None = None
+    """The last rebuild an admin started for it; None when none was."""
+
+
+class RebuildsStatus(Response):
+    """`GET /v1/admin/rebuilds` and `POST /v1/admin/rebuilds`: how the server has stale sessions
+    rebuilt (its `capture.rebuilds`), and every format it reads."""
+
+    mode: Open[Literal["automatic", "manual"]]
+    formats: list[FormatRebuild]
+
+
+class RebuildRequest(Request):
+    """`POST /v1/admin/rebuilds`'s body: the formats to rebuild, every one when None."""
+
+    formats: list[str] | None = None
+
+
 class ResealResult(Response):
     """`POST /v1/admin/secrets/reseal`: which stored sources were sealed again with `key_id`,
     which changed meanwhile and were skipped, and which already were."""

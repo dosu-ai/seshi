@@ -26,6 +26,7 @@ any other writer must follow the rules below.
   runtime/
     sources/<source_id>.json                              a source the admin API stored
     instances/<process>.json                              what one server process runs
+    rebuilds.json                                         the rebuilds admins started (X4.9)
   assembly/pending/<archive_id>                           a session with spans to assemble (X7.4)
   search/<deployment>/                                    the shared search index (F10.9), with
                                                           search.backend = "lance": derived
@@ -105,6 +106,7 @@ worker by mistake) never silently lose each other's update:
 | change entries | Unique keys (stamp, archive id, random suffix); written plainly, before the pointer |
 | `config/*`, `runtime/sources/<id>.json`, `runtime/review-keys/<name>.json` | With the caller's condition: `If-Match` the ETag read, `If-None-Match: *` to create (the admin API, `seshi admin config push`); `412` to the caller |
 | `runtime/instances/<process>.json` | Written plainly by the one process it names |
+| `runtime/rebuilds.json` | `If-Match` the version read (first one `If-None-Match`); on `412` re-read and retry. A write only adds or replaces formats' entries |
 
 S3 and R2 honour `If-Match` and `If-None-Match` on PUT. The folder store (`file://`) emulates
 them with a lock file per key, taken with an exclusive create; that is safe between processes
@@ -427,6 +429,12 @@ Read and written by the binary only, so their types are code-first in `@seshi/st
   a hash of the ETags of `config/*`, `runtime/sources/*` and `runtime/review-keys/*`), `applied_at`, `at` (written every
   `server.config_poll`) and `problem` (why it does not run the bucket's version). Removed when
   the process stops, and by any reader when older than a day.
+- `runtime/rebuilds.json` (`seshi/rebuilds/1`): the rebuilds admins started (X4.9,
+  `POST /v1/admin/rebuilds`), the last one per format: `formats` maps a format to the
+  normalizer `version` current when it started, `at` and `by` (the admin's owner id). With
+  `capture.rebuilds = "manual"`, `GET /v1/sessions/stale` lists a format's stale sessions only
+  while its entry's `version` is the format's current one, so a later normalizer waits for a new
+  start. Never removed; an entry for a format the server no longer reads is ignored.
 - `worker/heartbeat.json` (`seshi/heartbeat/1`): the writing process (`instance`, unique per
   run) and its stable instance id (`host`), version, roles, start, when it was written (`at`)
   and its `interval_ms`, and `jobs`: each job's runs, failures, last start and finish, last

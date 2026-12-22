@@ -132,6 +132,7 @@ These need an admin token or an admin's sign-in.
 | `GET /v1/admin/sources`, `GET /v1/admin/sources/:id` | Each source's progress and counts |
 | `GET /v1/admin/sources/:id/failed`, `…/dropped` | Sessions that failed, or that review dropped, without their text |
 | `GET`, `POST /v1/admin/reload` | Shows which config is running, or [reloads it](config.md#reloading) |
+| `GET`, `POST /v1/admin/rebuilds` | Shows whether each format's stale sessions are rebuilt, or [starts a rebuild](config-capture.md#rebuild-sessions-only-when-you-say-so-capturerebuilds) of some formats, or all of them |
 | `GET`, `PATCH /v1/admin/config` | Reads or changes the [config kept in the bucket](config.md#runtime-config-in-the-bucket-serverruntime_config--store) |
 | `PUT`, `DELETE /v1/admin/config/files/:name` | Adds or removes a file that config uses, such as a rule pack |
 | `PUT`, `DELETE /v1/admin/sources/:id` | Adds, changes, or removes a source |

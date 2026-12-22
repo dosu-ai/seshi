@@ -33,6 +33,16 @@ const ok = (tree: Record<string, unknown>): ServerConfig => {
   return result.data;
 };
 
+describe("capture.rebuilds", () => {
+  it("is automatic unless set to manual, and takes nothing else", () => {
+    expect(ok({}).capture.rebuilds).toBe("automatic");
+    expect(ok({ capture: { rebuilds: "manual" } }).capture.rebuilds).toBe("manual");
+    expect(ok({ capture: { rebuilds: "automatic" } }).capture.rebuilds).toBe("automatic");
+    expect(messages({ capture: { rebuilds: "never" } })[0]).toMatch(/^capture\.rebuilds: /);
+    expect(parse({ capture: { rebuilds: true } }).success).toBe(false);
+  });
+});
+
 describe("search.ready_wait", () => {
   it("waits 30 seconds by default, takes 0 to refuse at once, and refuses more than a minute", () => {
     const wait = (ready_wait?: string) => parse({ search: { ready_wait } });

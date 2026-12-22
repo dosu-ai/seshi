@@ -2,11 +2,16 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { AdminInitError } from "@seshi/auth";
+import type { RebuildsStatus } from "@seshi/client";
 import { findServerConfig, SERVER_CONFIG_NAME } from "@seshi/config";
 import type { Instance } from "@seshi/instance";
+import { openAccount } from "../account/account";
+import { type Backend, openBackend, type ServerBackend } from "../backend";
 import { EXIT } from "../cli/exit";
-import { failWith } from "../cli/failures";
+import { failWith, Refused } from "../cli/failures";
 import { emit, fail, helpOrUsageError, takeJson } from "../cli/output";
+import { printable, type Style, styleFor } from "../cli/style";
+import { isServerless } from "../serverless/settings";
 import { BUCKET_USAGE, bucketAdmin } from "./admin-bucket";
 import {
   type InitSecrets,
@@ -21,6 +26,9 @@ const USAGE = `usage: seshi admin init [--config <file>] [--set path=value]… [
        seshi admin init --store <url> [--region <r>] [--owner <id>] [--secrets-to <url>] [--json]
                                                     writes a starter ./seshi.toml (or --config) first
        --secrets-to file:///path or aws-sm://<secret>[?region=r]: write the tokens there instead of printing them
+       seshi admin rebuilds [--server <url>] [--json]  whether each format's stale sessions are rebuilt
+       seshi admin rebuilds start --all | <format>… [--server <url>] [--json]
+                                                    rebuild them, at the formats' current versions
 ${BUCKET_USAGE}`;
 
 /** A server config with only the bucket in it: what `seshi serve` needs to start. */
@@ -279,9 +287,102 @@ async function init(ctx: CommandContext, argv: string[], json: boolean): Promise
   return EXIT.ok;
 }
 
+/** Each format's normalizer version and whether its stale sessions are rebuilt. */
+function rebuildLines(status: RebuildsStatus, style: Style): string[] {
+  const width = Math.max(6, ...status.formats.map((f) => f.format.length));
+  const versions = Math.max(7, ...status.formats.map((f) => f.current.length));
+  const lines = [style.muted(`${"FORMAT".padEnd(width)}  ${"VERSION".padEnd(versions)}  REBUILD`)];
+  for (const f of status.formats) {
+    const { started } = f;
+    const since =
+      started?.version === f.current
+        ? `, started ${started.at.slice(0, 16).replace("T", " ")} by ${printable(started.by)}`
+        : "";
+    const word = f.open ? style.status("open", "success") : style.muted("closed");
+    lines.push(
+      `${printable(f.format).padEnd(width)}  ${printable(f.current).padEnd(versions)}  ${word}${since}`,
+    );
+  }
+  return lines;
+}
+
+function modeLine(status: RebuildsStatus, server: string): string {
+  return status.mode === "manual"
+    ? `Rebuilds on ${server} are manual: uploaders resend the stale sessions of the open formats only.`
+    : `Rebuilds on ${server} are automatic: uploaders resend every stale session. Set capture.rebuilds = "manual" to start them yourself.`;
+}
+
+/** `seshi admin rebuilds [start]`: the server's rebuilds of sessions an older normalizer stored
+ * (X4.9), through its admin API. */
+async function rebuilds(ctx: CommandContext, json: boolean, argv: string[]): Promise<number> {
+  let values: { server?: string; all?: boolean };
+  let positionals: string[];
+  try {
+    ({ values, positionals } = parseArgs({
+      args: argv,
+      options: { server: { type: "string" }, all: { type: "boolean" } },
+      strict: true,
+      allowPositionals: true,
+    }));
+  } catch (err) {
+    return helpOrUsageError(ctx, json, message(err), USAGE);
+  }
+  const [sub, ...names] = positionals;
+  if (sub !== undefined && sub !== "start") {
+    return helpOrUsageError(ctx, json, `unknown rebuilds command '${sub}'`, USAGE);
+  }
+  if (sub === undefined && values.all) {
+    return helpOrUsageError(ctx, json, "--all goes with rebuilds start", USAGE);
+  }
+  if (sub === "start" && values.all === true && names.length > 0) {
+    return helpOrUsageError(ctx, json, "rebuilds start takes --all or formats, not both", USAGE);
+  }
+  if (sub === "start" && values.all !== true && names.length === 0) {
+    return helpOrUsageError(ctx, json, "rebuilds start needs --all or the formats", USAGE);
+  }
+  let backend: Backend | undefined;
+  try {
+    const account = await openAccount(ctx);
+    if (values.server === undefined && isServerless(account.cli)) {
+      throw new Refused(
+        EXIT.config,
+        "serverless_mode",
+        "rebuilds are a server's to start: in serverless mode each laptop rebuilds its own sessions",
+      );
+    }
+    const style = await styleFor(ctx, { json, theme: account.cli.theme });
+    backend = await openBackend(ctx, account, values.server ? { server: values.server } : {});
+    const { db } = backend as ServerBackend;
+    if (sub === undefined) {
+      const status = await db.rebuilds();
+      emit(ctx, json, status, () => [modeLine(status, db.server), ...rebuildLines(status, style)]);
+      return EXIT.ok;
+    }
+    const status = await db.startRebuilds(values.all ? undefined : names);
+    const which = values.all
+      ? `all ${status.formats.length} formats`
+      : status.formats
+          .filter((f) => names.includes(f.format))
+          .map((f) => `${printable(f.format)} ${printable(f.current)}`)
+          .join(", ");
+    emit(ctx, json, status, () => [
+      `${style.status("Started", "success")} rebuilds of ${which}, at their current versions.`,
+      status.mode === "manual"
+        ? "Uploaders resend their stale sessions after their next hourly check, spread over a day."
+        : `Rebuilds on ${db.server} are automatic, so this changes nothing until capture.rebuilds = "manual".`,
+    ]);
+    return EXIT.ok;
+  } catch (err) {
+    return failWith(ctx, json, err);
+  } finally {
+    await backend?.close();
+  }
+}
+
 export async function run(ctx: CommandContext): Promise<number> {
   const { json, rest: argv } = takeJson(ctx.argv);
   const [sub, ...rest] = argv;
+  if (sub === "rebuilds") return rebuilds(ctx, json, rest);
   if (sub === "mode" || sub === "layout" || sub === "config") {
     try {
       return (await bucketAdmin(ctx, json, sub, rest, USAGE)) as number;

@@ -99,6 +99,7 @@ export const keys = {
   health: (sourceId: string, day: string, instance: string) =>
     `${keys.healthDay(sourceId, day)}${assertInstanceId(instance)}.json`,
   heartbeat: () => "worker/heartbeat.json",
+  rebuilds: () => "runtime/rebuilds.json",
   pendingAll: () => "assembly/pending/",
   pending: (archive: string) => `assembly/pending/${assertHash(archive, "archive id")}`,
   owners: () => "owners/",

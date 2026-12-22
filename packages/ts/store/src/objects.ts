@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Claims, Envelope, OwnerBasis, Visibility } from "@seshi/model";
+import type { Claims, Envelope, OwnerBasis, RebuildStart, Visibility } from "@seshi/model";
 import { createJson, putJson, readJson, replaceJson, updateJson, type Versioned } from "./json";
 import { assertOwner, keys } from "./layout";
 import type { Store } from "./store";
@@ -159,6 +159,34 @@ export function writeHeartbeat(
   heartbeat: Omit<Heartbeat, "schema">,
 ): Promise<string> {
   return putJson(store, keys.heartbeat(), { schema: HEARTBEAT_SCHEMA, ...heartbeat });
+}
+
+export const REBUILDS_SCHEMA = "seshi/rebuilds/1" as const;
+
+/** The rebuilds admins started (`runtime/rebuilds.json`), each format's last: with
+ * `capture.rebuilds = "manual"`, the stale list names a format's sessions only while its entry
+ * is for the normalizer version current. */
+export interface Rebuilds {
+  schema: typeof REBUILDS_SCHEMA;
+  formats: Record<string, RebuildStart>;
+}
+
+/** Each format's last started rebuild; empty when none was. */
+export async function readRebuilds(store: Store): Promise<Record<string, RebuildStart>> {
+  return (await readJson<Rebuilds>(store, keys.rebuilds()))?.value.formats ?? {};
+}
+
+/** Record `started` as these formats' last rebuilds, keeping the other formats' (If-Match, with
+ * retry). Returns every format's. */
+export async function recordRebuilds(
+  store: Store,
+  started: Record<string, RebuildStart>,
+): Promise<Record<string, RebuildStart>> {
+  const { value } = await updateJson<Rebuilds>(store, keys.rebuilds(), (current) => ({
+    schema: REBUILDS_SCHEMA,
+    formats: { ...current?.formats, ...started },
+  }));
+  return value?.formats ?? started;
 }
 
 export const PENDING_SCHEMA = "seshi/pending/1" as const;

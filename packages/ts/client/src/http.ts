@@ -9,6 +9,7 @@ import {
   type ListSessionsOptions,
   OffsetMismatch,
   type ReadChangesOptions,
+  type RebuildsStatus,
   type RenderFormat,
   type SearchRequest,
   type SearchResults,
@@ -858,6 +859,24 @@ export class HttpSeshi implements Seshi {
       return { reload: answer.reload, config: answer.config };
     }
     refuse(status, body);
+  }
+
+  /** The server's rebuild mode (`capture.rebuilds`), and each format's normalizer version and
+   * whether its stale sessions are rebuilt. */
+  async rebuilds(): Promise<RebuildsStatus> {
+    const { status, body } = await this.request("GET", "/v1/admin/rebuilds");
+    if (status !== 200) refuse(status, body);
+    return body as RebuildsStatus;
+  }
+
+  /** Start rebuilds of `formats` (every format by default) at their current normalizer
+   * versions: with manual rebuilds, uploaders then resend those formats' stale sessions. */
+  async startRebuilds(formats?: readonly string[]): Promise<RebuildsStatus> {
+    const { status, body } = await this.request("POST", "/v1/admin/rebuilds", {
+      body: formats === undefined ? {} : { formats },
+    });
+    if (status !== 200) refuse(status, body);
+    return body as RebuildsStatus;
   }
 
   /** Every configured source and `upload`: checkpoints, record counts, health over `days`. */

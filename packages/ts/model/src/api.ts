@@ -231,6 +231,39 @@ export interface StaleSessionsPage {
   truncated: boolean;
 }
 
+/** How a server has its stale sessions rebuilt (`capture.rebuilds`): `automatic`, every one
+ * its uploader holds; `manual`, a format's only once an admin started a rebuild for its current
+ * normalizer version. */
+export const REBUILD_MODES = ["automatic", "manual"] as const;
+
+export type RebuildMode = (typeof REBUILD_MODES)[number];
+
+/** A rebuild an admin started for one format, at the normalizer version then current. */
+export interface RebuildStart {
+  version: string;
+  at: string;
+  /** The admin's owner id. */
+  by: string;
+}
+
+/** One format in `GET /v1/admin/rebuilds`. */
+export interface FormatRebuild {
+  format: string;
+  /** Its current normalizer version. */
+  current: string;
+  /** Whether `GET /v1/sessions/stale` lists its stale sessions: always when rebuilds are
+   * automatic; when manual, once an admin started a rebuild for `current`. */
+  open: boolean;
+  /** The last rebuild an admin started for it; absent when none was. */
+  started?: RebuildStart;
+}
+
+/** `GET /v1/admin/rebuilds`: the server's rebuild mode, and each format it reads. */
+export interface RebuildsStatus {
+  mode: RebuildMode;
+  formats: FormatRebuild[];
+}
+
 export interface Identity {
   owner: string;
   /** Where the sessions go, as a reader would need to know it. */

@@ -119,6 +119,8 @@ ROUTES: dict[str, Route] = {
     ),
     "adminReloadStatus": Route("GET", "/v1/admin/reload"),
     "adminReload": Route("POST", "/v1/admin/reload"),
+    "adminRebuilds": Route("GET", "/v1/admin/rebuilds"),
+    "startRebuilds": Route("POST", "/v1/admin/rebuilds"),
     "adminConfig": Route("GET", "/v1/admin/config", query=("wait",)),
     "patchAdminConfig": Route("PATCH", "/v1/admin/config", headers=("If-Match", "If-None-Match")),
     "putAdminConfigFile": Route(

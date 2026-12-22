@@ -984,7 +984,7 @@ export function stalenessCheck(ev: SessionEvidence, deps: DoctorDeps): CheckResu
     : s?.rebuilt_for === current
       ? "it was rebuilt for this version already; the server still lists it"
       : s?.sent
-        ? "the uploader asks hourly which sessions are stale"
+        ? "the uploader resends it once the server lists it (it asks hourly); a server with manual rebuilds lists it only after an admin starts one"
         : "another machine uploaded it";
   return result(
     id,

@@ -547,6 +547,18 @@ def reload() -> Call[m.ReloadResult]:
     return Call("adminReload", read_answer)
 
 
+def rebuilds() -> Call[m.RebuildsStatus]:
+    return Call("adminRebuilds", _model(m.RebuildsStatus))
+
+
+def start_rebuilds(formats: list[str] | None) -> Call[m.RebuildsStatus]:
+    return Call(
+        "startRebuilds",
+        _model(m.RebuildsStatus),
+        body=_dump(m.RebuildRequest(formats=formats), m.RebuildRequest),
+    )
+
+
 def sources(days: int | None) -> Call[list[m.SourceStatus]]:
     return Call(
         "adminSources",
