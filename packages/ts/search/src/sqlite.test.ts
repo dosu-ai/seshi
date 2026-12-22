@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ChangeEntry, DEFAULT_SEARCH_MAX_CHARS } from "@seshi/model";
@@ -563,6 +564,132 @@ describe("SqliteIndex: the file", () => {
     expect((await query(one, "one")).total).toBe(0);
     await one.close();
     await two.close();
+  });
+});
+
+describe("SqliteIndex: text it no longer holds", () => {
+  /** The files that still hold any of `words`, read as bytes while the index is open. */
+  const holding = (path: string, ...words: string[]) =>
+    ["", "-wal", "-shm"].filter((suffix) => {
+      if (!existsSync(path + suffix)) return false;
+      const bytes = readFileSync(path + suffix);
+      return words.some((word) => bytes.includes(word));
+    });
+  const word = (n: number, i: number) =>
+    createHash("sha256").update(`${n}/${i}`).digest("hex").slice(0, 24);
+  /** 40 words no other session has, enough events and sessions to fill and split many pages. */
+  const wordy = (n: number) => ({
+    session: session(n),
+    events: Array.from({ length: 5 }, (_, e) =>
+      event(Array.from({ length: 8 }, (_, w) => word(n, e * 8 + w)).join(" "), { event_index: e }),
+    ),
+    replace: true,
+    read_at: 1,
+  });
+
+  const upkeep = (index: SqliteIndex) => index.maintain(new AbortController().signal);
+  const commit = async (index: SqliteIndex, fields: Partial<PageCommit>) =>
+    index.commit({
+      generation: await index.generation(),
+      owner: "alice",
+      updates: [],
+      removals: [],
+      feed: [],
+      seen: [],
+      cursor: undefined,
+      forgetBefore: 0,
+      ...fields,
+    });
+
+  it("clears a deleted session's text and its row's fields", async () => {
+    const path = join(dir, "removed.sqlite");
+    const index = new SqliteIndex({ path, deployment: "d1", events: EVENTS });
+    index.apply({
+      session: session(1, {
+        session_id: "id-gone",
+        project: "/project-gone",
+        branch: "branch-gone",
+        repo: "acme/repo-gone",
+        labels: { team: "label-gone" },
+        source_id: "source-gone",
+      }),
+      events: [event("textgone")],
+      replace: true,
+      read_at: 1,
+    });
+    index.apply({ session: session(2), events: [event("textkept")], replace: true, read_at: 1 });
+    expect(holding(path, "textgone")).not.toEqual([]);
+    const removals = [{ archive: H(1), read_at: 2, scrub: true }];
+    expect(await commit(index, { removals })).toMatchObject({ removed: 1 });
+    await upkeep(index);
+    expect(holding(path, "textgone", "-gone")).toEqual([]);
+    expect(holding(path, "textkept")).toEqual([""]);
+    // The removal is still remembered against an update read before it.
+    expect(index.apply({ session: session(1), events: [], replace: true, read_at: 1 })).toBe(false);
+    await index.close();
+  });
+
+  it("clears a redacted session's old text, and everything on reset", async () => {
+    const path = join(dir, "replaced.sqlite");
+    const index = new SqliteIndex({ path, deployment: "d1", events: EVENTS });
+    index.apply({ session: session(1), events: [event("oldtext")], replace: true, read_at: 1 });
+    await commit(index, {
+      updates: [
+        { session: session(1), events: [event("newtext")], replace: true, read_at: 2, scrub: true },
+      ],
+    });
+    await upkeep(index);
+    expect(holding(path, "oldtext")).toEqual([]);
+    expect(holding(path, "newtext")).toEqual([""]);
+    await index.reset();
+    expect(holding(path, "newtext")).toEqual([]);
+    await index.close();
+  });
+
+  it("clears text spread over many pages, whatever the size of the rest", async () => {
+    const path = join(dir, "many.sqlite");
+    const index = new SqliteIndex({ path, deployment: "d1", events: EVENTS });
+    // Enough that one step of the merge is not all of it.
+    for (let n = 0; n < 1200; n++) index.apply(wordy(n));
+    const gone = Array.from({ length: 240 }, (_, i) => i * 5);
+    // FTS5 stores a word without the start it shares with the word before it: look for ends.
+    const ends = (n: number) => Array.from({ length: 40 }, (_, i) => word(n, i).slice(8));
+    const left = () => {
+      const file = readFileSync(path).toString("latin1");
+      return gone.flatMap(ends).filter((end) => file.includes(end));
+    };
+    await commit(index, {
+      removals: gone.map((n) => ({ archive: H(n), read_at: 2, scrub: true })),
+    });
+    // A pass told to stop leaves the merge to the next one, in this process or another.
+    await index.maintain(AbortSignal.abort());
+    expect(left()).not.toEqual([]);
+    await index.close();
+    const again = new SqliteIndex({ path, deployment: "d1", events: EVENTS });
+    await upkeep(again);
+    expect(left()).toEqual([]);
+    expect((await query(again, word(1, 0))).total).toBe(1);
+    expect((await query(again, word(5, 0))).total).toBe(0);
+    await again.close();
+  });
+
+  it("empties a file written before it overwrote deleted text", async () => {
+    const path = join(dir, "old.sqlite");
+    const index = new SqliteIndex({ path, deployment: "d1", events: EVENTS });
+    await index.close();
+    // As an earlier version left it: free pages and full-text entries that keep deleted text.
+    const old = new Database(path);
+    old.run("PRAGMA secure_delete = OFF");
+    old.run("UPDATE meta SET value = 'seshi/search-index/8' WHERE key = 'schema'");
+    const insert = old.query("INSERT INTO events_text (rowid, text) VALUES (?, ?)");
+    for (let i = 1; i <= 50; i++) insert.run(i, `leftover ${"filler ".repeat(400)}`);
+    old.run("DELETE FROM events_text");
+    await old.close();
+    expect(holding(path, "leftover")).toEqual([""]);
+    const reopened = new SqliteIndex({ path, deployment: "d1", events: EVENTS });
+    expect(holding(path, "leftover")).toEqual([]);
+    expect(await counts(reopened)).toEqual({ sessions: 0, events: 0 });
+    await reopened.close();
   });
 });
 

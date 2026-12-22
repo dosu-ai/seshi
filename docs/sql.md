@@ -164,15 +164,13 @@ The sessions from your time period, and the ones you may read, are all that the 
 | Using the org key | Nothing. The org key never gets SQL. |
 | In serverless mode | What [your own index](serverless-laptops.md#search) holds. Other people's private sessions need `scope = "all"` and `--include-private`. |
 
-To create a token for a dashboard or a report, call the API with an admin token:
+To create a token for a dashboard or a report, run this as an admin:
 
 ```sh
-curl -X POST https://seshi.acme.com/v1/tokens \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"kind":"service","service":"reports","scopes":["search","sql"]}'
+seshi tokens create service --service reports --scope search --scope sql
 ```
 
-The answer shows the token once. In Seshi 0.63.0, `seshi tokens create` doesn't accept `--scope sql`.
+It prints the token once. [`seshi tokens`](cli-admin.md#seshi-tokens) has the other options.
 
 SQL follows the index's latest update. Search also checks each result against the bucket, and SQL can't. After you make a session private or delete it, SQL can return it until the index catches up, which usually takes under a minute.
 

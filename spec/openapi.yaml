@@ -1438,7 +1438,9 @@ paths:
       operationId: captureRules
       description: |
         Returns the lists of repositories and folders that your organization keeps out of Seshi, or
-        stores without tool calls.
+        stores without tool calls. Any credential before a host is masked, such as
+        `https://***@github.com/acme/app`, which matches the same repository. Credentials elsewhere
+        in a URL, such as in query parameters (`?token=…`), are not masked and remain as written.
 
         - **`exclude`** holds the entries of `[capture] exclude` from every config file, including
           drop-ins, without blank entries and `#` comments. A laptop applies it together with its
