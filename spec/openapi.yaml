@@ -2785,6 +2785,9 @@ paths:
         that is open changes nothing but its time and admin. In automatic mode every stale session
         is listed anyway, and the record only counts once the mode is manual.
 
+        A field other than `formats`, or a `formats` that is not a list of one or more names (`null`
+        included), is refused with `400 bad_field`, and nothing is started.
+
         Needs `sources:admin`. Answers with the status, as `GET /v1/admin/rebuilds` does.
       requestBody:
         required: false
@@ -2800,6 +2803,12 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "413":
+          description: "`too_large`: the request body, decoded, is larger than 64 KiB. Nothing was started."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415": { $ref: "#/components/responses/UnsupportedEncoding" }
         "422":
           description: "`unsupported_agent`: the server reads no format by one of those names. Nothing was started."
           content:
@@ -3436,12 +3445,13 @@ components:
         version: { type: string }
     RebuildRequest:
       type: object
+      additionalProperties: false
       properties:
         formats:
           type: array
           minItems: 1
           items: { type: string }
-          description: The formats to rebuild. Every format the server reads when absent.
+          description: The formats to rebuild. Every format the server reads when absent; `null` is refused.
     RebuildsStatus:
       type: object
       required: [mode, formats]

@@ -15,7 +15,9 @@ import {
   readCheckpoint,
   readHeartbeat,
   readPending,
+  readRebuilds,
   readToken,
+  recordRebuilds,
   type TokenRecord,
   touchPending,
   updateToken,
@@ -23,7 +25,7 @@ import {
   writeHeartbeat,
   writeReview,
 } from "./objects";
-import { PreconditionFailed } from "./store";
+import { PreconditionFailed, type Store } from "./store";
 
 let dir: string;
 let store: FsStore;
@@ -187,5 +189,60 @@ describe("updateJson", () => {
     expect((await readJson<{ n: number }>(store, key))?.value).toEqual({ n: 1 });
     await store.put("bad.json", new TextEncoder().encode("{"));
     await expect(readJson(store, "bad.json")).rejects.toThrow(/not JSON/);
+  });
+});
+
+describe("started rebuilds (runtime/rebuilds.json)", () => {
+  it("keeps both formats when two starts read the same version: the later write retries on If-Match", async () => {
+    // Each start's first read waits until the other has read too, so both read no object and
+    // both write with If-None-Match: one is refused and must merge into what the other wrote.
+    let reads = 0;
+    let bothRead: () => void = () => {};
+    const together = new Promise<void>((resolve) => {
+      bothRead = resolve;
+    });
+    let refused = 0;
+    const racing: Store = {
+      url: store.url,
+      async get(key) {
+        const object = await store.get(key);
+        if (key === keys.rebuilds() && reads < 2) {
+          if (++reads === 2) bothRead();
+          await together;
+        }
+        return object;
+      },
+      async put(key, body, options) {
+        try {
+          return await store.put(key, body, options);
+        } catch (err) {
+          if (err instanceof PreconditionFailed) refused++;
+          throw err;
+        }
+      },
+      stat: (key) => store.stat(key),
+      delete: (key, options) => store.delete(key, options),
+      list: (prefix, options) => store.list(prefix, options),
+    };
+    const claude = { version: "3+trajectory.0.5.0", at: "2026-12-22T00:00:00.000Z", by: "ops" };
+    const codex = { version: "2+trajectory.0.5.0", at: "2026-12-22T00:00:01.000Z", by: "ana" };
+    await Promise.all([
+      recordRebuilds(racing, { "claude-code": claude }),
+      recordRebuilds(racing, { codex }),
+    ]);
+    expect(refused).toBe(1);
+    expect((await readJson(store, keys.rebuilds()))?.value).toEqual({
+      schema: "seshi/rebuilds/1",
+      formats: { "claude-code": claude, codex },
+    });
+    expect(await readRebuilds(store)).toEqual({ "claude-code": claude, codex });
+  });
+
+  it("replaces a format's entry when it is started again, and reads as none when never started", async () => {
+    expect(await readRebuilds(store)).toEqual({});
+    const first = { version: "1", at: "2026-12-22T00:00:00.000Z", by: "ops" };
+    const again = { version: "2", at: "2026-12-23T00:00:00.000Z", by: "ana" };
+    await recordRebuilds(store, { codex: first });
+    expect(await recordRebuilds(store, { codex: again })).toEqual({ codex: again });
   });
 });

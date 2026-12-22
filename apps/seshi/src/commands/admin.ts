@@ -351,7 +351,9 @@ async function rebuilds(ctx: CommandContext, json: boolean, argv: string[]): Pro
       );
     }
     const style = await styleFor(ctx, { json, theme: account.cli.theme });
-    backend = await openBackend(ctx, account, values.server ? { server: values.server } : {});
+    // An explicit --server, even an empty one, is checked as a URL: never the signed-in server.
+    const server = values.server !== undefined ? { server: values.server } : {};
+    backend = await openBackend(ctx, account, server);
     const { db } = backend as ServerBackend;
     if (sub === undefined) {
       const status = await db.rebuilds();

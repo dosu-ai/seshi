@@ -1104,6 +1104,14 @@ describe("identity and access (X5)", () => {
       (await call("POST", "/v1/admin/rebuilds", { ...admin, raw: '{"formats": []}' })).status,
     ).toBe(400);
     expect(
+      (await call("POST", "/v1/admin/rebuilds", { ...admin, raw: '{"formats": null}' })).status,
+    ).toBe(400);
+    const big = JSON.stringify({ formats: ["x".repeat(70 * 1024)] });
+    expect((await call("POST", "/v1/admin/rebuilds", { ...admin, raw: big })).status).toBe(413);
+    expect(
+      (await call("POST", "/v1/admin/rebuilds", { ...admin, raw: "{}", encoding: "br" })).status,
+    ).toBe(415);
+    expect(
       (await call("POST", "/v1/admin/rebuilds", { ...admin, body: { formats: ["nope"] } })).status,
     ).toBe(422);
     expect((await call("POST", "/v1/admin/rebuilds", { ...alice, body: {} })).status).toBe(403);

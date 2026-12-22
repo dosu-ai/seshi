@@ -8,7 +8,7 @@ import type { App } from "@seshi/api";
 import { Auth } from "@seshi/auth";
 import { FormatRegistry } from "@seshi/formats";
 import type { RebuildsStatus, StaleSessionsPage } from "@seshi/model";
-import { keys, readJson } from "@seshi/store";
+import { archiveId, keys, readJson } from "@seshi/store";
 import { buildFormats } from "seshi/integrations";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { serverConfig, tempStore, testApp } from "../tooling/instance";
@@ -26,18 +26,22 @@ const CLAUDE = `${transcript("claude-basic.claude-code.jsonl").trim()}\n${JSON.s
   },
 })}\n`;
 
+/** A Codex session long enough for the session filter. */
+const CODEX = transcript("codex-usage.codex.jsonl");
+
 const FORMATS = buildFormats();
 const CURRENT = FORMATS.versionOf("claude-code") as string;
 const OLDER = "1+trajectory.0.4.4";
 const LATER = "99+trajectory.0.5.0";
 
-/** This binary's formats, with claude-code's normalizer at `version`. */
-function claudeCodeAt(version: string): FormatRegistry {
+/** This binary's formats, with the normalizers named at these versions. */
+function formatsAt(versions: Record<string, string>): FormatRegistry {
   return new FormatRegistry(
     FORMATS.sources.map((source) => {
       const adapter = FORMATS.get(source);
       if (!adapter) throw new Error(source);
-      return source === "claude-code" ? { ...adapter, version } : adapter;
+      const version = versions[source];
+      return version === undefined ? adapter : { ...adapter, version };
     }),
   );
 }
@@ -105,7 +109,7 @@ const SECRET = "s".repeat(43);
 
 /** alice's session s1, stored by a server whose claude-code normalizer is older. */
 async function storeStale(): Promise<void> {
-  const older = server("", claudeCodeAt(OLDER));
+  const older = server("", formatsAt({ "claude-code": OLDER }));
   const upload = {
     format: "claude-code",
     session_id: "s1",
@@ -147,7 +151,7 @@ describe("GET /v1/sessions/stale by capture.rebuilds", () => {
     expect(await stale(app)).toEqual(LISTED);
 
     // The next release bumps claude-code's normalizer: the rebuild started for CURRENT is closed.
-    const bumped = server(MANUAL, claudeCodeAt(LATER));
+    const bumped = server(MANUAL, formatsAt({ "claude-code": LATER }));
     expect(await stale(bumped)).toEqual([]);
     const status = (await call(bumped, "GET", "/v1/admin/rebuilds", asAdmin()))
       .body as RebuildsStatus;
@@ -198,6 +202,60 @@ describe("GET /v1/sessions/stale by capture.rebuilds", () => {
     expect(
       ((await call(app, "GET", "/v1/admin/rebuilds", asAdmin())).body as RebuildsStatus).mode,
     ).toBe("manual");
+  });
+});
+
+describe("paging the stale list with manual rebuilds", () => {
+  it("a page of only closed formats' sessions is empty but truncated, and its cursor leads on", async () => {
+    // Two stale sessions of alice's: the one whose key comes first is of a format that stays
+    // closed, the other of the format a rebuild is started for.
+    // The Codex fixture is shorter than the session filter keeps.
+    const older = server(
+      "[filter]\nenabled = false\n",
+      formatsAt({ "claude-code": OLDER, codex: OLDER }),
+    );
+    const uploads = [
+      { format: "claude-code", session_id: "s1", transcript: CLAUDE },
+      { format: "codex", session_id: "c1", transcript: CODEX },
+    ];
+    for (const upload of uploads) {
+      expect((await call(older, "POST", "/v1/sessions", alice(), upload)).status).toBe(201);
+    }
+    const [closed, open] = [...uploads].sort((a, b) =>
+      archiveId("alice", a.format, a.session_id) < archiveId("alice", b.format, b.session_id)
+        ? -1
+        : 1,
+    ) as [(typeof uploads)[0], (typeof uploads)[0]];
+    const app = server(MANUAL);
+    await call(app, "POST", "/v1/admin/rebuilds", asAdmin(), { formats: [open.format] });
+
+    const page = async (after?: string) => {
+      const query = `limit=1${after === undefined ? "" : `&after=${encodeURIComponent(after)}`}`;
+      const answer = await call(app, "GET", `/v1/sessions/stale?${query}`, alice());
+      expect(answer.status).toBe(200);
+      return answer.body as StaleSessionsPage;
+    };
+    const first = await page();
+    expect(first.sessions).toEqual([]);
+    expect(first.truncated).toBe(true);
+    expect(first.cursor).toBe(
+      `${keys.metadata("alice", archiveId("alice", closed.format, closed.session_id))}`,
+    );
+    const listed: StaleSessionsPage["sessions"] = [];
+    let cursor = first.cursor;
+    for (let n = 0; n < 20 && cursor !== undefined; n++) {
+      const next = await page(cursor);
+      listed.push(...next.sessions);
+      cursor = next.truncated ? next.cursor : undefined;
+    }
+    expect(listed).toEqual([
+      {
+        format: open.format,
+        session_id: open.session_id,
+        built_with: OLDER,
+        current: FORMATS.versionOf(open.format),
+      },
+    ]);
   });
 });
 
@@ -262,11 +320,21 @@ describe("the admin rebuild routes", () => {
     expect(await readJson(temp.store, keys.rebuilds())).toBeNull();
   });
 
-  it("refuse a format list that is not one, and a format the server does not read", async () => {
+  it("refuse a format list that is not one, any other field, and a format the server does not read", async () => {
     const app = server(MANUAL);
-    for (const formats of [[], "claude-code", [1]]) {
-      const refused = await call(app, "POST", "/v1/admin/rebuilds", asAdmin(), { formats });
-      expect(refused.status, JSON.stringify(formats)).toBe(400);
+    // Only a body without formats means every format: null, a misspelt or an extra field is
+    // refused before that default is chosen.
+    for (const body of [
+      { formats: [] },
+      { formats: "claude-code" },
+      { formats: [1] },
+      { formats: null },
+      { format: "codex" },
+      { formats: ["codex"], all: true },
+    ]) {
+      const refused = await call(app, "POST", "/v1/admin/rebuilds", asAdmin(), body);
+      expect(refused.status, JSON.stringify(body)).toBe(400);
+      expect(refused.body, JSON.stringify(body)).toMatchObject({ error: { code: "bad_field" } });
     }
     const unknown = await call(app, "POST", "/v1/admin/rebuilds", asAdmin(), {
       formats: ["claude-code", "nope"],

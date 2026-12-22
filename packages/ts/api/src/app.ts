@@ -1481,8 +1481,12 @@ export function createApp(instance: Instance) {
   route("POST", "/v1/admin/rebuilds", async ({ request }) => {
     const principal = await caller(request, "sources:admin");
     const body = request.body === null ? {} : await readJson(request, 64 * 1024);
+    // Checked before the default: a misspelt field must not start every format.
+    for (const key of Object.keys(body)) {
+      if (key !== "formats") throw new HttpError(400, "bad_field", `unknown field ${key}`);
+    }
     let names = formats.sources;
-    if (body.formats !== undefined && body.formats !== null) {
+    if (body.formats !== undefined) {
       const listed = body.formats;
       if (
         !Array.isArray(listed) ||

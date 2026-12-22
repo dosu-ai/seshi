@@ -61,6 +61,11 @@ describe("seshi admin rebuilds", () => {
     ]) {
       expect((await machine.seshi(["admin", "rebuilds", ...argv])).code, argv.join(" ")).toBe(2);
     }
+    // An empty --server is not a URL: it never falls back to the server signed in to.
+    const empty = await machine.seshi(["admin", "rebuilds", "start", "--all", "--server", ""]);
+    expect(empty.code, empty.err).toBe(2);
+    expect(empty.err).toContain("'' is not a server URL");
+    expect(server.requests.filter((r) => r.path === "/v1/admin/rebuilds")).toEqual([]);
     const unknown = await machine.seshi(["admin", "rebuilds", "start", "claude-code", "nope"]);
     expect(unknown.code).toBe(1);
     expect(unknown.err).toContain("no normalizer for 'nope'");
