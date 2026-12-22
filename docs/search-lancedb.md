@@ -162,7 +162,7 @@ These log lines need you:
 
 | Line | What to do |
 | --- | --- |
-| `search.lance compact failed` | Read the error on the line. The worker tries again by itself, so act if it repeats. |
+| `search.lance compact failed` | Read the error on the line. The worker tries again by itself, so act if it repeats. For session text (`events`) it waits a minute or more, then twice as long after each failure, up to `optimize`. Until then it compacts the other tables, and those lines end in `deferred=events`. |
 | `search.lance compact index_unavailable` or `scan index_unavailable` | Run `seshi search --rebuild`. |
 | `search.lance compact left_unindexed` | Nothing, if it shows up once during a deploy. If it repeats, check that only one worker runs, then rebuild. |
 
