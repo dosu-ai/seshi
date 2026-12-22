@@ -33,7 +33,7 @@ Either way, you get one JSON object with `admin_token`, `admin_id`, `admin_owner
 | | How it works | Is the owner verified? |
 | --- | --- | --- |
 | **Identity provider, Google, or GitHub** | Each person runs `seshi login` and signs in. [Set it up](#set-up-sign-in) | Yes |
-| **Invites** | You run `seshi invite alice` and send Alice the link. It works once. Invites don't work yet on a server with GitHub sign-in (0.63.0) | Yes. The token works only for the owner you named |
+| **Invites** | You run `seshi invite alice` and send Alice the link. It works once | Yes. The token works only for the owner you named |
 | **Org key** | Everyone shares one key and states a username | No |
 
 The org key is the quickest way to start. It is also the weakest, because anyone who has it can upload as anyone else.

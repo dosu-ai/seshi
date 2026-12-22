@@ -136,6 +136,3 @@ It opens every session, so a large bucket takes a while. Limit it with `--owner 
 | Warnings | Leftover trace files over an hour old, an announced change that was never finished, records missing without a recorded reason, a session that doesn't say which version converted it |
 
 Warnings can appear in a healthy bucket. The daily sweep removes leftover trace files.
-
-> [!NOTE]
-> In Seshi 0.63.0, `store check` can't read [labels](config-cli.md#label-your-sessions). It reports `read_failed … unsupported keyword propertyNames` for each session that has any, exits with code `8`, and skips the rest of that session's checks. The session itself is fine.

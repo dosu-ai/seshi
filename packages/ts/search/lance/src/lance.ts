@@ -276,6 +276,17 @@ const SKIP_LOG_EVERY = 5 * MINUTE;
  * processes see `caught_up_at` this much older at most while nothing changes; `seshi doctor`
  * warns only once it is 15 minutes old. */
 const IDLE_META_EVERY = 5 * MINUTE;
+/** An optimize of `events` (`table`) to try again: `tries` in a row have failed or made no
+ * headway, the last one ended `at`, and the next is due `wait` ms after it. */
+interface Stuck {
+  table: string;
+  tries: number;
+  at: number;
+  wait: number;
+  threw?: boolean;
+  deferred?: boolean;
+}
+
 /** `meta` is compacted, and the versions no reader can hold removed, once it has been written
  * this many times since it last was, whatever the other tables do. Removing a version costs
  * about 22 ms and 3 requests, so a backlog of 900 stalled the worker for 34 s on S3. */
@@ -850,6 +861,11 @@ export class LanceIndex implements IndexStore {
    * optimize of `events` left rows unindexed and made headway, or when reading what it left
    * failed (`checkIndexed`). Lost on a restart: the hourly read below then finds the rows. */
   private readonly recheck = new Map<string, string>();
+  /** Generations this worker has not counted the unindexed rows of, nor optimized `events` of,
+   * since it opened. A worker before it may have been waiting to retry an optimize of `events`
+   * (`stuck`), and that wait is lost with it. So more rows than a search scans (`scanLimit`) are
+   * due at the first count, however few they are and whatever the versions say. */
+  private readonly uncounted = new Set<string>();
   /** When the hourly read last found every row of a generation in its full-text index, so that
    * read happens once an `optimizeEvery`, not on every pass. */
   private readonly idleChecked = new Map<string, number>();
@@ -861,7 +877,8 @@ export class LanceIndex implements IndexStore {
   /** How many hourly compactions in a row, called for by the hourly read alone, have thrown for
    * each generation. The first failure retries on the next pass; from the second, the hourly read
    * waits an `optimizeEvery` again, so an optimize that keeps throwing is tried once an interval,
-   * not on every pass. */
+   * not on every pass. This is for the other tables: `events` waits by `stuck`, and the next pass
+   * compacts without it. */
   private readonly recoveryFailed = new Map<string, number>();
   /** Whether `meta` needs to be optimized after a full compaction; kept true on failure or
    * abort so the next idle pass retries it. */
@@ -904,13 +921,11 @@ export class LanceIndex implements IndexStore {
    * (`threw`): how many such optimizes in a row, and when the last one ended. Searches read the
    * index alone then, so they miss those rows, a replaced session's new text among them, until
    * an optimize indexes them. `optimizeDue` tries again after a wait that doubles (`retryDue`).
-   * `deferred`: an hourly or commit-count compaction ran without `events` while it waited, and
-   * the retry owes `events` that compaction. Lost on a restart: the hourly read then finds the
-   * rows. */
-  private readonly stuck = new Map<
-    string,
-    { table: string; tries: number; at: number; threw?: boolean; deferred?: boolean }
-  >();
+   * `wait` is set when that one ends, so no other table's compaction moves the retry.
+   * `deferred`: an hourly or commit-count compaction failed on `events`, or ran without it while
+   * it waited, and the retry owes `events` that compaction. Lost on a restart: the first pass
+   * then counts the rows again (`uncounted`). */
+  private readonly stuck = new Map<string, Stuck>();
   /** The version of `events` the searches now read (`pin`). */
   private pinned: Pinned | undefined;
   /** When a reader last logged each kind of `search.lance scan` line. */
@@ -2266,17 +2281,13 @@ export class LanceIndex implements IndexStore {
       const meta = await this.meta();
       gen = this.writing(meta);
       if (gen === undefined || meta.get(gk(gen, "indexed")) === undefined) return;
-      const rows = await this.unindexedEventRows(meta, gen);
-      // A retry that is due runs here too, whatever the count. With `scanRows` set below its
-      // default, the rows it waits on can be too few to reach `optimizeRows`.
+      // A retry that is due runs here too, whatever the count, and though the count cannot be
+      // read. With `scanRows` set below its default, the rows it waits on can be too few to
+      // reach `optimizeRows`.
       if (
-        rows < (this.options.optimizeRows ?? DEFAULT_OPTIMIZE_ROWS) &&
-        !this.retryDue(
-          gen,
-          this.tableName(meta, gen, "events"),
-          started,
-          this.options.optimizeEvery ?? HOUR,
-        )
+        !this.retryDue(gen, this.tableName(meta, gen, "events"), started) &&
+        (await this.unindexedEventRows(meta, gen)) <
+          (this.options.optimizeRows ?? DEFAULT_OPTIMIZE_ROWS)
       ) {
         return;
       }
@@ -2540,10 +2551,13 @@ export class LanceIndex implements IndexStore {
    * An optimize of `events` that made no headway sets no recheck. While it leaves more rows
    * outside the index than a search scans (`scanLimit`), searches read the index alone and miss
    * them, so another optimize of `events` alone is due after a wait (`retryDue`). One that threw
-   * waits the same way, whatever its count, and whatever is committed meanwhile: an hourly or
-   * commit-count compaction due meanwhile runs without `events`, and its retry then runs the
-   * compaction of `events` that one left out. A retry that comes due with no compaction owed
-   * and few enough rows left for a search to scan ends the wait without one.
+   * waits the same way, whichever trigger ran it, whatever its count, and whatever is committed
+   * meanwhile: an hourly or commit-count compaction due meanwhile runs without `events`, and its
+   * retry then runs the compaction of `events` that one left out. A retry that comes due with no
+   * compaction owed and few enough rows left for a search to scan ends the wait without one. One
+   * whose count cannot be read runs: the optimize may go through though the read does not. A
+   * restart forgets the wait, so the first count after one is held to `scanLimit` instead of
+   * `optimizeRows` (`uncounted`).
    *
    * `rowsOnly` (between the pages of a pass, `afterCommit`) leaves the hourly pass, the one by
    * `optimizeCommits` and the optimize of `meta` to the pass's own upkeep. It runs only an
@@ -2563,24 +2577,28 @@ export class LanceIndex implements IndexStore {
     const gens = [this.live(meta), this.building(meta)].filter((g): g is string => g !== undefined);
     // On the first run after opening, inspect every generation so commits or pending full passes
     // from before a restart still count, and any failure/abort stays queued for retry.
-    if (this.committed === undefined) this.committed = new Set(gens);
+    if (this.committed === undefined) {
+      this.committed = new Set(gens);
+      for (const gen of gens) this.uncounted.add(gen);
+    }
     for (const gen of gens) {
       const last = Date.parse(meta.get(gk(gen, "optimized_at")) ?? "") || 0;
       const byTime = !rowsOnly && now - last >= every;
       if (meta.get(gk(gen, FULL_OPTIMIZE_PENDING)) === "1") this.fullPending.add(gen);
       const needsFull = this.uncompacted.has(gen) || this.fullPending.has(gen);
       const recount = this.committed.has(gen);
+      const indexed = meta.get(gk(gen, "indexed")) !== undefined;
+      const uncounted = indexed && this.uncounted.has(gen);
       // A recheck of a table a scrub has since replaced is moot: the copy was indexed whole.
       if (this.recheck.get(gen) !== this.tableName(meta, gen, "events")) this.recheck.delete(gen);
       const flagged = this.recheck.has(gen);
-      const indexed = meta.get(gk(gen, "indexed")) !== undefined;
       // Rows can be outside the full-text index with every version at its baseline: another
       // writer committed them under an optimize, or LanceDB skipped the index, and no recheck is
       // set for them (a restart lost it, or another worker's optimize left them). The hourly read
       // finds them, and stays due until it finds none or the hourly compaction completes.
       const checked = this.idleChecked.get(gen);
       const hourlyRead = byTime && indexed && (checked === undefined || now - checked >= every);
-      const retry = indexed && this.retryDue(gen, this.tableName(meta, gen, "events"), now, every);
+      const retry = indexed && this.retryDue(gen, this.tableName(meta, gen, "events"), now);
       // A retry that comes due owes `events` the compaction it was left out of, whatever its
       // count: it reads the versions to run it.
       const owed = retry && this.stuck.get(gen)?.deferred === true;
@@ -2611,7 +2629,7 @@ export class LanceIndex implements IndexStore {
         unindexed = await probe();
         probed = true;
         if (unindexed === 0) clean();
-        if (unindexed === 0 || (unindexed === undefined && !hourlyRead)) continue;
+        if (unindexed === 0 || (unindexed === undefined && !hourlyRead && !retry)) continue;
       }
 
       const kinds = this.kinds(meta, gen);
@@ -2628,7 +2646,7 @@ export class LanceIndex implements IndexStore {
       if (!pending) {
         this.committed.delete(gen);
         this.uncompacted.delete(gen);
-        if (!flagged && !retry && !hourlyRead) continue;
+        if (!flagged && !retry && !hourlyRead && !uncounted) continue;
       }
       if (hasChanges) this.uncompacted.add(gen);
 
@@ -2638,18 +2656,26 @@ export class LanceIndex implements IndexStore {
       let byRows = false;
       let byHour = false;
       // Probe full-text index stats only when time and commit triggers are not already due.
-      if (!scheduled && !byCommits && indexed && (hasChanges || flagged || retry || hourlyRead)) {
+      if (
+        !scheduled &&
+        !byCommits &&
+        indexed &&
+        (hasChanges || flagged || retry || hourlyRead || uncounted)
+      ) {
         if (!probed) unindexed = await probe();
         if (unindexed === undefined) {
           // Retryable without failing this indexing pass: keep `gen` in `committed` so the next
           // pass reads again. A failed hourly read runs the hourly compaction anyway, which moves
           // `optimized_at`, so a read that keeps failing costs one compaction an `optimizeEvery`.
-          if (!hourlyRead) {
+          // A retry that is due runs its optimize without the count.
+          if (!hourlyRead && !retry) {
             this.committed.add(gen);
             continue;
           }
-          byHour = true;
+          byHour = hourlyRead;
+          byRows = retry;
         } else {
+          this.uncounted.delete(gen);
           // A recheck stays set until an optimize of `events` reads what it left (`checkIndexed`).
           if (unindexed === 0) clean();
           // Few enough rows left for a search to scan them: nothing waits on a retry. An
@@ -2673,7 +2699,10 @@ export class LanceIndex implements IndexStore {
             !retry &&
             (held.threw === true || baseline.get(events) === versions.get(events));
           byRows =
-            (!sameTail && (unindexed >= maxUnindexed || (flagged && unindexed > 0))) ||
+            (!sameTail &&
+              (unindexed >= maxUnindexed ||
+                (flagged && unindexed > 0) ||
+                (uncounted && unindexed > scanned))) ||
             (retry && (unindexed > scanned || owed));
           byHour = byTime && unindexed > 0;
         }
@@ -2733,11 +2762,6 @@ export class LanceIndex implements IndexStore {
         result = await this.optimize(meta, gen, signal, targetKinds, prune, trigger !== "time");
       } catch (err) {
         this.committed.add(gen);
-        // An optimize of `events` alone that throws waits for its retry as one that made no
-        // headway, not for the next pass or page: the first one too. Another table's failure
-        // leaves a deferred `events`'s wait as it was.
-        if (scope === "events") this.threw(gen, eventsName);
-        else if (!deferred) this.retried(gen);
         if (byHour && !scheduled) {
           const failures = (this.recoveryFailed.get(gen) ?? 0) + 1;
           this.recoveryFailed.set(gen, failures);
@@ -2842,6 +2866,7 @@ export class LanceIndex implements IndexStore {
     for (const state of [
       this.recheck,
       this.stuck,
+      this.uncounted,
       this.idleChecked,
       this.unavailable,
       this.unverified,
@@ -2979,7 +3004,9 @@ export class LanceIndex implements IndexStore {
     before: number,
     produced: number,
     rowsBefore: number | undefined,
+    began: number,
   ): Promise<void> {
+    this.uncounted.delete(gen);
     let stats: Awaited<ReturnType<Table["indexStats"]>>;
     try {
       stats = await table.indexStats("text_idx");
@@ -2987,7 +3014,11 @@ export class LanceIndex implements IndexStore {
       if (this.unverified.get(gen) === name) this.recheck.delete(gen);
       else this.recheck.set(gen, name);
       this.unverified.set(gen, name);
-      this.retried(gen);
+      // This optimize went through, so one that threw before it no longer holds `events` back.
+      // Whether it made headway is unknown, so one that had made none waits again.
+      const held = this.stuck.get(gen);
+      if (held?.threw) this.stuck.delete(gen);
+      else if (held !== undefined) this.wait(gen, name, began);
       this.options.log?.warn(
         `search.lance compact stats_failed generation=${gen} error=${failureMessage(err)}`,
       );
@@ -3011,9 +3042,7 @@ export class LanceIndex implements IndexStore {
     if (rows > 0 && !stuck) this.recheck.set(gen, name);
     else this.recheck.delete(gen);
     if (stuck && rows > this.scanLimit()) {
-      const held = this.stuck.get(gen);
-      const tries = held?.table === name ? held.tries + 1 : 1;
-      this.stuck.set(gen, { table: name, tries, at: this.now() });
+      this.wait(gen, name, began);
     } else {
       this.stuck.delete(gen);
     }
@@ -3023,13 +3052,9 @@ export class LanceIndex implements IndexStore {
     );
   }
 
-  /** Whether the optimize of `events` (`table`) after one that made no headway (`stuck`) is
-   * due. The first waits `STUCK_RETRY`, or `MID_PASS_REST` times as long as the last compaction
-   * took when that is longer. Each one after waits twice as long as the one before, and none
-   * longer than `every`: by then the hourly read is due as well, and the two run as one
-   * compaction. So an index LanceDB keeps skipping costs a few compactions in its first hour and
-   * one an `every` after that. A clock set back counts as waited. */
-  private retryDue(gen: string, table: string, now: number, every: number): boolean {
+  /** Whether the retry of an optimize of `events` (`table`) that threw or made no headway
+   * (`stuck`) is due. A clock set back counts as waited. */
+  private retryDue(gen: string, table: string, now: number): boolean {
     const held = this.stuck.get(gen);
     if (held === undefined) return false;
     // A scrub replaced the table: its copy was indexed whole.
@@ -3037,32 +3062,30 @@ export class LanceIndex implements IndexStore {
       this.stuck.delete(gen);
       return false;
     }
-    const first = Math.max(STUCK_RETRY, (this.compacted?.took ?? 0) * MID_PASS_REST);
-    const wait = Math.min(every, first * 2 ** (held.tries - 1));
     const since = now - held.at;
-    return since < 0 || since >= wait;
+    return since < 0 || since >= held.wait;
   }
 
-  /** Counts an optimize of `events` (`table`) alone that threw as `stuck`, the first one too,
-   * so the next waits for its retry (`retryDue`) rather than run on every pass and page. A
-   * compaction still owed (`deferred`) stays owed. */
-  private threw(gen: string, table: string): void {
+  /** Counts an optimize of `events` (`table`) that started at `began` and has just thrown or
+   * made no headway as `stuck`, and sets how long its retry waits. The first waits
+   * `STUCK_RETRY`, or `MID_PASS_REST` times as long as this optimize took when that is longer.
+   * Each one after waits twice as long as the one before, and none longer than `optimizeEvery`:
+   * by then the hourly read is due as well, and the two run as one compaction. So an index
+   * LanceDB keeps skipping costs a few compactions in its first hour and one an `optimizeEvery`
+   * after that. */
+  private wait(
+    gen: string,
+    table: string,
+    began: number,
+    failure: { threw?: true; deferred?: true } = {},
+  ): void {
     const held = this.stuck.get(gen);
-    const same = held?.table === table;
-    this.stuck.set(gen, {
-      table,
-      tries: same ? held.tries + 1 : 1,
-      at: this.now(),
-      threw: true,
-      ...(same && held.deferred ? { deferred: true } : {}),
-    });
-  }
-
-  /** Counts an optimize that could not show headway (it threw, or the read after it failed)
-   * against a generation already `stuck`, so its retry waits again. */
-  private retried(gen: string): void {
-    const held = this.stuck.get(gen);
-    if (held !== undefined) this.stuck.set(gen, { ...held, tries: held.tries + 1, at: this.now() });
+    const tries = held?.table === table ? held.tries + 1 : 1;
+    const at = this.now();
+    const first = Math.max(STUCK_RETRY, (at - began) * MID_PASS_REST);
+    const wait = Math.min(this.options.optimizeEvery ?? HOUR, first * 2 ** (tries - 1));
+    this.stuck.set(gen, { table, tries, at, wait, ...failure });
+    this.uncounted.delete(gen);
   }
 
   /** The tables a generation has, as this schema's: one written under an earlier schema, still
@@ -3079,7 +3102,9 @@ export class LanceIndex implements IndexStore {
    * are the ones this optimize wrote, not a later commit by another writer; `concurrent` says one
    * came in. Not `completed` when aborted part-way: it checks `signal` before each table, and
    * again after the reads that precede that table's `optimize()`. In an indexed generation, it
-   * reads the full-text index of `events` before and after optimizing it (`checkIndexed`). */
+   * reads the full-text index of `events` before and after optimizing it (`checkIndexed`). There,
+   * an `events` that throws waits for its retry whichever compaction ran it, the first time too.
+   * The next pass or page does not try it again, and compacts the other tables without it. */
   private async optimize(
     meta: Meta,
     gen: string,
@@ -3102,12 +3127,14 @@ export class LanceIndex implements IndexStore {
       for (const kind of targetKinds) {
         if (signal?.aborted) return { completed: false, versions, concurrent };
         const name = this.tableName(meta, gen, kind);
-        const table = await db.openTable(name);
+        const check = kind === "events" && indexed;
+        const began = this.now();
+        let table: Table | undefined;
         try {
+          table = await db.openTable(name);
           const cleanupOlderThan = prune
             ? await pruneCutoff(table, this.now() - grace)
             : KEEP_EVERY_VERSION;
-          const check = kind === "events" && indexed;
           const before = await table.version();
           // Unknown when the read fails: `checkIndexed` then sets a recheck for any row left.
           const rowsBefore = check
@@ -3140,14 +3167,22 @@ export class LanceIndex implements IndexStore {
           });
           const produced = await table.version();
           versions.set(name, produced);
-          if (check) await this.checkIndexed(table, gen, name, before, produced, rowsBefore);
+          if (check) {
+            await this.checkIndexed(table, gen, name, before, produced, rowsBefore, began);
+          }
           await table.checkoutLatest();
           if ((await table.version()) > produced) concurrent = true;
+          const cached = this.tables.get(`${gen}/${name}`);
+          if (cached !== undefined) await (await cached).checkoutLatest();
+        } catch (err) {
+          if (check) {
+            const owed = prune || this.stuck.get(gen)?.deferred === true;
+            this.wait(gen, name, began, { threw: true, ...(owed ? { deferred: true } : {}) });
+          }
+          throw err;
         } finally {
-          table.close();
+          table?.close();
         }
-        const cached = this.tables.get(`${gen}/${name}`);
-        if (cached !== undefined) await (await cached).checkoutLatest();
       }
     } finally {
       db.close();

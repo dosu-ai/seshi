@@ -190,11 +190,16 @@ SQL on a LanceDB index needs the `-sql` image or archive, which adds DuckDB. Giv
 
 ## Deleted text
 
-When you delete a session, take it back, or redact it, search and SQL stop returning the old text as soon as the index reads the change. The bytes can stay in the index's files for longer.
+When you delete a session, take it back, or redact it, search and SQL stop returning the old text as soon as the index reads the change. How soon the text leaves the index's files depends on the index.
 
-- **With SQLite**, they can stay in the index file, or in the `-wal` file beside it, until SQLite reuses the space. To be sure they are gone, stop the server and delete the index file with its `-wal` and `-shm` files. The server builds a new index when it starts. `seshi search --status` prints [where the file is](search-index.md#where-the-index-lives).
-- **With LanceDB**, they stay in your bucket until the worker rewrites the index, at most once a day. Run `seshi search --scrub --config seshi.toml` to ask for it sooner. [Remove deleted text](search-lancedb.md#remove-deleted-text) covers this, and what you see when a rewrite fails.
-- **In serverless mode**, each teammate whose [`scope`](serverless-laptops.md) includes the session has its text in a SQLite index on their own laptop. After that index updates, the bytes can stay in its files, as above.
+- **With SQLite**, it leaves in the same round that reads the change. Seshi clears it from the index file and from the `-wal` file beside it. This takes about a quarter of a second for a 50 MB index and longer for a bigger one, and searches keep working meanwhile. If another process is using the index at that moment, the `-wal` file is cleared in the first round that finds it free.
+- **With LanceDB**, it stays in your bucket until the worker rewrites the index, at most once a day. Run `seshi search --scrub --config seshi.toml` to ask for it sooner. [Remove deleted text](search-lancedb.md#remove-deleted-text) covers this, and what you see when a rewrite fails.
+- **In serverless mode**, each teammate whose [`scope`](serverless-laptops.md) includes the session has its text in a SQLite index on their own laptop. Seshi clears it from there the next time that index updates, as above.
+
+Two things can still hold old text from a SQLite index:
+
+- **An index from an older version of Seshi,** which left deleted text in the file. Seshi rebuilds it the first time it opens it. It can't reach copies such as backups and disk snapshots, so delete those yourself.
+- **Text that changed for another reason,** such as an agent rewriting its own transcript. Search stops finding it right away, but its words can stay in the file until the next deletion or rebuild.
 
 ## In this section
 

@@ -137,7 +137,7 @@ Give a `service` token its permissions with `--scope`:
 | --- | --- |
 | `sessions:read`, `search` | Read and search every session, including private ones. A service token has both by default |
 | `sessions:write` | Upload as the source that `--service` names, and read what that source uploaded. The source has to be in the server's config |
-| `sql` | Run SQL queries. In Seshi 0.63.0 the CLI refuses this scope, so [use the API](sql.md#who-can-run-sql) |
+| `sql` | [Run SQL queries](sql.md#who-can-run-sql) over every session, including private ones |
 
 A service token can read or write, but not both.
 

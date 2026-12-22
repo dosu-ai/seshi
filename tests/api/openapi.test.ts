@@ -392,6 +392,17 @@ describe("the server honours it", () => {
     });
     expect(changed.status).toBe(200);
     expect(changed.headers.get("etag")).not.toBe(etag);
+    // An entry with a credential in it still names its repository; the credential stays here.
+    const credentialed = await call("GET", "/v1/capture/rules", {
+      app: withList(
+        '[capture]\nexclude = ["https://bot:SEC/RET@github.com/acme/payroll"]\nredact_tool_calls = ["SECRET@github.com/acme/research"]\n',
+      ),
+    });
+    expect(credentialed.body).toEqual({
+      schema: "seshi/capture-rules/1",
+      exclude: ["https://***@github.com/acme/payroll"],
+      redact_tool_calls: ["***@github.com/acme/research"],
+    });
     // No list: an empty one.
     const plain = await call("GET", "/v1/capture/rules");
     expect(plain.body).toEqual({
@@ -908,6 +919,46 @@ describe("identity and access (X5)", () => {
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toContain("text/html");
     seen.add("joinPage 200");
+  });
+
+  it("invites, redeemed with a GitHub sign-in", async () => {
+    const github = new Auth(
+      {
+        staticTokens: [],
+        orgKey: false,
+        admins: [],
+        aliases: {},
+        sessionKeys: { k1: "k".repeat(32) },
+        github: {
+          client_id: "Ov23li",
+          orgs: ["acme"],
+          owner: "login",
+          url: "https://github.com",
+          api_url: "https://api.github.com",
+        },
+      },
+      {
+        store,
+        deployment: "test",
+        fetch: async (input) =>
+          new URL(String(input)).pathname === "/user"
+            ? Response.json({ id: 1, login: "bob", type: "User" })
+            : Response.json({ state: "active" }),
+      },
+    );
+    const app = createApp({ store, storage: { url: store.url }, auth: github });
+    const { admin } = await github.initAdmin({ owner: "ops" });
+    const made = await call("POST", "/v1/tokens", {
+      app,
+      token: admin?.token,
+      body: { kind: "invite", owner: "bob" },
+    });
+    const invite = (made.body as { token: string }).token;
+    const redeem = (body: Record<string, unknown>) =>
+      call("POST", "/v1/auth/invites/redeem", { token: null, app, body });
+    const redeemed = await redeem({ invite, machine: { id: "mbp" }, github_token: "gho_bob" });
+    expect(redeemed.status, JSON.stringify(redeemed.body)).toBe(200);
+    expect(redeemed.body).toMatchObject({ owner: "bob", session_token: expect.any(String) });
   });
 
   it("owners, visibility and scopes", async () => {

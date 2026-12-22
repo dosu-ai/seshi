@@ -524,8 +524,8 @@ export class SearchService {
   }
 
   /** Ask the worker to scrub on its next pass (F10.12, `seshi search --scrub`). False for a
-   * backend with nothing to scrub, which deletes text when it commits (SQLite). Like
-   * `requestRebuild`, it writes only the request. */
+   * backend with nothing to ask for, which scrubs at the end of the pass that deletes (SQLite).
+   * Like `requestRebuild`, it writes only the request. */
   async requestScrub(): Promise<boolean> {
     const { index } = await this.open();
     if (index.requestScrub === undefined) return false;
