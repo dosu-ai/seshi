@@ -324,10 +324,10 @@ export interface IndexWriter {
   /** Start a new generation and return it. SQLite forgets everything it held: sessions,
    * events, cursors and readiness, so searches are refused until it catches up again. */
   reset(): Promise<string>;
-  /** Housekeeping after a pass; nothing for SQLite. */
+  /** Housekeeping after a pass. SQLite clears deleted text out of its files. */
   maintain(signal: AbortSignal): Promise<void>;
   /** The compaction `maintain` would run when due, alone: for a pass stopped at its budget,
-   * which does not call `maintain`. Absent for SQLite. */
+   * which does not call `maintain`. The same as `maintain` for SQLite. */
   compact?(signal: AbortSignal): Promise<void>;
   /** Called after a commit that more of the pass follows, for the upkeep that cannot wait for
    * the pass to end, which on a busy feed is ten pages later. Not called after the commit that
@@ -336,7 +336,7 @@ export interface IndexWriter {
   afterCommit?(signal: AbortSignal): Promise<void>;
   /** Ask the indexer to scrub on its next pass, so deleted text leaves the storage now rather
    * than at the next scheduled scrub (`seshi search --scrub`). Absent for a backend that
-   * deletes text when it commits (SQLite). */
+   * does so at the end of the pass that deletes it (SQLite). */
   requestScrub?(): Promise<void>;
   /** Ask the indexer to start a rebuild on its next pass, beside the live generation (`seshi
    * search --rebuild`), so the process asking never writes the index itself. Absent for a

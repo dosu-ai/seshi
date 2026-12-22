@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { OwnerAliases } from "@seshi/auth";
@@ -127,6 +127,32 @@ describe("SearchService", () => {
     await expect(unverified.search(member("alice"), { q: "roadmap" })).resolves.toMatchObject({
       total: 1,
     });
+  });
+
+  it("leaves none of a deleted session's text in the index's files", async () => {
+    const path = join(dir, "index", "d.sqlite");
+    const holds = (word: string) =>
+      ["", "-wal", "-shm"]
+        .map((suffix) => path + suffix)
+        .filter((file) => existsSync(file) && readFileSync(file).includes(word));
+    await write("alice", "kept", "keptword");
+    await write("alice", "gone", "deletedword");
+    const search = service({ path });
+    await search.catchUp();
+    expect(holds("deletedword")).not.toEqual([]);
+    await tombstone({ store, owner: "alice", format: "trajectory", session_id: "gone" });
+    await search.catchUp();
+    // Read while the index is open: closing it would fold the write-ahead log into the file.
+    expect(holds("deletedword")).toEqual([]);
+    expect(holds("keptword")).not.toEqual([]);
+
+    await write("alice", "gone-too", "rebuiltword");
+    await search.catchUp();
+    await tombstone({ store, owner: "alice", format: "trajectory", session_id: "gone-too" });
+    await search.rebuild();
+    expect(holds("rebuiltword")).toEqual([]);
+    expect(holds("keptword")).not.toEqual([]);
+    await search.close();
   });
 
   it("rebuilds from the change feed, and keeps its file across restarts", async () => {

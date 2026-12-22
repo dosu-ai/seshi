@@ -660,9 +660,9 @@ tables in 12 minutes and built every index in 5.
   scrub clears it.
 
 The bound for deleted text is therefore `search.lance.scrub` plus the grace: a day and a quarter
-of an hour by default, while scrubs succeed. That is weaker than SQLite, where the delete is in
-the transaction, and `docs/search.md` says so, as it already says the SQLite file holds session
-text. An operator who needs it sooner runs `seshi search --scrub`, which asks the worker to scrub on its next pass.
+of an hour by default, while scrubs succeed. That is weaker than SQLite, which clears the text
+in the pass that applies the delete, and `docs/search.md` says so, as it already says the SQLite
+file holds session text. An operator who needs it sooner runs `seshi search --scrub`, which asks the worker to scrub on its next pass.
 
 ### The scrub at 10M records
 

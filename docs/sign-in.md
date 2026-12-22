@@ -55,9 +55,6 @@ If you already have Seshi, run `seshi join '<link>'`. Opening the link in a brow
 | `--no-backfill` | Doesn't ask about past sessions |
 | `--browser`, `--device` | Picks how to sign in through an identity provider |
 
-> [!NOTE]
-> In Seshi 0.63.0, an invite doesn't work on a server that uses GitHub sign-in. The server answers `400 sign_in_needed`. Run `seshi login --server <address>` and then `seshi capture install` instead.
-
 An invite works once. It expires 7 days after it was made, unless the admin chose another time. Until you use it, treat the link like a password.
 
 ## Ways to sign in
@@ -146,7 +143,7 @@ seshi tokens revoke <id>
 
 ## Invite a teammate
 
-You need an admin role. Give the username their sessions should be stored under:
+You need an admin role. Give the username their sessions should be stored under. With GitHub sign-in, that is usually their GitHub username.
 
 ```sh
 seshi invite alice@acme.com
@@ -156,7 +153,7 @@ Seshi prints a command for macOS and Linux and one for Windows, each with a sing
 
 | Option | What it does |
 | --- | --- |
-| `--email <address>` | Lets only that address use the invite. Needs an identity provider or GitHub sign-in |
+| `--email <address>` | Lets only that address use the invite. Needs an identity provider or GitHub sign-in. On GitHub, it has to be the public email on their profile |
 | `--expires <7d>` | How long the invite works. The default is 7 days and the most is 30 |
 | `--visibility <org\|owner>` | Who can read what they upload, by default. `owner` means them and admins. It lasts until they sign in again without it |
 | `--json` | Prints the link, its ID, and both commands as JSON |

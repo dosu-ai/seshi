@@ -397,6 +397,23 @@ function machineField(value: unknown): { id: string; name?: string } | undefined
   return { id, ...(name ? { name } : {}) };
 }
 
+/** The sign-in an exchange and an invite's redemption both carry: an IdP's ID token, with its
+ * nonce, or a GitHub token. */
+function signInFields(body: Record<string, unknown>): {
+  id_token?: string;
+  github_token?: string;
+  nonce?: string;
+} {
+  const idToken = str(body, "id_token");
+  const githubToken = str(body, "github_token");
+  const nonce = str(body, "nonce");
+  return {
+    ...(idToken !== undefined ? { id_token: idToken } : {}),
+    ...(githubToken !== undefined ? { github_token: githubToken } : {}),
+    ...(nonce !== undefined ? { nonce } : {}),
+  };
+}
+
 /** What someone who opens an invite link in a browser sees: the one command that redeems it.
  * The invite stays in the link's fragment, which browsers never send, so it is in no log; the
  * page's script copies it into the command. */
@@ -666,16 +683,12 @@ export function createApp(instance: Instance) {
 
   route("POST", "/v1/auth/exchange", async ({ request }) => {
     const body = await readJson(request, 64 * 1024);
-    const idToken = str(body, "id_token");
-    const githubToken = str(body, "github_token");
-    const nonce = str(body, "nonce");
+    const signIn = signInFields(body);
     const machine = machineField(body.machine);
     const visibility = visibilityField(body.visibility);
     try {
       const result = await auth.exchange({
-        ...(idToken !== undefined ? { id_token: idToken } : {}),
-        ...(githubToken !== undefined ? { github_token: githubToken } : {}),
-        ...(nonce !== undefined ? { nonce } : {}),
+        ...signIn,
         ...(machine ? { machine } : {}),
         ...(visibility ? { visibility } : {}),
       });
@@ -693,16 +706,14 @@ export function createApp(instance: Instance) {
     const invite = str(body, "invite", true) as string;
     const machine = machineField(body.machine);
     if (machine === undefined) throw new HttpError(400, "missing_field", "machine is required");
-    const idToken = str(body, "id_token");
-    const nonce = str(body, "nonce");
+    const signIn = signInFields(body);
     const visibility = visibilityField(body.visibility);
     try {
       return json(
         await auth.redeemInvite({
           invite,
           machine,
-          ...(idToken !== undefined ? { id_token: idToken } : {}),
-          ...(nonce !== undefined ? { nonce } : {}),
+          ...signIn,
           ...(visibility ? { visibility } : {}),
         }),
       );
