@@ -1812,6 +1812,30 @@ exit 0`,
     expect(demo).toMatch(/^\s+write_labels \|\| fail/m);
   });
 
+  describe("within", () => {
+    // spawnSync returns once nothing holds the script's stdout, so a watchdog left running shows
+    // up as the timeout.
+    const within = (script: string) =>
+      spawnSync("sh", ["-c", `${/^within\(\) \{\n[\s\S]*?^\}\n/m.exec(demo)?.[0]}\n${script}`], {
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+
+    it("leaves no watchdog behind a command that ends at once", () => {
+      const out = within(
+        "i=0; while [ $i -lt 40 ]; do within 60 true || exit 1; i=$((i + 1)); done",
+      );
+      expect(out.error).toBeUndefined();
+      expect(out.status, out.stderr).toBe(0);
+    });
+
+    it("stops a command that outlives its time, and passes on its status otherwise", () => {
+      const out = within("within 1 sleep 60; echo $?; within 60 sh -c 'exit 3'; echo $?");
+      expect(out.error).toBeUndefined();
+      expect(out.stdout).toBe("143\n3\n");
+    });
+  });
+
   it("pins s() away from inherited credentials, quotes & kit paths, and handles \\t in DEMO_STATE", () => {
     const repoCopy = join(dir, "a&b", "deploy");
     const sandboxCopy = join(repoCopy, "sandbox");

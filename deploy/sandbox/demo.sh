@@ -286,7 +286,9 @@ kit_templates() {
         | "\(.repository):\(.tag)@\(.id)"
     else error("not a list") end'
 }
-# Run a command for at most $1 seconds; stop it with TERM past that.
+# Run a command for at most $1 seconds; stop it with TERM past that. The watchdog counts in
+# 1-second sleeps, writes nowhere and sets no trap: a TERM can land before a trap knows which
+# sleep to stop, and one long sleep left behind holds the caller's stdout open until it ends.
 within() {
   (
     secs=$1
@@ -294,13 +296,13 @@ within() {
     "$@" >/dev/null 2>&1 &
     job=$!
     (
-      nap=""
-      trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; exit 0' TERM
-      sleep "$secs" &
-      nap=$!
-      wait "$nap"
-      kill -TERM "$job" 2>/dev/null
-    ) &
+      while [ "$secs" -gt 0 ]; do
+        sleep 1
+        kill -0 "$job" || exit 0
+        secs=$((secs - 1))
+      done
+      kill -TERM "$job"
+    ) >/dev/null 2>&1 &
     dog=$!
     rc=0
     wait "$job" || rc=$?
