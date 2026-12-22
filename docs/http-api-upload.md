@@ -131,6 +131,8 @@ A new version of Seshi may read a format better than the one that stored a sessi
 
 Send each whole log again with `"rebuild": true`. The server converts, redacts, and reviews it from the start. A rebuild follows the same rules as a replacement. Seshi's uploader does this [by itself](uploads.md#sessions-are-rebuilt-after-an-upgrade).
 
+On a server with `capture.rebuilds = "manual"`, the list stays empty until an admin [starts a rebuild](config-capture.md#rebuild-sessions-only-when-you-say-so-capturerebuilds) of the format at its current version. The server still takes every upload with `"rebuild": true`.
+
 ## Fields
 
 Only `format`, `session_id`, and the log are required.

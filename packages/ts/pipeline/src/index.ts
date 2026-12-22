@@ -112,5 +112,11 @@ export {
   type SpanBatchResult,
   StoreHealthCounters,
 } from "./stages";
-export { staleSession, staleSessions } from "./stale";
+export {
+  openRebuilds,
+  rebuildsStatus,
+  staleSession,
+  staleSessions,
+  startRebuilds,
+} from "./stale";
 export { type StoreClientOptions, StoreSeshi } from "./store-seshi";

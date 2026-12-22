@@ -175,6 +175,7 @@ Python can turn the pages for you with `iter_changes`, `iter_all_changes`, and `
 | `createToken`, `listTokens`, `revokeToken`, `revokeOwnerTokens` | Manages tokens. Admins only. |
 | `jobs()`, `sources()`, `source(id)`, `records(kind, id)` | Shows background jobs and what each source took in, failed, or dropped. Admins only. |
 | `reload()`, `configStatus()` | Loads the server's config again, and shows the active one. A config with mistakes comes back as a report, not an error. Admins only. |
+| `rebuilds()`, `startRebuilds(formats?)` | Shows whether each format's stale sessions are rebuilt, and [starts a rebuild](config-capture.md#rebuild-sessions-only-when-you-say-so-capturerebuilds) of some formats, or all of them by default. Admins only. |
 | `runtimeConfig`, `patchRuntimeConfig`, `putConfigFile`, `deleteConfigFile`, `putSource`, `deleteSource`, `reviewKeys`, `putReviewKey`, `deleteReviewKey`, `resealSecrets` | Changes [config kept in the bucket](config.md#runtime-config-in-the-bucket-serverruntime_config--store). Pass `ifMatch` with the ETag you read, so that you don't overwrite someone else's change. Admins only. |
 
 These work without a token. In TypeScript they are functions. In Python, `auth_config` and `exchange_id_token` are both functions and methods.

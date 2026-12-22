@@ -805,6 +805,45 @@ class TestTokensAndAdmin:
             fake.client().reload()
         assert raised.value.code == "not_reloadable"
 
+    def test_reads_and_starts_rebuilds(self) -> None:
+        status = {
+            "mode": "manual",
+            "formats": [
+                {
+                    "format": "claude-code",
+                    "current": "3+trajectory.0.5.0",
+                    "open": True,
+                    "started": {
+                        "version": "3+trajectory.0.5.0",
+                        "at": "2026-12-22T10:00:00.000Z",
+                        "by": "ops",
+                    },
+                },
+                {"format": "codex", "current": "3+trajectory.0.5.0", "open": False},
+            ],
+        }
+        fake = Fake(
+            {
+                "GET /v1/admin/rebuilds": (200, status),
+                "POST /v1/admin/rebuilds": (200, status),
+            }
+        )
+        db = fake.client()
+        read = db.rebuilds()
+        assert read.mode == "manual"
+        claude, codex = read.formats
+        assert claude.open and claude.started is not None and claude.started.by == "ops"
+        assert not codex.open and codex.started is None
+        db.start_rebuilds(["claude-code"])
+        assert fake.last.method == "POST"
+        assert sent(fake.last) == {"formats": ["claude-code"]}
+        db.start_rebuilds()
+        assert sent(fake.last) == {}
+        fake.routes["POST /v1/admin/rebuilds"] = (422, error("unsupported_agent"))
+        with pytest.raises(SessionRejected) as raised:
+            db.start_rebuilds(["nope"])
+        assert raised.value.code == "unsupported_agent"
+
     def test_fetches_redaction_rules_again_only_when_they_changed(self) -> None:
         def rules(request: httpx.Request) -> httpx.Response:
             if request.headers.get("if-none-match") == '"v1"':

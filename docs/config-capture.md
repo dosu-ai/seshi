@@ -17,6 +17,7 @@ redact_tool_calls = ["acme/research"]
 | Store the conversation, but no code or command output | [`capture.redact_tool_calls`](#store-sessions-without-tool-calls-captureredact_tool_calls) |
 | Capture only your organization's repositories | `capture.remotes` in the [managed config](fleet.md#create-the-managed-config) on each laptop |
 | Stop people from deleting sessions they uploaded | [`capture.allow_retract`](#let-people-take-sessions-back-captureallow_retract) |
+| Rebuild stored sessions after an upgrade only when you start it | [`capture.rebuilds`](#rebuild-sessions-only-when-you-say-so-capturerebuilds) |
 
 People can also set rules for their own laptop. [Choose what to capture](capture-rules.md) explains how all the rules combine.
 
@@ -88,6 +89,28 @@ Both lists take the same entries, and so do `capture.exclude` and `capture.redac
 
 When someone turns capture off for a session, their laptop [deletes the stored copy](capture-rules.md#take-a-session-back). To stop that, set `allow_retract = false`. The server then answers `403 retract_disabled`, and only an admin, or the owner after a new sign-in, can delete a session.
 
+## Rebuild sessions only when you say so (`capture.rebuilds`)
+
+When a new version of Seshi reads a format better, laptops [send their sessions in that format again](uploads.md#sessions-are-rebuilt-after-an-upgrade), and the server converts, redacts, and reviews each one from the start. With model review, or a tool that reads every stored session, that can cost a lot at once. To choose when it happens:
+
+```toml
+[capture]
+rebuilds = "manual"
+```
+
+[Reload](config.md#reloading) the server. From then on, it tells laptops that no session needs a rebuild. When you want one, sign in as an admin and start it:
+
+```sh
+seshi admin rebuilds                       # each format, its version, and whether it rebuilds
+seshi admin rebuilds start claude-code     # or: seshi admin rebuilds start --all
+```
+
+- **A rebuild covers the version that is current when you start it.** Laptops send that format's older sessions again after their next hourly check, spread over a day. When a later release changes the format again, its sessions wait until you start another rebuild.
+- **Laptops need no update.** They only rebuild what the server lists.
+- **People can still rebuild their own sessions** with `seshi capture resend`, and rebuilds that a laptop had queued before you changed the setting still go through.
+- **Programs** can do the same with `GET` and `POST /v1/admin/rebuilds` and an admin token. See [Manage the server](http-api.md#manage-the-server).
+- **In serverless mode,** laptops rebuild their own sessions whatever this says.
+
 ## Every `[capture]` key
 
 These are the server's settings, and they take effect on reload.
@@ -97,6 +120,7 @@ These are the server's settings, and they take effect on reload.
 | `exclude` | `[]` | Repositories and folders that are never stored |
 | `redact_tool_calls` | `[]` | Repositories and folders stored without tool calls |
 | `allow_retract` | `true` | Let a laptop delete the sessions it uploaded |
+| `rebuilds` | `"automatic"` | `"manual"` rebuilds sessions after an upgrade only once an admin [starts it](#rebuild-sessions-only-when-you-say-so-capturerebuilds) |
 
 Entries add up across the config file, [drop-in files](config-shared.md#add-settings-with-drop-in-files), and [the bucket](config-shared.md). An environment variable doesn't add to them.
 

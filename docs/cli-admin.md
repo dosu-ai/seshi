@@ -27,6 +27,7 @@ These `seshi` commands run a server, manage a bucket, and look after a team. The
 | Command | What it does |
 | --- | --- |
 | [`seshi admin config`, `mode`, `layout`](#seshi-admin-config-mode-and-layout) | Changes settings kept in the bucket |
+| [`seshi admin rebuilds`](#seshi-admin-rebuilds) | Shows and starts rebuilds of stored sessions after an upgrade |
 | [`seshi sync`](#seshi-sync) | Runs a source or a background job once, and shows what failed |
 | [`seshi reprocess`](#seshi-reprocess) | Reads a source's sessions again |
 | [`seshi redact`](#seshi-redact) | Tests redaction rules, and applies them to stored sessions |
@@ -42,7 +43,7 @@ Commands that work on a server's bucket need the server's config. Pass it with `
 Some commands don't need that file:
 
 - **`workers status`, and `sync status`, `failed`, and `dropped`,** can ask a running server. Sign in to it as an admin, and add `--server <url>`.
-- **`tokens` and `invite`** always ask the server you are signed in to.
+- **`tokens`, `invite`, and `admin rebuilds`** always ask the server you are signed in to.
 - **`store check`, and `admin mode`, `layout`, and `config`,** use the bucket in your own [CLI config](config-cli.md#serverless-mode) if you are in serverless mode and pass no `--config`.
 
 ## `seshi serve`
@@ -183,6 +184,17 @@ seshi admin layout --min-version <v> | --clear-min-version
 | `layout` | Sets the oldest Seshi version that can [write to the bucket](serverless-admin.md#require-a-newer-version-of-seshi) |
 
 `push` refuses a file with a secret written in it. Refer to a secret by name instead ([Keep secrets out of the file](config.md#keep-secrets-out-of-the-file)).
+
+## `seshi admin rebuilds`
+
+```text
+seshi admin rebuilds [--server <url>] [--json]
+seshi admin rebuilds start --all | <format>… [--server <url>] [--json]
+```
+
+Without `start`, this lists each format the server reads, its current version, and whether laptops rebuild its older sessions (`open`). `start` starts a rebuild of the formats you name, or of every format with `--all`, at their current versions. You need to be signed in as an admin. See [Rebuild sessions only when you say so](config-capture.md#rebuild-sessions-only-when-you-say-so-capturerebuilds).
+
+It exits with `1` and starts nothing if the server doesn't read a format you name. In serverless mode it exits with `3`. With `--json`, both print what `GET /v1/admin/rebuilds` returns.
 
 ## `seshi sync`
 

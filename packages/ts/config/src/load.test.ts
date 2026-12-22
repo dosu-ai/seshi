@@ -169,7 +169,12 @@ describe("precedence (F1.1)", () => {
       assembly_interval: 30_000,
       more_delay: 1_000,
     });
-    expect(config.capture).toEqual({ allow_retract: true, exclude: [], redact_tool_calls: [] });
+    expect(config.capture).toEqual({
+      allow_retract: true,
+      exclude: [],
+      redact_tool_calls: [],
+      rebuilds: "automatic",
+    });
   });
 });
 
@@ -410,6 +415,7 @@ describe("env names (F1.2)", () => {
       allow_retract: true,
       exclude: [],
       redact_tool_calls: [],
+      rebuilds: "automatic",
     });
     const cli = loadCliConfig({ env: { ...env, SESHI_SERVER__LISTEN: ":1" }, fs: memFs({}) });
     expect(cli.config).toMatchObject({
@@ -600,5 +606,17 @@ describe("loadConfig", () => {
     expect(bad).toHaveLength(2);
     expect(bad[0]).toMatch(/^search\.lance\.index_cache:/);
     expect(bad[1]).toMatch(/^search\.lance\.metadata_cache:/);
+  });
+});
+
+describe("capture.rebuilds", () => {
+  it("is read from the file, and from SESHI_CAPTURE__REBUILDS over it", () => {
+    const file = '[store]\nurl = "file:///data"\n[capture]\nrebuilds = "manual"\n';
+    expect(server({ "/work/seshi.toml": file }).config.capture.rebuilds).toBe("manual");
+    const env = { SESHI_CAPTURE__REBUILDS: "automatic" };
+    expect(server({ "/work/seshi.toml": file }, { env }).config.capture.rebuilds).toBe("automatic");
+    expect(
+      issues(() => server({}, { env: { ...STORE, SESHI_CAPTURE__REBUILDS: "sometimes" } }))[0],
+    ).toContain("capture.rebuilds");
   });
 });

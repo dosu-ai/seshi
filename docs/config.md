@@ -54,7 +54,7 @@ These are the sections of the server's file. Some take effect when you [reload](
 | [`[redaction]`](config-server.md#your-own-redaction-rules-redaction) | Your own redaction rules | Reload |
 | [`[review]`](config-review.md) | Model review of sessions before they are stored | Reload |
 | [`[[sources]]`](config-sources.md) | Sessions the server imports itself, such as from Datadog or a bucket | Reload |
-| [`[capture]`](config-capture.md) | Repositories and folders that nobody may upload | Reload |
+| [`[capture]`](config-capture.md) | Repositories and folders that nobody may upload, and when sessions are rebuilt after an upgrade | Reload |
 | [`[search]`](config-search.md) | The search index and SQL queries | Restart |
 | [`[worker]`](config-server.md#background-jobs-worker) | How often background jobs run | Restart |
 

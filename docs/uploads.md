@@ -101,6 +101,8 @@ In serverless mode, both lists come from the bucket's shared settings.
 
 Servers store the converted session, never your agent's own file. When a new version of Seshi reads a format better, the laptop that has the file sends it again. The uploader asks the server once an hour which of your sessions are out of date, spreads the work over 24 hours, and lets live turns go first. Each session is rebuilt once per version. Seshi skips sessions you turned off and sessions whose files are gone.
 
+If the server's admin [rebuilds sessions only when they say so](config-capture.md#rebuild-sessions-only-when-you-say-so-capturerebuilds), the server lists none until they start a rebuild. To rebuild one of yours now, run `seshi capture resend --session <id>`.
+
 ## Labels
 
 [Labels](config-cli.md#label-your-sessions) are values you attach to sessions so you can search for them, such as a project or a team. Seshi works them out once, the first time it sees a session, and sends the same ones from then on.
