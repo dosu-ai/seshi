@@ -4,6 +4,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { SCOPES } from "@seshi/auth";
 import { HttpSeshi } from "@seshi/client";
 import { VERSION } from "@seshi/model";
 import {
@@ -541,6 +542,22 @@ describe("seshi tokens", () => {
     expect((await machine.seshi(["tokens", "revoke", "--owner", "bob"])).out).toContain(
       "had no live tokens",
     );
+  });
+
+  it("takes the scopes the server has, no more and no fewer", async () => {
+    const reports = ["tokens", "create", "service", "--service", "reports"];
+    const made = await machine.seshi([...reports, "--scope", "search", "--scope", "sql", "--json"]);
+    expect(made.code, made.err).toBe(0);
+    expect(JSON.parse(made.out).record.scopes).toEqual(["search", "sql"]);
+
+    const unknown = await machine.seshi([...reports, "--scope", "everything"]);
+    expect(unknown.code).toBe(2);
+    expect(unknown.err).toContain(`a scope is one of ${SCOPES.join(", ")}\n`);
+    // Some of them are not a service token's: that is the server's to say, not the CLI's.
+    for (const scope of SCOPES) {
+      const { out, err } = await machine.seshi([...reports, "--scope", scope]);
+      expect(out + err, scope).not.toContain("a scope is one of");
+    }
   });
 
   it("refuses what makes no sense", async () => {
