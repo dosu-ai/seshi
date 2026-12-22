@@ -110,6 +110,7 @@ describe("the server's exclude list", () => {
     expect(excludeEntryProblem("acme/my app")).toBe("has a space, which no repository name has");
     expect(excludeEntryProblem("https://bot:tok@github.com/acme/app")).toMatch(/credential/);
     expect(excludeEntryProblem("bot:tok@github.com/acme/app")).toMatch(/credential/);
+    expect(excludeEntryProblem("bot:SEC/RET@github.com/acme/app")).toMatch(/credential/);
     expect(excludeEntryProblem("acme/\u0007app")).toBe("has a control character");
   });
 
@@ -157,8 +158,11 @@ describe("the server's exclude list", () => {
     "github.com/**/secret-*",
     "https://github.com/acme/app.git",
     "https://github.com/@acme/app",
+    "https://github.com/acme/repo@corp.example",
     "https://git.acme.com:8443/acme/app",
     "https://git.acme.com:8443/@acme/app",
+    "https://git.acme.com:8443/team/repo@corp.example",
+    "https://git.example/team/repo#review@mirror.example",
     "git@github.com:acme/app.git",
     "git@github.com/acme/app",
     "ssh://git@github.com/acme/app.git",
@@ -215,6 +219,7 @@ describe("the server's exclude list", () => {
       "http://localhost:17200",
       "https://acme.com/users/alice@acme.com",
       "https://acme.com:8443/users/alice@acme.com",
+      "http://gpu:8000/users/alice@acme.com",
       "https://acme.com?as=alice@acme.com",
       "ssh://git@github.com/acme/app",
       "see https://acme.com or mail alice@acme.com",

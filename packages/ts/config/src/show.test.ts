@@ -84,16 +84,19 @@ describe("checkServerConfig", () => {
         {},
         {
           capture: {
-            exclude: ["acme/app", "https://bot:SEC/RET@github.com/acme/payroll"],
+            exclude: ["acme/app", "https://bot:SEC/RET@github.com/acme/payroll?token=QSECRET"],
             redact_tool_calls: ["SECRET@github.com/acme/research", "git@github.com:acme/ml.git"],
           },
         },
       ),
     );
     expect(warnings).toEqual([
-      expect.stringContaining('capture.exclude[1]: "https://***@github.com/acme/payroll" has a'),
-      expect.stringContaining('capture.redact_tool_calls[0]: "***@github.com/acme/research" has a'),
+      expect.stringContaining("capture.exclude[1] has a user or a credential before its host:"),
+      expect.stringContaining(
+        "capture.redact_tool_calls[0] has a user or a credential before its host:",
+      ),
     ]);
+    expect(warnings.join("\n")).not.toMatch(/SEC|RET|QSECRET/);
   });
 
   it("warns that owner visibility is not enforced without an IdP (X5.10)", () => {

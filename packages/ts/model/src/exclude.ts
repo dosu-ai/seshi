@@ -172,7 +172,13 @@ export function excludeEntryProblem(raw: string): string | undefined {
   if (/[\x00-\x1f\x7f-\x9f]/.test(written)) return "has a control character";
   if (isFolderEntry(written)) return undefined;
   if (/\s/.test(written)) return "has a space, which no repository name has";
-  if (/^[a-z][a-z0-9+.-]*:\/\/[^/]*@/i.test(written) || /^[^/@]+:[^/@]*@/.test(written)) {
+  if (
+    /^[a-z][a-z0-9+.-]*:\/\/[^/]*@/i.test(written) ||
+    /^[^/@]+:[^/@]*@/.test(written) ||
+    (!/^[a-z][a-z0-9+.-]*:\/\//i.test(written) &&
+      /^[^/@]+:.*@/.test(written) &&
+      maskedEntry(written) !== written)
+  ) {
     return "names a credential; write the repository as owner/name or host/owner/name";
   }
   if (excludePattern(written) === "") return "names no repository";
@@ -222,7 +228,7 @@ function withoutUser(rest: string, kind: Location): string {
 
 /** A host that reads as one wherever it stands: an address, `localhost`, or a name with a dot. */
 const CLEAR_HOST = String.raw`(?:\[[\da-f:.]+\]|localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:[\w*-]+\.)+[a-z][a-z\d-]*)`;
-const ONLY_HOST = new RegExp(`^${CLEAR_HOST}(?::\\d+)?$`, "i");
+const ONLY_HOST = new RegExp(`^(?:${CLEAR_HOST}(?::\\d+)?|[a-z][a-z0-9-]*:\\d+)$`, "i");
 const URL_HOST = new RegExp(`^${CLEAR_HOST}(?::\\d+)?(?=[/?#\\s]|$)`, "i");
 const SCP_HOST = new RegExp(`^${CLEAR_HOST}(?=[:/]|$)`, "i");
 const SHORT_HOST = /^[\w*.-]+(?::\d+)?(?=[/?#\s]|$)/;
@@ -234,7 +240,7 @@ const SHORT_HOST = /^[\w*.-]+(?::\d+)?(?=[/?#\s]|$)/;
 function hostStart(rest: string, { url, repo }: Location): number {
   const authority = /^[^/?#\s]*/.exec(rest)?.[0] ?? "";
   const host = ONLY_HOST.test(authority);
-  if (host && !repo) return 0;
+  if (host && url) return 0;
   const last = authority.lastIndexOf("@");
   const after: number[] = [];
   for (let at = rest.indexOf("@", Math.max(last, 0)); at !== -1; at = rest.indexOf("@", at + 1)) {

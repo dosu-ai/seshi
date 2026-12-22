@@ -71,7 +71,7 @@ export function checkServerConfig(config: ServerConfig): CheckReport {
       const masked = maskedEntry(entry);
       if (masked === entry.trim()) return;
       warnings.push(
-        `capture.${list}[${i}]: ${JSON.stringify(masked)} has a user or a credential before its host: write host/owner/name, and change the credential if it was one`,
+        `capture.${list}[${i}] has a user or a credential before its host: write host/owner/name, and change the credential if it was one`,
       );
     });
   }
