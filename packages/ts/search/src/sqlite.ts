@@ -1,6 +1,7 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import type { ChangeEntry, EventRole, Labels, Visibility } from "@seshi/model";
 import { changeStamp } from "@seshi/store";
 import type {
@@ -32,8 +33,9 @@ import { indexText, MATCH_END, MATCH_START } from "./snippet";
  * before seshi 0.16 carry the format filled in from the session. 4: sessions gained `labels`. 5:
  * sessions' `repo`, `harness`, `agent_version` and `models`. 6: events' `seq`, `tool_call_id`, `ok`
  * and `chars`, sessions' `event_count`, and the `llm_calls` table. 7: `llm_calls`' `cost_usd`.
- * 8: `llm_calls`' `cache_creation_1h_input_tokens`. */
-export const INDEX_SCHEMA = "seshi/search-index/8";
+ * 8: `llm_calls`' `cache_creation_1h_input_tokens`. 9: the same tables, started over so
+ * that the file holds nothing an earlier version deleted. */
+export const INDEX_SCHEMA = "seshi/search-index/9";
 
 const SNIPPET_TOKENS = 24;
 
@@ -132,6 +134,8 @@ DROP TABLE IF EXISTS feeds;
 DROP TABLE IF EXISTS changes;
 DROP TABLE IF EXISTS meta;
 `;
+
+const BUSY_TIMEOUT = "PRAGMA busy_timeout = 5000";
 
 interface SessionRow {
   id: number;
@@ -309,11 +313,22 @@ export function sqliteIndex(options: { path: string }): OpenIndex {
   return async (index) => new SqliteIndex({ ...index, path: options.path });
 }
 
+/** How many pages of the full-text index one step of a merge writes: about 10 ms of work, and
+ * searches and requests run between steps. */
+const MERGE_PAGES = 200;
+
 /** The index in one SQLite file, on this host (F10.3). Several processes on one host may share
- * the file: each write is one transaction. */
+ * the file: each write is one transaction.
+ *
+ * What the index drops leaves the file too. Rows and freed pages are overwritten as they are
+ * deleted. FTS5 keeps a deleted row's words until it merges them away, so after a deletion,
+ * retraction or redaction (`scrub`) the pass ends by merging the whole full-text index. Then the
+ * write-ahead log, which holds pages from before the delete, is emptied. */
 export class SqliteIndex implements IndexStore {
   readonly path: string;
   private readonly db: Database;
+  /** What the file was built for and with: a file that says otherwise is emptied. */
+  private readonly built: Readonly<Record<string, string>>;
 
   constructor(options: SqliteIndexOptions) {
     this.path = options.path;
@@ -321,13 +336,16 @@ export class SqliteIndex implements IndexStore {
     if (!memory) mkdirSync(dirname(options.path), { recursive: true, mode: 0o700 });
     this.db = new Database(options.path, { create: true, strict: true });
     if (!memory && process.platform !== "win32") tryRestrictToOwner(options.path);
-    this.db.run("PRAGMA busy_timeout = 5000");
+    this.db.run(BUSY_TIMEOUT);
+    // The default depends on the build: Bun's own SQLite overwrites nothing it deletes, and
+    // macOS's leaves the pages it frees as they were.
+    this.db.run("PRAGMA secure_delete = ON");
     if (!memory) {
       this.db.run("PRAGMA journal_mode = WAL");
       this.db.run("PRAGMA synchronous = NORMAL");
     }
     this.db.run(TABLES);
-    const expected: Record<string, string> = {
+    this.built = {
       schema: INDEX_SCHEMA,
       deployment: options.deployment,
       events: JSON.stringify([...options.events].sort()),
@@ -335,18 +353,42 @@ export class SqliteIndex implements IndexStore {
       ...(options.scope !== undefined ? { scope: options.scope } : {}),
       ...(options.feed ? { feed: "kept" } : {}),
     };
-    this.transaction(() => {
+    const emptied = this.transaction(() => {
       const stored = this.metaAll();
-      const fresh = Object.keys(stored).length === 0;
-      const matches = Object.entries(expected).every(([k, v]) => stored[k] === v);
-      if (!fresh && !matches) {
-        this.db.run(DROP);
-        this.db.run(TABLES);
-      }
-      if (fresh || !matches) {
-        for (const [key, value] of Object.entries(expected)) this.setMeta(key, value);
-      }
+      if (Object.entries(this.built).every(([k, v]) => stored[k] === v)) return false;
+      this.startOver();
+      return true;
     });
+    if (emptied) {
+      // Pages an earlier version freed still hold what it deleted, and only VACUUM drops them.
+      // It has next to nothing to copy now. The file is marked as built after it, so one that a
+      // crash leaves in between is emptied again.
+      this.db.run("VACUUM");
+      this.transaction(() => this.markBuilt());
+      this.emptyLog();
+    }
+  }
+
+  /** Drop every table and create it again, empty. */
+  private startOver(): void {
+    this.db.run(DROP);
+    this.db.run(TABLES);
+  }
+
+  private markBuilt(): void {
+    for (const [key, value] of Object.entries(this.built)) this.setMeta(key, value);
+  }
+
+  /** Move the write-ahead log into the file and cut it to nothing: until then it holds pages from
+   * before a delete. While another connection reads or writes, this moves what it can and leaves
+   * the rest to the next call instead of waiting. */
+  private emptyLog(): void {
+    this.db.run("PRAGMA busy_timeout = 0");
+    try {
+      this.db.query("PRAGMA wal_checkpoint(TRUNCATE)").get();
+    } finally {
+      this.db.run(BUSY_TIMEOUT);
+    }
   }
 
   private metaAll(): Record<string, string> {
@@ -508,29 +550,24 @@ export class SqliteIndex implements IndexStore {
   }
 
   /** Drop a session (a tombstone, F10.2), as one transaction. The index remembers the removal
-   * with its read stamp, even for a session it never held, so an update read earlier that
-   * arrives late is refused. Returns false, changing nothing, when the index holds the session
-   * as read later. */
+   * with its read stamp and nothing else of the session, even for one it never held, so an
+   * update read earlier that arrives late is refused. Returns false, changing nothing, when the
+   * index holds the session as read later. */
   remove(owner: string, archive: string, readAt = 0): boolean {
     return this.transaction(() => {
       const existing = this.row(owner, archive);
-      if (existing !== null && existing.read_ms > readAt) return false;
-      if (existing === null) {
-        this.db
-          .query(
-            `INSERT INTO sessions (owner, archive_id, format, session_id, visibility, updated_at,
-               updated_ms, traces, read_ms, removed)
-             VALUES (?, ?, '', '', 'owner', '', 0, '[]', ?, 1)`,
-          )
-          .run(owner, archive, readAt);
-        return true;
+      if (existing !== null) {
+        if (existing.read_ms > readAt) return false;
+        this.dropEvents(existing.id);
+        this.db.query("DELETE FROM sessions WHERE id = ?").run(existing.id);
       }
-      this.dropEvents(existing.id);
       this.db
         .query(
-          "UPDATE sessions SET removed = 1, traces = '[]', event_count = 0, read_ms = ? WHERE id = ?",
+          `INSERT INTO sessions (owner, archive_id, format, session_id, visibility, updated_at,
+             updated_ms, traces, read_ms, removed)
+           VALUES (?, ?, '', '', 'owner', '', 0, '[]', ?, 1)`,
         )
-        .run(readAt, existing.id);
+        .run(owner, archive, readAt);
       return true;
     });
   }
@@ -794,11 +831,18 @@ export class SqliteIndex implements IndexStore {
       for (const update of page.updates) {
         if (!this.apply(update)) refused.push(update.session.archive_id);
       }
+      let scrub = page.updates.some(
+        (u) => u.scrub === true && !refused.includes(u.session.archive_id),
+      );
       let removed = 0;
-      for (const { archive, read_at } of page.removals) {
-        const held = this.session(page.owner, archive) !== null;
-        if (this.remove(page.owner, archive, read_at) && held) removed++;
+      for (const removal of page.removals) {
+        const existing = this.row(page.owner, removal.archive);
+        if (!this.remove(page.owner, removal.archive, removal.read_at)) continue;
+        if (existing?.removed === 0) removed++;
+        // Even one removed before: it may have been for another reason, with no merge after it.
+        if (existing !== null && removal.scrub) scrub = true;
       }
+      if (scrub) this.setMeta("scrub_due", crypto.randomUUID());
       this.record(page.owner, page.feed);
       const holdFeed = page.holdIfRefused === true && refused.length > 0;
       if (!holdFeed && (page.cursor !== undefined || page.seen.length > 0)) {
@@ -898,20 +942,43 @@ export class SqliteIndex implements IndexStore {
 
   /** Empties the file under a new generation: searches are refused until it catches up. */
   async reset(): Promise<string> {
-    return this.transaction(() => {
-      const generation = crypto.randomUUID();
+    const generation = crypto.randomUUID();
+    this.transaction(() => {
+      this.startOver();
+      this.markBuilt();
       this.setMeta("generation", generation);
-      this.db.run("DELETE FROM events_text");
-      this.db.run("DELETE FROM events");
-      this.db.run("DELETE FROM llm_calls");
-      this.db.run("DELETE FROM sessions");
-      this.db.run("DELETE FROM seen");
-      this.db.run("DELETE FROM feeds");
-      this.db.run("DELETE FROM changes");
-      this.db.run("DELETE FROM meta WHERE key IN ('ready_at', 'caught_up_at', 'feed_through')");
-      return generation;
     });
+    this.emptyLog();
+    return generation;
   }
 
-  async maintain(_signal: AbortSignal): Promise<void> {}
+  async maintain(signal: AbortSignal): Promise<void> {
+    const due = this.meta("scrub_due");
+    if (due !== undefined && (await this.mergeText(signal))) {
+      // Not when another process deleted more meanwhile: the next pass merges again.
+      this.db.query("DELETE FROM meta WHERE key = 'scrub_due' AND value = ?").run(due);
+    }
+    this.emptyLog();
+  }
+
+  async compact(signal: AbortSignal): Promise<void> {
+    await this.maintain(signal);
+  }
+
+  /** Merge the full-text index into one segment, which leaves out the words of deleted rows.
+   * False when told to stop first. */
+  private async mergeText(signal: AbortSignal): Promise<boolean> {
+    // A negative count merges every segment, not only levels with enough of them. FTS5 has
+    // nothing left to merge once a call changes fewer than two rows.
+    const merge = this.db.query("INSERT INTO events_text (events_text, rank) VALUES ('merge', ?)");
+    const changes = this.db.query("SELECT total_changes() AS n");
+    const count = () => (changes.get() as { n: number }).n;
+    while (!signal.aborted) {
+      const before = count();
+      merge.run(-MERGE_PAGES);
+      if (count() - before < 2) return true;
+      await setImmediate();
+    }
+    return false;
+  }
 }
