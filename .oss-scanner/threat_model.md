@@ -2,7 +2,8 @@
 
 For Anthropic's OSS Scanner, which reads this before it scans seshi. What seshi promises is in
 [SECURITY.md](../SECURITY.md); this file says how that applies to a scan and how we rate findings.
-Where the two disagree, SECURITY.md is right.
+Where the two disagree, SECURITY.md is right, except on what an org key holder can read: there, go by
+"The org key is trust, not identity" below.
 
 ## What this project does and where untrusted input enters
 
@@ -112,8 +113,9 @@ network; `packages/ts/auth/src/*.test.ts` and `packages/ts/store/src/*.test.ts` 
 Skipped here: tests against live S3, Azure and GCS buckets, tests that need a user other than root,
 Windows, macOS or PowerShell, and a test with a real agent.
 
-These can fail without a bug. The first depends on the file system, the others on timing, and pass
-alone or on an idle machine:
+These can fail without a bug. The first depends on the file system, the others on timing. The SQL test
+fails on most runs with two CPUs, even alone, and passes with four; the other two pass alone or on an
+idle machine:
 
 - `scripts/github-action/action.test.ts`, "when it can't copy the runner's config at the end", when
   `/tmp` is on btrfs
