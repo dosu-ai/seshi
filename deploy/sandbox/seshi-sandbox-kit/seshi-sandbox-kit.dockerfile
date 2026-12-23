@@ -4,7 +4,7 @@
 # SHA256SUMS, and the seshi-sandbox helper, laid onto scratch so the overlay lands on any agent
 # image. The fetch stage runs on the build platform and never runs the binary it downloads, so
 # a multi-platform build needs no emulation.
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS fetch
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS fetch
 ARG SESHI_VERSION
 ARG SESHI_SHA256_AMD64=f321ba02bd693795a9c6d5767afdf47d67a2ce2ef45d2583483f5f7ec162ec1d
 ARG SESHI_SHA256_ARM64=8368e51762f2dd97383837018f2d01ae93bc2d7a8b687194a791e92755971fc5
