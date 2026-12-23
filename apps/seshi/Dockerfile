@@ -81,7 +81,7 @@ COPY dist/docker/linux-$TARGETARCH${VARIANT:+-$VARIANT}/ /out/
 
 FROM $BINARY AS binary
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 ARG TARGETARCH
 RUN --mount=type=cache,id=seshi-apt-cache-$TARGETARCH,target=/var/cache/apt,sharing=locked \
   --mount=type=cache,id=seshi-apt-lists-$TARGETARCH,target=/var/lib/apt/lists,sharing=locked \
