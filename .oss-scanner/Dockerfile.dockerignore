@@ -1,0 +1,14 @@
+# Read instead of the root .dockerignore, which leaves out the tests, testdata, docs and scripts
+# a scan needs. This leaves out only what git does not track: installs, builds and secrets.
+**/node_modules
+**/.venv
+**/.env
+**/.env.*
+!**/.env.example
+**/*.tfstate
+**/*.tfstate.*
+**/*.tfvars
+dist
+.verify
+deploy/compose/config
+deploy/compose/compose.override.yaml
