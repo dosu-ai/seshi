@@ -53,10 +53,14 @@ the IdP's published keys, issuer, audience, expiry, nonce) and used only to obta
 token. There is no shared HS256 secret: nothing outside the server can mint a token. Static
 tokens from config are compared in constant time and must be at least 16 characters.
 
-**The org key is trust, not identity.** Without an IdP, anyone holding the org key can write
-as any username and read org-wide; such sessions are marked `owner_basis: claimed`. It cannot
-delete, and it cannot replace a session whose owner was verified. Rotating it (`seshi admin
-init --rotate-org-key`) is the only cut-off. Use an IdP where people must be verified.
+**The org key is trust, not identity.** While it is on (`auth.org_key.enabled`, the default, with
+or without an IdP), anyone holding it can state any username. They can then write as that person
+and read that person's sessions, private ones included, as well as every `org` session. What they
+write is marked `owner_basis: claimed`. The key cannot delete a session without that session's
+retraction secret, and it cannot change a session whose owner was verified. To cut it off, rotate
+it (`seshi admin init --rotate-org-key`), or set `auth.org_key.enabled = false` and restart the
+server once everyone has signed in or used an invite. `owner` visibility is only enforced with
+the key off.
 
 **The bucket credential lives only on the server.** Clients never receive it. `GET /v1/me`
 reports the bucket URL and region so a client can tell a reader where to look; it never
