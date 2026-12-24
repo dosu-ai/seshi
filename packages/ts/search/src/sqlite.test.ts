@@ -653,10 +653,18 @@ describe("SqliteIndex: text it no longer holds", () => {
     for (let n = 0; n < 1200; n++) index.apply(wordy(n));
     const gone = Array.from({ length: 240 }, (_, i) => i * 5);
     // FTS5 stores a word without the start it shares with the word before it: look for ends.
-    const ends = (n: number) => Array.from({ length: 40 }, (_, i) => word(n, i).slice(8));
+    const ends = new Set(
+      gone.flatMap((n) => Array.from({ length: 40 }, (_, i) => word(n, i).slice(8))),
+    );
+    // One pass over the file for all 9,600 ends: a search for each took over 20 s.
     const left = () => {
       const file = readFileSync(path).toString("latin1");
-      return gone.flatMap(ends).filter((end) => file.includes(end));
+      const found = new Set<string>();
+      for (let at = 0; at + 16 <= file.length; at++) {
+        const end = file.slice(at, at + 16);
+        if (ends.has(end)) found.add(end);
+      }
+      return [...found];
     };
     await commit(index, {
       removals: gone.map((n) => ({ archive: H(n), read_at: 2, scrub: true })),
