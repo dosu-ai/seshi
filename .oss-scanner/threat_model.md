@@ -2,8 +2,7 @@
 
 For Anthropic's OSS Scanner, which reads this before it scans seshi. What seshi promises is in
 [SECURITY.md](../SECURITY.md); this file says how that applies to a scan and how we rate findings.
-Where the two disagree, SECURITY.md is right, except on what an org key holder can read: there, go by
-"The org key is trust, not identity" below.
+Where the two disagree, SECURITY.md is right.
 
 ## What this project does and where untrusted input enters
 
