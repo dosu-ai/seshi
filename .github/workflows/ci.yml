@@ -154,7 +154,13 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
         working-directory: .
+      # The cache key from this package's own files. The default globs (**/pyproject.toml and the
+      # like) walk node_modules, which took a minute, and matched node-gyp's pyproject.toml.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          cache-dependency-glob: |
+            packages/py/client/pyproject.toml
+            packages/py/client/uv.lock
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
