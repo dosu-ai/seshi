@@ -232,6 +232,22 @@ describe.skipIf(!posix)("buildNpm", () => {
     expect(readFileSync(join(out, "launcher-seshi/README.md"), "utf8")).toContain("npm i -g seshi");
   });
 
+  it("leaves the Cursor extension out of the build, and of SHA256SUMS, when asked", async () => {
+    const out = mkdtempSync(join(tmpdir(), "seshi-no-extension-"));
+    try {
+      const assets = await buildRelease({
+        out,
+        targets: [],
+        extension: false,
+        packageExtension: () => Promise.reject(new Error("packaged")),
+      });
+      expect(assets.map((a) => a.name)).toEqual(["install.sh", "install.ps1"]);
+      expect(readFileSync(join(out, "SHA256SUMS"), "utf8")).not.toContain(".vsix");
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
   it("refuses archives that do not match SHA256SUMS, or a missing line", async () => {
     const bad = mkdtempSync(join(tmpdir(), "seshi-npm-bad-"));
     try {
