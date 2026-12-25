@@ -95,8 +95,8 @@ outside this workflow.
    `seshi` ([below](#pypi)).
 7. **`verify`** installs the published release on all six platforms with `install.sh` or
    `install.ps1` from GitHub, smoke tests it, then `npm i -g @dosu/seshi@X.Y.Z` and
-   `npx @dosu/seshi@X.Y.Z --version`, once each. Before installing it waits until every npm
-   install can see X.Y.Z of the launcher and every platform package
+   `npx @dosu/seshi@X.Y.Z --version`, once each. It starts after **`npm-served`**, one Linux job
+   that waits until every npm install can see X.Y.Z of the launcher and every platform package
    (`scripts/release/wait-npm.ts`, [npm and its CDN](#npm-and-its-cdn)), so an install
    without the binary is a broken release, not a slow registry.
 8. **`helm`** calls `.github/workflows/helm.yml` at tag `vX.Y.Z` after `image` finishes:
@@ -117,7 +117,8 @@ no binary, and `--prefer-online` does not help: it only revalidates npm's own ca
 then waits out the `max-age` the origin's `Cache-Control` gives, plus 30 seconds. After that no
 CDN node can hold a copy from before. Reading the CDN instead would cache the old document on
 the nodes it reaches, and one node listing the version says nothing about the others. The wait
-adds about five and a half minutes to `npm` (before the launcher) and to `verify`.
+adds about five and a half minutes to `npm` (before the launcher) and to `npm-served` (before
+`verify`).
 
 ## Targets
 
