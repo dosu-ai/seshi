@@ -11,7 +11,15 @@ import {
   runBuild,
   stripLanceNative,
 } from "../build-binary";
-import { type ArchiveEntry, checksumFile, readArchive, sha256, tarGz, zip } from "./archive";
+import {
+  type ArchiveEntry,
+  checksumFile,
+  RELEASE_COMPRESSION,
+  readArchive,
+  sha256,
+  tarGz,
+  zip,
+} from "./archive";
 import { adhocSign } from "./macho-sign";
 import {
   CHECKSUMS,
@@ -50,6 +58,12 @@ export interface BuildReleaseOptions {
   sql?: boolean;
   /** Packages the Cursor extension into `outfile` (a .vsix). */
   packageExtension?: (outfile: string) => Promise<void>;
+  /** Package the Cursor extension (true). It is the same file on every platform, and vsce comes
+   * from npm each time, which takes Windows half a minute: CI's Windows builds leave it out. */
+  extension?: boolean;
+  /** zlib's level for the archives (`RELEASE_COMPRESSION`). Level 1 takes a fifth of the time
+   * and makes files a quarter larger: for builds that are tested and thrown away. */
+  compression?: number;
   log?: (line: string) => void;
 }
 
@@ -111,13 +125,16 @@ export function archiveFor(
   license: Uint8Array,
   mtime = 0,
   beside: readonly DuckdbFile[] = [],
+  compression = RELEASE_COMPRESSION,
 ) {
   const entries: ArchiveEntry[] = [
     { name: target.binary, data: binary, mode: 0o755 },
     { name: "LICENSE", data: license, mode: 0o644 },
     ...beside.map((f) => ({ name: f.name, data: f.data, mode: 0o644 })),
   ];
-  return target.os === "windows" ? zip(entries, mtime) : tarGz(entries, mtime);
+  return target.os === "windows"
+    ? zip(entries, mtime, compression)
+    : tarGz(entries, mtime, compression);
 }
 
 export async function buildRelease(options: BuildReleaseOptions): Promise<ReleaseAsset[]> {
@@ -168,7 +185,7 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
       writeFileSync(join(options.out, "bin", dir, file.name), file.data);
     }
     const binary = readFileSync(outfile);
-    const archive = archiveFor(target, binary, license, mtime, beside);
+    const archive = archiveFor(target, binary, license, mtime, beside, options.compression);
     const back = readArchive(asset, archive);
     const archived = back.find((e) => e.name === target.binary);
     if (!archived || sha256(archived.data) !== sha256(binary)) {
@@ -205,13 +222,15 @@ export async function buildRelease(options: BuildReleaseOptions): Promise<Releas
       `integrations/cursor/extension/package.json says ${manifest.version}, not ${version}; run scripts/release-version.ts first`,
     );
   }
-  log(`package ${vsix}`);
-  await (options.packageExtension ?? ((outfile) => packageCursorExtension(outfile, root)))(
-    join(options.out, vsix),
-  );
-  const extension = readFileSync(join(options.out, vsix));
-  files.set(vsix, extension);
-  assets.push({ name: vsix, sha256: sha256(extension), size: extension.byteLength });
+  if (options.extension !== false) {
+    log(`package ${vsix}`);
+    await (options.packageExtension ?? ((outfile) => packageCursorExtension(outfile, root)))(
+      join(options.out, vsix),
+    );
+    const extension = readFileSync(join(options.out, vsix));
+    files.set(vsix, extension);
+    assets.push({ name: vsix, sha256: sha256(extension), size: extension.byteLength });
+  }
   writeFileSync(join(options.out, CHECKSUMS), checksumFile(files));
   log(`${CHECKSUMS}: ${files.size} assets`);
   return assets;
@@ -260,14 +279,22 @@ if (import.meta.main) {
       version: { type: "string" },
       target: { type: "string", multiple: true },
       out: { type: "string" },
+      compression: { type: "string" },
+      "no-extension": { type: "boolean" },
     },
     strict: true,
   });
   try {
+    const compression = Number(values.compression ?? RELEASE_COMPRESSION);
+    if (!Number.isInteger(compression) || compression < 1 || compression > 9) {
+      throw new Error(`--compression is 1 to 9, not ${values.compression}`);
+    }
     const assets = await buildRelease({
       out: resolve(values.out ?? join(ROOT, "dist/release")),
       targets: selectTargets(values.target ?? []),
       ...(values.version ? { version: values.version } : {}),
+      compression,
+      extension: values["no-extension"] !== true,
       log: (line) => console.log(`release: ${line}`),
     });
     for (const asset of assets) {
