@@ -19,12 +19,14 @@ and `@seshi/client` libraries), and install scripts for macOS/Linux (`install.sh
   the same entries and time. Unix modes are kept (the binary is 0755, in the zip's external
   attributes too). `checksumFile`/`parseChecksums` read and write `sha256sum`'s format. The tests
   unpack with the system `tar` and `unzip -t` and check with `shasum -c`.
-- **Release build** (`build.ts`, `bun run release:build [--target id|host]… [--version] [--out]`):
+- **Release build** (`build.ts`, `bun run release:build [--target id|host]… [--version] [--out]
+  [--compression 1-9] [--no-extension]`):
   compiles each target with `buildCommand` from `scripts/build-binary.ts` (same flags as `bun run
   build`, including the no-autoload ones), archives the binary with `LICENSE`, reads every
   archive back and compares the binary, runs the host's binary (`seshi <version>` or it fails),
   copies the install scripts, and writes `SHA256SUMS` over every asset. `--version` must equal
-  `@seshi/model`'s package.json, since the binary embeds it.
+  `@seshi/model`'s package.json, since the binary embeds it. CI's gates, whose archives are
+  thrown away, pass `--compression 1`, and on Windows `--no-extension`.
 - **npm packages** (`npm.ts`, `bun run release:npm --version X [--from] [--out]`), built from the
   release's archives after checking them against `SHA256SUMS`:
   - `@seshi/cli-<id>`: `bin/seshi[.exe]` (0755), `os`, `cpu`, `libc: ["glibc"]` on Linux,

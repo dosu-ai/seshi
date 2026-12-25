@@ -173,6 +173,7 @@ asset tampering when rebuilding the kit from a tag.
 ```sh
 bun run release:build --target host            # dist/release/: this machine's archive, scripts, SHA256SUMS
 bun run release:build                          # every target (downloads each target's Bun runtime)
+bun run release:build --target host --compression 1 --no-extension   # faster: larger archives, no .vsix
 bun run release:smoke dist/release/bin/darwin-arm64/seshi --keychain off
 bun run release:npm --version "$(jq -r .version packages/ts/model/package.json)"   # dist/npm/
 bun run release:publish-npm --dry-run

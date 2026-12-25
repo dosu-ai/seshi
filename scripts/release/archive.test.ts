@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   checksumFile,
   parseChecksums,
+  RELEASE_COMPRESSION,
   readArchive,
   readTarGz,
   readZip,
@@ -82,6 +83,15 @@ describe("tar.gz", () => {
     for (const name of ["", "/abs", "../up", "a/../b", "back\\slash", "x".repeat(100)]) {
       expect(() => tarGz([{ name, data: new Uint8Array() }])).toThrow(/not supported/);
     }
+  });
+
+  it("compresses as a release does unless told otherwise, and reads back either", () => {
+    const entries = [{ name: "a", data: enc("seshi ".repeat(5000).concat("x".repeat(5000))) }];
+    const fast = tarGz(entries, 0, 1);
+    expect(sha256(tarGz(entries))).toBe(sha256(tarGz(entries, 0, RELEASE_COMPRESSION)));
+    expect(fast.byteLength).toBeGreaterThan(tarGz(entries).byteLength);
+    expect(readTarGz(fast)[0]?.data).toEqual(entries[0]?.data);
+    expect(readZip(zip(entries, 0, 1))[0]?.data).toEqual(entries[0]?.data);
   });
 
   it("notices a damaged header", () => {
