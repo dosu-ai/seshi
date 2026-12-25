@@ -8,6 +8,8 @@ export interface ArchiveEntry {
 }
 
 const BLOCK = 512;
+/** zlib's level for a release's archives: the smallest files, since people download them. */
+export const RELEASE_COMPRESSION = 9;
 const MAX_SIZE = 0xffffffff;
 
 function checkEntry(entry: ArchiveEntry): void {
@@ -51,7 +53,11 @@ function tarHeader(entry: ArchiveEntry, mtime: number): Buffer {
   return header;
 }
 
-export function tarGz(entries: readonly ArchiveEntry[], mtime = 0): Uint8Array {
+export function tarGz(
+  entries: readonly ArchiveEntry[],
+  mtime = 0,
+  level = RELEASE_COMPRESSION,
+): Uint8Array {
   const parts: Buffer[] = [];
   for (const entry of entries) {
     checkEntry(entry);
@@ -60,7 +66,7 @@ export function tarGz(entries: readonly ArchiveEntry[], mtime = 0): Uint8Array {
     if (pad) parts.push(Buffer.alloc(pad, 0));
   }
   parts.push(Buffer.alloc(BLOCK * 2, 0));
-  return gzipSync(Buffer.concat(parts), { level: 9 });
+  return gzipSync(Buffer.concat(parts), { level });
 }
 
 function readOctal(block: Buffer, offset: number, width: number): number {
@@ -112,7 +118,11 @@ function dosTime(mtime: number): { time: number; date: number } {
 
 const crc32 = (data: Uint8Array) => Bun.hash.crc32(data) >>> 0;
 
-export function zip(entries: readonly ArchiveEntry[], mtime = 0): Uint8Array {
+export function zip(
+  entries: readonly ArchiveEntry[],
+  mtime = 0,
+  level = RELEASE_COMPRESSION,
+): Uint8Array {
   const { time, date } = dosTime(mtime);
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
@@ -120,7 +130,7 @@ export function zip(entries: readonly ArchiveEntry[], mtime = 0): Uint8Array {
   for (const entry of entries) {
     checkEntry(entry);
     const name = Buffer.from(entry.name, "utf8");
-    const compressed = deflateRawSync(entry.data, { level: 9 });
+    const compressed = deflateRawSync(entry.data, { level });
     const crc = crc32(entry.data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
