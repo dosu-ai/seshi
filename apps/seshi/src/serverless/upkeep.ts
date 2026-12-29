@@ -36,15 +36,12 @@ export interface UpkeepRun {
 }
 
 interface UpkeepState {
-  /** When each job last started or, when that run failed, ended. */
+  /** When each job last ran: its start or, when it failed, its end. */
   last: Partial<Record<UpkeepJob, string>>;
-  /** Failures in a row, of the jobs whose last run failed. */
+  /** Failures in a row. A run counts as one from its start until it works, so one that takes the
+   * process or the disk's last room with it is not run again at once. */
   failures: Partial<Record<UpkeepJob, number>>;
 }
-
-/** State that could not be written, by its file: the full disk that fails a job can refuse this
- * file too, and the job must still wait. */
-const unsaved = new Map<string, UpkeepState>();
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -53,11 +50,8 @@ function stateFile(bucket: ServerlessBucket): string {
 }
 
 function readUpkeep(bucket: ServerlessBucket): UpkeepState {
-  const file = stateFile(bucket);
-  const held = unsaved.get(file);
-  if (held) return held;
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<UpkeepState>;
+    const parsed = JSON.parse(readFileSync(stateFile(bucket), "utf8")) as Partial<UpkeepState>;
     return { last: parsed.last ?? {}, failures: parsed.failures ?? {} };
   } catch {
     return { last: {}, failures: {} };
@@ -65,10 +59,7 @@ function readUpkeep(bucket: ServerlessBucket): UpkeepState {
 }
 
 function writeUpkeep(bucket: ServerlessBucket, state: UpkeepState): void {
-  const file = stateFile(bucket);
-  unsaved.set(file, state);
-  writePrivateFile(file, `${JSON.stringify(state, null, 2)}\n`);
-  unsaved.delete(file);
+  writePrivateFile(stateFile(bucket), `${JSON.stringify(state, null, 2)}\n`);
 }
 
 /** How long after its last run `job` is due again. */
@@ -146,20 +137,19 @@ export async function runUpkeep(
     if (!due) continue;
     let run: UpkeepRun;
     try {
+      state.last[job] = now.toISOString();
+      state.failures[job] = failures + 1;
+      // On a disk too full for this, the job does not start.
+      writeUpkeep(bucket, state);
       run = await runJob(bucket, job, now);
     } catch (err) {
       run = { job, ok: false, summary: message(err) };
     }
     runs.push(run);
     options.log?.(`upkeep ${job}: ${run.ok ? "" : "failed: "}${run.summary}`);
-    if (run.ok) {
-      state.last[job] = now.toISOString();
-      delete state.failures[job];
-    } else {
-      // From its end: a build can fail after longer than the wait.
-      state.last[job] = clock().toISOString();
-      state.failures[job] = failures + 1;
-    }
+    if (run.ok) delete state.failures[job];
+    // A build can fail after longer than the wait.
+    else state.last[job] = clock().toISOString();
   }
   if (runs.length > 0) writeUpkeep(bucket, state);
   return runs;

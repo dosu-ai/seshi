@@ -15,8 +15,9 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-/** A bucket whose index takes `buildMs` to fail while `full`, with its state under `state`. */
-function machine(state: string, buildMs = 0) {
+/** A bucket whose index takes `buildMs` to fail while `full`, with its state under `state`,
+ * calling `during` in each build. */
+function machine(state: string, buildMs = 0, during = () => {}) {
   const disk = { full: true };
   const builds: number[] = [];
   const bucket = {
@@ -26,6 +27,7 @@ function machine(state: string, buildMs = 0) {
       search: {
         catchUp: async () => {
           builds.push(clock);
+          during();
           if (!disk.full) return { indexed: 1, removed: 0 };
           clock += buildMs;
           throw new Error("disk I/O error");
@@ -77,18 +79,24 @@ describe("runUpkeep", () => {
     expect(await ticks(16)).toEqual([0, 4, 9]);
   });
 
-  it("waits as long when the full disk refuses the state file too", async () => {
+  it("counts a build as failed until it works, so one that ends the process waits too", async () => {
+    onlySearch(dir);
+    const { disk, ticks } = machine(dir, 0, () => {
+      expect(JSON.parse(readFileSync(join(dir, "upkeep.json"), "utf8")).failures.search).toBe(1);
+    });
+    disk.full = false;
+    expect(await ticks(2)).toEqual([0, 1]);
+    expect(JSON.parse(readFileSync(join(dir, "upkeep.json"), "utf8")).failures).toEqual({});
+  });
+
+  it("starts no build while the disk has no room for the state file", async () => {
     // A file where the state folder should be: nothing can be written under it.
     const state = join(dir, "state");
     writeFileSync(state, "");
     const { disk, ticks } = machine(state);
-    expect(await ticks(8)).toEqual([0, 1, 3, 7]);
-    // Room again: the state is written, and the next ticks go by it.
+    expect(await ticks(5)).toEqual([]);
     rmSync(state);
     disk.full = false;
-    expect(await ticks(9)).toEqual([7, 8]);
-    expect(JSON.parse(readFileSync(join(state, "upkeep.json"), "utf8")).failures.search).toBe(
-      undefined,
-    );
+    expect(await ticks(2)).toEqual([0, 1]);
   });
 });

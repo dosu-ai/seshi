@@ -77,7 +77,8 @@ step 5 failing turns the sweep off.
 `daemon --once`): search catch-up every `search.interval`, the owner's-folder sweep daily (only
 when conditional deletes passed), record pruning every 6 hours, the storage test daily. Last runs
 are kept in the bucket's state folder, with the failures in a row: a job that fails waits a minute
-from its end, doubled per failure up to an hour, and never less than its own period.
+from its end, doubled per failure up to an hour, and never less than its own period. A run counts
+as a failure from its start until it works, so one that kills the process waits too.
 
 **Search (F11.9).** The indexer takes `owners` (scope `mine`) and `admit` (scope `visible`:
 others' owner-only sessions are left out, and removed if one turns private). `seshi search`
