@@ -534,13 +534,13 @@ them in `optimize()`.
 
 **Commits by bytes.** Outside a build too, `IndexWriter.batchBytes` (`search.lance.batch_bytes`,
 32 MiB) bounds what one commit holds, so a worker's memory follows the setting rather than the
-shape of its backlog. The indexer reads a page into the batch a few entries at a time and,
+shape of its backlog. The indexer reads a page into the batch a few sessions at a time and,
 once the batch holds about that many bytes (`planBytes`: each event's text in UTF-8 three
 times, for the word prefixes LanceDB indexes beside it, and 256 bytes a row for the rest),
 commits it with its cursor at the last entry in it, as if the page had ended there. A step
-starts at one entry, at most doubles after a step that added rows, and shrinks so a step's
+starts at one session, at most doubles after a step that added rows, and shrinks so a step's
 sessions come to about a quarter of the bytes by the last step's average, never past eight
-entries. So a commit holds about `batch_bytes` and a quarter more; past that, one step's
+sessions. So a commit holds about `batch_bytes` and a quarter more; past that, one step's
 sessions: one session when sessions are large, and at most eight when long sessions follow
 short ones. `limits.max_upload_bytes` bounds each upload, not a session sent in several, so
 the setting does not bound one session. A session is never split across commits: a replace

@@ -1235,6 +1235,16 @@ describe("the indexer (F10.2)", () => {
     expect(reads.count.trace).toBe(160);
   });
 
+  it("with a bound on bytes, plans a session uploaded in parts once, with others beside it", async () => {
+    await sessions(40, 4);
+    const reads = metered();
+    const { indexer } = setup({}, reads.store);
+    expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 40 });
+    // Four entries name each session, and one step takes them all.
+    expect(reads.count).toEqual({ entry: 160, metadata: 40, trace: 160 });
+    expect(reads.peak.metadata).toBe(MAX_BYTES_STEP);
+  });
+
   it("plans the sessions a commit refused 32 at once, within the same 32 reads", async () => {
     await sessions(40, 4);
     const reads = metered();

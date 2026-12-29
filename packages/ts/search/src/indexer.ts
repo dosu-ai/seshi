@@ -33,10 +33,10 @@ import type {
 export const FEED_LAG_MS = 5 * 60 * 1000;
 export const FEED_PAGE = 500;
 export const RUN_BUDGET = 5000;
-/** With `batchBytes`, a page is read into its batch a few entries at a time, and committed part
- * way once the batch reaches the bytes. The step starts at one entry, at most doubles after a
+/** With `batchBytes`, a page is read into its batch a few sessions at a time, and committed part
+ * way once the batch reaches the bytes. The step starts at one session, at most doubles after a
  * step that added rows, and shrinks so a step's sessions come to about a quarter of
- * `batchBytes`, by the last step's average, never past this many entries. A commit holds about
+ * `batchBytes`, by the last step's average, never past this many sessions. A commit holds about
  * `batchBytes` and a quarter more; past that, one step's sessions: one session when sessions
  * are large, and at most this many when long sessions follow short ones. */
 export const MAX_BYTES_STEP = 8;
@@ -377,6 +377,25 @@ function planBytes(plan: Plan): number {
   return bytes;
 }
 
+/** Where a step from `from` ends: before the entry that would name one session more than
+ * `sessions`. A session uploaded in many parts has an entry for each, and reading it takes them
+ * all in one step. */
+function stepEnd(
+  entries: readonly (ChangeEntry | null)[],
+  from: number,
+  sessions: number,
+): { to: number; named: number } {
+  const named = new Set<string>();
+  let to = from;
+  for (; to < entries.length; to++) {
+    const archive = entries[to]?.archive_id;
+    if (archive === undefined || named.has(archive)) continue;
+    if (named.size === sessions) break;
+    named.add(archive);
+  }
+  return { to, named: named.size };
+}
+
 /** How much one commit of one owner's feed holds. `records` > 0 (a build): pages are gathered
  * until they hold that many records. `bytes` > 0: a commit ends once it holds that many bytes
  * (`planBytes`), part way through a page if need be. Otherwise each page is one commit. */
@@ -667,21 +686,21 @@ export class Indexer {
       const seen = await this.index.seen(generation, owner, listed);
       const fresh = listed.filter((k) => !seen.has(k));
       const entries = await mapLimit(fresh, SESSIONS_AT_ONCE, this.stop, (key) => this.entry(key));
-      // With a bound on bytes, the page goes into the batch a few entries at a time, and the
+      // With a bound on bytes, the page goes into the batch a few sessions at a time, and the
       // batch is committed as soon as it reaches the bytes, its cursor at the last entry in
       // it: as if the page had ended there. So no page of long sessions makes a commit
       // larger than the bound by more than a step's sessions (`MAX_BYTES_STEP`). The page's
       // last step is left to the check below, which commits at its end.
       let from = 0;
       while (gather.bytes > 0 && from < fresh.length) {
-        const to = Math.min(fresh.length, from + step);
+        const { to, named } = stepEnd(entries, from, step);
         const before = batch.bytes;
         await this.gather(owner, generation, batch, fresh.slice(from, to), entries.slice(from, to));
         const added = batch.bytes - before;
         // A step that added nothing (entries gone, or sessions planned again) says nothing of
         // the next sessions' size, so it leaves the step as it is.
         if (added > 0) {
-          const fits = Math.floor(gather.bytes / 4 / (added / (to - from)));
+          const fits = Math.floor(gather.bytes / 4 / (added / named));
           step = Math.max(1, Math.min(MAX_BYTES_STEP, step * 2, fits));
         }
         from = to;
