@@ -86,7 +86,7 @@ Building an index of 5,600 sessions from local disk takes about 6 seconds. With 
 | 8 KB each, uploaded in 4 parts | 5.1 s |
 | One 4 MB transcript each | 17.2 s |
 
-The last case is limited by one CPU core, and its memory use peaked at about 2.3 GB. Plan for that if you load many large sessions at once.
+The last case is limited by one CPU core. A SQLite index reads long sessions a few at a time, so its memory use follows your longest sessions, not how many you load at once: 500 sessions of 4 MB peaked at about 420 MB.
 
 ## Check the index
 
