@@ -534,13 +534,13 @@ them in `optimize()`.
 
 **Commits by bytes.** Outside a build too, `IndexWriter.batchBytes` (`search.lance.batch_bytes`,
 32 MiB) bounds what one commit holds, so a worker's memory follows the setting rather than the
-shape of its backlog. The indexer reads a page into the batch a few sessions at a time and,
+shape of its backlog. The indexer reads a page into the batch a few entries at a time and,
 once the batch holds about that many bytes (`planBytes`: each event's text in UTF-8 three
 times, for the word prefixes LanceDB indexes beside it, and 256 bytes a row for the rest),
 commits it with its cursor at the last entry in it, as if the page had ended there. A step
-starts at one session, at most doubles after a step that added rows, and shrinks so a step's
+starts at one entry, at most doubles after a step that added rows, and shrinks so a step's
 sessions come to about a quarter of the bytes by the last step's average, never past eight
-sessions. So a commit holds about `batch_bytes` and a quarter more; past that, one step's
+entries. So a commit holds about `batch_bytes` and a quarter more; past that, one step's
 sessions: one session when sessions are large, and at most eight when long sessions follow
 short ones. `limits.max_upload_bytes` bounds each upload, not a session sent in several, so
 the setting does not bound one session. A session is never split across commits: a replace
@@ -550,7 +550,8 @@ changes a field its events copy (visibility, branch, labels): those are read fro
 and written again beside the batch, by the merge's own byte slices (`MERGE_BYTES`). Once caught up,
 each page still ends its commit, so its sessions are searchable at once. Before, one page of up
 to 500 entries was one commit, so a backlog of long sessions put all of them in memory at once.
-The SQLite index has the same bound, fixed at 32 MiB.
+The SQLite index has the bound too, fixed at 32 MiB (`IndexWriter.sizedBatchBytes`). There a step
+takes up to 32 sessions while the logs left to read, by their metadata, come to at most that.
 
 Measured with `scripts/bench/ingest.ts --backlog` (every session uploaded first, then the
 worker started on them, on a 4-core host), the server's peak resident memory:

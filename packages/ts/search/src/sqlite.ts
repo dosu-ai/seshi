@@ -826,7 +826,7 @@ export class SqliteIndex implements IndexStore {
 
   /** A page of long sessions is written a few sessions at a time, so a first build neither holds
    * the page's text in memory nor loses all of it to a write that fails. */
-  async batchBytes(_generation: string): Promise<number> {
+  async sizedBatchBytes(_generation: string): Promise<number> {
     return BATCH_BYTES;
   }
 

@@ -33,13 +33,16 @@ import type {
 export const FEED_LAG_MS = 5 * 60 * 1000;
 export const FEED_PAGE = 500;
 export const RUN_BUDGET = 5000;
-/** With `batchBytes`, a page is read into its batch a few sessions at a time, and committed part
- * way once the batch reaches the bytes. The step starts at one session, at most doubles after a
+/** With `batchBytes`, a page is read into its batch a few entries at a time, and committed part
+ * way once the batch reaches the bytes. The step starts at one entry, at most doubles after a
  * step that added rows, and shrinks so a step's sessions come to about a quarter of
- * `batchBytes`, by the last step's average, never past this many sessions. A commit holds about
+ * `batchBytes`, by the last step's average, never past this many entries. A commit holds about
  * `batchBytes` and a quarter more; past that, one step's sessions: one session when sessions
  * are large, and at most this many when long sessions follow short ones. */
 export const MAX_BYTES_STEP = 8;
+/** With `sizedBatchBytes`, how many sessions of unknown size (their metadata counts no log
+ * bytes, as for one assembled from spans) one step reads. */
+const UNSIZED_AT_ONCE = 8;
 /** What one event or session row costs a commit besides its text: its other columns, as the
  * index writes them. An estimate, for `batchBytes`. */
 const ROW_BYTES = 256;
@@ -377,31 +380,35 @@ function planBytes(plan: Plan): number {
   return bytes;
 }
 
-/** Where a step from `from` ends: before the entry that would name one session more than
- * `sessions`. A session uploaded in many parts has an entry for each, and reading it takes them
- * all in one step. */
-function stepEnd(
-  entries: readonly (ChangeEntry | null)[],
-  from: number,
-  sessions: number,
-): { to: number; named: number } {
-  const named = new Set<string>();
-  let to = from;
-  for (; to < entries.length; to++) {
-    const archive = entries[to]?.archive_id;
-    if (archive === undefined || named.has(archive)) continue;
-    if (named.size === sessions) break;
-    named.add(archive);
-  }
-  return { to, named: named.size };
-}
-
 /** How much one commit of one owner's feed holds. `records` > 0 (a build): pages are gathered
  * until they hold that many records. `bytes` > 0: a commit ends once it holds that many bytes
- * (`planBytes`), part way through a page if need be. Otherwise each page is one commit. */
+ * (`planBytes`), part way through a page if need be. Otherwise each page is one commit. `sized`:
+ * the sessions read together are chosen by their logs' sizes, not by the last ones'. */
 export interface Gather {
   records: number;
   bytes: number;
+  sized: boolean;
+}
+
+/** A session's metadata, and when it was read. */
+interface Stamped {
+  readAt: number;
+  metadata: SessionMetadata | null;
+}
+
+/** About how many bytes of its log a session's traces not in `held` come from, by their share of
+ * its records; undefined when its metadata does not say. */
+function unreadBytes(
+  metadata: SessionMetadata | null,
+  held: readonly string[],
+): number | undefined {
+  if (metadata === null) return 0;
+  const count = (traces: SessionMetadata["traces"]) => traces.reduce((n, t) => n + t.records, 0);
+  const unread = metadata.traces.filter((t) => !held.includes(t.content_hash));
+  if (unread.length === 0) return 0;
+  const bytes = metadata.normalized?.bytes;
+  if (!bytes) return undefined;
+  return (bytes * count(unread)) / Math.max(1, count(metadata.traces));
 }
 
 /** Feed pages of one owner gathered for one commit. */
@@ -592,9 +599,12 @@ export class Indexer {
       this.readTo = { generation, owners: new Map() };
     }
     const readTo = this.readTo.owners;
+    const bytes = (await this.index.batchBytes?.(generation)) ?? 0;
+    const sizedBytes = (await this.index.sizedBatchBytes?.(generation)) ?? 0;
     const gather: Gather = {
       records: (await this.index.batchRecords?.(generation)) ?? 0,
-      bytes: (await this.index.batchBytes?.(generation)) ?? 0,
+      bytes: bytes || sizedBytes,
+      sized: bytes === 0 && sizedBytes > 0,
     };
     const start = this.resumeAfter === undefined ? 0 : list.indexOf(this.resumeAfter) + 1;
     this.resumeAfter = undefined;
@@ -686,21 +696,31 @@ export class Indexer {
       const seen = await this.index.seen(generation, owner, listed);
       const fresh = listed.filter((k) => !seen.has(k));
       const entries = await mapLimit(fresh, SESSIONS_AT_ONCE, this.stop, (key) => this.entry(key));
-      // With a bound on bytes, the page goes into the batch a few sessions at a time, and the
+      // With a bound on bytes, the page goes into the batch a few entries at a time, and the
       // batch is committed as soon as it reaches the bytes, its cursor at the last entry in
       // it: as if the page had ended there. So no page of long sessions makes a commit
       // larger than the bound by more than a step's sessions (`MAX_BYTES_STEP`). The page's
       // last step is left to the check below, which commits at its end.
       let from = 0;
+      const ahead = new Map<string, Stamped>();
       while (gather.bytes > 0 && from < fresh.length) {
-        const { to, named } = stepEnd(entries, from, step);
+        const to = gather.sized
+          ? await this.fitting(owner, generation, entries, from, gather.bytes, ahead)
+          : Math.min(fresh.length, from + step);
         const before = batch.bytes;
-        await this.gather(owner, generation, batch, fresh.slice(from, to), entries.slice(from, to));
+        await this.gather(
+          owner,
+          generation,
+          batch,
+          fresh.slice(from, to),
+          entries.slice(from, to),
+          ahead,
+        );
         const added = batch.bytes - before;
         // A step that added nothing (entries gone, or sessions planned again) says nothing of
         // the next sessions' size, so it leaves the step as it is.
         if (added > 0) {
-          const fits = Math.floor(gather.bytes / 4 / (added / named));
+          const fits = Math.floor(gather.bytes / 4 / (added / (to - from)));
           step = Math.max(1, Math.min(MAX_BYTES_STEP, step * 2, fits));
         }
         from = to;
@@ -720,7 +740,7 @@ export class Indexer {
         if (signal.aborted) return false;
         await this.index.afterCommit?.(signal);
       }
-      if (gather.bytes === 0) await this.gather(owner, generation, batch, fresh, entries);
+      if (gather.bytes === 0) await this.gather(owner, generation, batch, fresh, entries, ahead);
       const last = page.keys.at(-1);
       const next = held === undefined || (last !== undefined && last > held) ? last : held;
       const nextAt = next === undefined ? undefined : stampTime(next.slice(prefix.length));
@@ -756,16 +776,59 @@ export class Indexer {
     }
   }
 
+  /** Where the step from `from` ends: it takes the entries of up to `SESSIONS_AT_ONCE` sessions,
+   * while the logs they are read from come to at most `bytes`, and of one session at least. So
+   * short sessions are read together and long ones are not in memory together. Leaves the metadata
+   * it read in `ahead`. */
+  private async fitting(
+    owner: string,
+    generation: string,
+    entries: readonly (ChangeEntry | null)[],
+    from: number,
+    bytes: number,
+    ahead: Map<string, Stamped>,
+  ): Promise<number> {
+    const named = new Set<string>();
+    const replaced = new Set<string>();
+    let end = from;
+    for (; end < entries.length; end++) {
+      const entry = entries[end];
+      if (!entry || !HEX64.test(entry.archive_id)) continue;
+      if (!named.has(entry.archive_id) && named.size === SESSIONS_AT_ONCE) break;
+      named.add(entry.archive_id);
+      if (entry.replace === true) replaced.add(entry.archive_id);
+    }
+    const unread = [...named].filter((a) => !ahead.has(a));
+    await mapLimit(unread, SESSIONS_AT_ONCE, this.stop, async (a) => {
+      ahead.set(a, await this.stampedMetadata(owner, a));
+    });
+    const holds = await this.index.sessions(generation, owner, [...named]);
+    const taken = new Set<string>();
+    let size = 0;
+    for (let i = from; i < end; i++) {
+      const archive = entries[i]?.archive_id;
+      if (archive === undefined || !named.has(archive) || taken.has(archive)) continue;
+      // A replaced session is read again whole.
+      const held = replaced.has(archive) ? [] : (holds.get(archive)?.traces ?? []);
+      const metadata = ahead.get(archive)?.metadata ?? null;
+      size += unreadBytes(metadata, held) ?? bytes / UNSIZED_AT_ONCE;
+      if (size > bytes && taken.size > 0) return i;
+      taken.add(archive);
+    }
+    return end;
+  }
+
   /** Adds one page to `batch`: its entries, and a plan for each session it names. A session
    * the batch already planned is planned again, from its metadata as it is now, which is
    * newer than the entries on this page; both plans start from what the index held before the
-   * batch, as the commit checks them against that. */
+   * batch, as the commit checks them against that. Metadata in `ahead` is taken from there. */
   private async gather(
     owner: string,
     generation: string,
     batch: Batch,
     fresh: readonly string[],
     entries: readonly (ChangeEntry | null)[],
+    ahead: Map<string, Stamped>,
   ): Promise<void> {
     const named = entries.filter((e): e is ChangeEntry => e !== null && HEX64.test(e.archive_id));
     const archives = [...new Set(named.map((e) => e.archive_id))];
@@ -782,9 +845,18 @@ export class Indexer {
     for (const [a, session] of await this.index.sessions(generation, owner, unread)) {
       batch.holds.set(a, session);
     }
-    const plans = await mapLimit(archives, SESSIONS_AT_ONCE, this.stop, (a) =>
-      this.plan(owner, a, batch.holds.get(a) ?? null, batch.replaced.get(a), tracesOf(batch, a)),
-    );
+    const plans = await mapLimit(archives, SESSIONS_AT_ONCE, this.stop, (a) => {
+      const read = ahead.get(a);
+      ahead.delete(a);
+      return this.plan(
+        owner,
+        a,
+        batch.holds.get(a) ?? null,
+        batch.replaced.get(a),
+        tracesOf(batch, a),
+        read,
+      );
+    });
     archives.forEach((a, i) => {
       const plan = plans[i] as Plan;
       const earlier = batch.plans.get(a);
@@ -934,7 +1006,7 @@ export class Indexer {
     }
   }
 
-  /** What to do with a session, from its metadata now and what the index holds of it. Traces
+  /** What to do with a session, from its metadata now (or as `ahead` read it) and what the index holds of it. Traces
    * already in `cache` are not read again; those read are added to it. */
   private async plan(
     owner: string,
@@ -942,9 +1014,10 @@ export class Indexer {
     held: IndexedSession | null,
     replaced: Replaced | undefined,
     cache: Map<string, ReadTrace>,
+    ahead?: Stamped,
     attempt = 0,
   ): Promise<Plan> {
-    const { readAt, metadata } = await this.stampedMetadata(owner, archive);
+    const { readAt, metadata } = ahead ?? (await this.stampedMetadata(owner, archive));
     const gone = metadata === null || metadata.status === "redacted" || metadata.head === undefined;
     if (
       gone ||
@@ -964,7 +1037,7 @@ export class Indexer {
       return read;
     });
     if (traces.some((t) => t === null) && attempt === 0) {
-      return this.plan(owner, archive, held, replaced, cache, 1);
+      return this.plan(owner, archive, held, replaced, cache, undefined, 1);
     }
     const read = toRead
       .map((hash, i) => ({ hash, read: traces[i] ?? null }))
@@ -1001,10 +1074,7 @@ export class Indexer {
     };
   }
 
-  private async stampedMetadata(
-    owner: string,
-    archive: string,
-  ): Promise<{ readAt: number; metadata: SessionMetadata | null }> {
+  private async stampedMetadata(owner: string, archive: string): Promise<Stamped> {
     const readAt = this.now().getTime();
     const bytes = await this.read(keys.metadata(owner, archive));
     if (bytes === null) return { readAt, metadata: null };

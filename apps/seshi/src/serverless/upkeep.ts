@@ -8,10 +8,10 @@ import { runStorageTest, type ServerlessBucket, STORAGE_TEST_MAX_AGE_MS } from "
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 
-/** How long a job that failed waits before it runs again: a minute, doubled per failure in a
- * row, at most an hour, and never less than its own period. */
-const RETRY_MS = MINUTE_MS;
-const RETRY_MAX_MS = HOUR_MS;
+/** How long the search job waits after a failure: a minute, doubled per failure in a row, at
+ * most this. Each try reads sessions into memory again, and a disk that is full stays so for a
+ * while. */
+const SEARCH_RETRY_MAX_MS = 4 * MINUTE_MS;
 
 /** The daemon's jobs in serverless mode (F11, "The daemon in serverless mode"), by name, with
  * how often each runs. Uploads and the shared settings refresh are the uploader's. */
@@ -36,11 +36,10 @@ export interface UpkeepRun {
 }
 
 interface UpkeepState {
-  /** When each job last ran: its start or, when it failed, its end. */
   last: Partial<Record<UpkeepJob, string>>;
-  /** Failures in a row. A run counts as one from its start until it works, so one that takes the
-   * process or the disk's last room with it is not run again at once. */
-  failures: Partial<Record<UpkeepJob, number>>;
+  /** The search job's failures in a row. A run counts as one from its start until it works, so
+   * one that ends the process is not run again at once by the next. */
+  search_failures?: number;
 }
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -52,9 +51,9 @@ function stateFile(bucket: ServerlessBucket): string {
 function readUpkeep(bucket: ServerlessBucket): UpkeepState {
   try {
     const parsed = JSON.parse(readFileSync(stateFile(bucket), "utf8")) as Partial<UpkeepState>;
-    return { last: parsed.last ?? {}, failures: parsed.failures ?? {} };
+    return { last: parsed.last ?? {}, search_failures: parsed.search_failures };
   } catch {
-    return { last: {}, failures: {} };
+    return { last: {} };
   }
 }
 
@@ -62,11 +61,11 @@ function writeUpkeep(bucket: ServerlessBucket, state: UpkeepState): void {
   writePrivateFile(stateFile(bucket), `${JSON.stringify(state, null, 2)}\n`);
 }
 
-/** How long after its last run `job` is due again. */
-function waitOf(bucket: ServerlessBucket, job: UpkeepJob, failures: number): number {
-  const period = job === "search" ? bucket.instance.config.search.interval : UPKEEP_JOBS[job];
-  if (failures === 0) return period;
-  return Math.max(period, Math.min(RETRY_MS * 2 ** (failures - 1), RETRY_MAX_MS));
+function periodOf(bucket: ServerlessBucket, job: UpkeepJob, failures = 0): number {
+  if (job !== "search") return UPKEEP_JOBS[job];
+  const { interval } = bucket.instance.config.search;
+  if (failures === 0) return interval;
+  return Math.max(interval, Math.min(MINUTE_MS * 2 ** (failures - 1), SEARCH_RETRY_MAX_MS));
 }
 
 async function runJob(bucket: ServerlessBucket, job: UpkeepJob, now: Date): Promise<UpkeepRun> {
@@ -117,7 +116,7 @@ async function runJob(bucket: ServerlessBucket, job: UpkeepJob, now: Date): Prom
 }
 
 /** Run the jobs that are due, each at most once, and remember when. One that fails is logged
- * and tried again after `waitOf`. */
+ * and tried again at its next period, which failures of the search job lengthen. */
 export async function runUpkeep(
   bucket: ServerlessBucket,
   options: { now?: () => Date; log?: (line: string) => void; force?: readonly UpkeepJob[] } = {},
@@ -129,27 +128,29 @@ export async function runUpkeep(
   for (const job of Object.keys(UPKEEP_JOBS) as UpkeepJob[]) {
     if (job === "search" && !bucket.instance.search) continue;
     const last = state.last[job];
-    const failures = state.failures[job] ?? 0;
     const due =
       options.force?.includes(job) ||
       last === undefined ||
-      now.getTime() - Date.parse(last) >= waitOf(bucket, job, failures);
+      now.getTime() - Date.parse(last) >= periodOf(bucket, job, state.search_failures);
     if (!due) continue;
     let run: UpkeepRun;
     try {
-      state.last[job] = now.toISOString();
-      state.failures[job] = failures + 1;
-      // On a disk too full for this, the job does not start.
-      writeUpkeep(bucket, state);
+      if (job === "search") {
+        state.last.search = now.toISOString();
+        state.search_failures = (state.search_failures ?? 0) + 1;
+        // On a disk too full for this, the build does not start.
+        writeUpkeep(bucket, state);
+      }
       run = await runJob(bucket, job, now);
     } catch (err) {
       run = { job, ok: false, summary: message(err) };
     }
     runs.push(run);
     options.log?.(`upkeep ${job}: ${run.ok ? "" : "failed: "}${run.summary}`);
-    if (run.ok) delete state.failures[job];
-    // A build can fail after longer than the wait.
-    else state.last[job] = clock().toISOString();
+    // A build can fail after longer than the wait, so the wait is from its end.
+    const failedSearch = job === "search" && !run.ok;
+    state.last[job] = (failedSearch ? clock() : now).toISOString();
+    if (job === "search" && run.ok) delete state.search_failures;
   }
   if (runs.length > 0) writeUpkeep(bucket, state);
   return runs;

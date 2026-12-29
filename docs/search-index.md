@@ -33,7 +33,7 @@ A server reads the change feeds in the bucket, indexes what is new, waits 15 sec
 - **A person's first session** can take up to a minute longer, because Seshi looks for new owners once a minute.
 - **A burst of large sessions** takes as long as it takes to read them. The [table below](#how-long-indexing-takes) gives an idea.
 - **A failed read** stops that round. The next one starts again from the same place, so nothing is skipped.
-- **A first build that stops part way**, for example because the disk is full, goes on from the sessions it has already indexed. In serverless mode, the daemon [waits longer after each failure](serverless-laptops.md#what-runs-in-the-background). A search doesn't wait and tries at once.
+- **A build that stops part way**, for example because the disk is full, goes on from the sessions it has already indexed.
 
 In serverless mode, your machine catches up before it answers, unless it did so in the last 30 seconds and you have uploaded nothing since. The daemon also keeps the index current in the background.
 
@@ -78,15 +78,15 @@ A LanceDB index is usually rebuilt beside the live one, so search keeps working.
 
 ## How long indexing takes
 
-Building an index of 5,600 sessions from local disk takes about 6 seconds. With object storage, the time depends on how far away the bucket is. These are times for 500 new sessions from a store that takes 25 ms to answer each request:
+Building an index of 5,600 sessions from local disk takes about 6 seconds. With object storage, the time depends on how far away the bucket is. These are medians for 500 new sessions from a store that takes 25 ms to answer each request:
 
 | Sessions | Time for 500 |
 | --- | --- |
-| One 8 KB transcript each | 4.1 s |
-| 8 KB each, uploaded in 4 parts | 6.0 s |
-| One 4 MB transcript each, all of it searchable | 103 s |
+| One 8 KB transcript each | 1.7 s |
+| 8 KB each, uploaded in 4 parts | 5.1 s |
+| One 4 MB transcript each | 17.2 s |
 
-Seshi reads large sessions a few at a time and writes about 32 MB to the index at once, so its memory use depends on your largest sessions, not on how many there are. It peaked at about 270 MB in the last case. A session with a 150 MB transcript takes about 1.4 GB while it is being indexed.
+The last case is limited by one CPU core, and its memory use peaked at about 2.3 GB. Plan for that if you load many large sessions at once.
 
 ## Check the index
 

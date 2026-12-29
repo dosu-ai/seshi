@@ -59,13 +59,15 @@ function onlySearch(state: string): void {
   );
 }
 
+const stateOf = (state: string) => JSON.parse(readFileSync(join(state, "upkeep.json"), "utf8"));
+
 describe("runUpkeep", () => {
-  it("waits longer after each failed index build, at most an hour, until one works", async () => {
+  it("waits longer after each failed index build, at most four minutes, until one works", async () => {
     onlySearch(dir);
     const { disk, ticks } = machine(dir);
-    expect(await ticks(240)).toEqual([0, 1, 3, 7, 15, 31, 63, 123, 183]);
+    expect(await ticks(20)).toEqual([0, 1, 3, 7, 11, 15, 19]);
     disk.full = false;
-    // The build due at 243 works, and every tick after it runs again.
+    // The build due at 23 works, and every tick after it runs again.
     expect(await ticks(6)).toEqual([3, 4, 5]);
     disk.full = true;
     // A success resets the wait.
@@ -81,12 +83,12 @@ describe("runUpkeep", () => {
 
   it("counts a build as failed until it works, so one that ends the process waits too", async () => {
     onlySearch(dir);
-    const { disk, ticks } = machine(dir, 0, () => {
-      expect(JSON.parse(readFileSync(join(dir, "upkeep.json"), "utf8")).failures.search).toBe(1);
-    });
+    const during: unknown[] = [];
+    const { disk, ticks } = machine(dir, 0, () => during.push(stateOf(dir).search_failures));
     disk.full = false;
     expect(await ticks(2)).toEqual([0, 1]);
-    expect(JSON.parse(readFileSync(join(dir, "upkeep.json"), "utf8")).failures).toEqual({});
+    expect(during).toEqual([1, 1]);
+    expect(stateOf(dir).search_failures).toBeUndefined();
   });
 
   it("starts no build while the disk has no room for the state file", async () => {
