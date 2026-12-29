@@ -1006,8 +1006,9 @@ export class Indexer {
     }
   }
 
-  /** What to do with a session, from its metadata now (or as `ahead` read it) and what the index holds of it. Traces
-   * already in `cache` are not read again; those read are added to it. */
+  /** What to do with a session, from its metadata now (or `ahead`, read for this page already) and
+   * what the index holds of it. Traces already in `cache` are not read again; those read are added
+   * to it. */
   private async plan(
     owner: string,
     archive: string,
