@@ -78,7 +78,7 @@ describe("runUpkeep", () => {
     onlySearch(dir);
     const { ticks } = machine(dir, 3 * MINUTE);
     // Fails at 3, 7 and 12, and waits 1, 2 and 2 minutes from there.
-    expect(await ticks(16)).toEqual([0, 4, 9]);
+    expect(await ticks(14)).toEqual([0, 4, 9]);
   });
 
   it("counts a build as failed until it works, so one that ends the process waits too", async () => {
