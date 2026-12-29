@@ -9,9 +9,9 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 
 /** How long the search job waits after a failure: a minute, doubled per failure in a row, at
- * most this. Each try reads sessions into memory again, and a disk that is full stays so for a
- * while. */
-const SEARCH_RETRY_MAX_MS = 4 * MINUTE_MS;
+ * most this. Each try reads sessions into memory again, so it is not made every minute; longer
+ * would only keep the index behind once there is room for it. */
+const SEARCH_RETRY_MAX_MS = 2 * MINUTE_MS;
 
 /** The daemon's jobs in serverless mode (F11, "The daemon in serverless mode"), by name, with
  * how often each runs. Uploads and the shared settings refresh are the uploader's. */

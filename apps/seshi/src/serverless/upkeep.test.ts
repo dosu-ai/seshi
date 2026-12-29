@@ -62,22 +62,22 @@ function onlySearch(state: string): void {
 const stateOf = (state: string) => JSON.parse(readFileSync(join(state, "upkeep.json"), "utf8"));
 
 describe("runUpkeep", () => {
-  it("waits longer after each failed index build, at most four minutes, until one works", async () => {
+  it("waits longer after each failed index build, at most two minutes, until one works", async () => {
     onlySearch(dir);
     const { disk, ticks } = machine(dir);
-    expect(await ticks(20)).toEqual([0, 1, 3, 7, 11, 15, 19]);
+    expect(await ticks(10)).toEqual([0, 1, 3, 5, 7, 9]);
     disk.full = false;
-    // The build due at 23 works, and every tick after it runs again.
-    expect(await ticks(6)).toEqual([3, 4, 5]);
+    // The build due at 11 works, and every tick after it runs again.
+    expect(await ticks(4)).toEqual([1, 2, 3]);
     disk.full = true;
     // A success resets the wait.
-    expect(await ticks(8)).toEqual([0, 1, 3, 7]);
+    expect(await ticks(6)).toEqual([0, 1, 3, 5]);
   });
 
   it("counts the wait from when the build failed, not from when it began", async () => {
     onlySearch(dir);
     const { ticks } = machine(dir, 3 * MINUTE);
-    // Fails at 3, 7 and 12, and waits 1, 2 and 4 minutes from there.
+    // Fails at 3, 7 and 12, and waits 1, 2 and 2 minutes from there.
     expect(await ticks(16)).toEqual([0, 4, 9]);
   });
 

@@ -85,7 +85,7 @@ The uploader also looks after the laptop's part of the bucket. It works while it
 | Task | How often |
 | --- | --- |
 | Check for new [shared settings](serverless-admin.md#change-shared-settings), and the bucket's minimum version and mode | Every 5 minutes |
-| Bring the search index up to date | At most once a minute. If it fails, for example on a full disk, Seshi tries again after a minute, then waits twice as long each time, up to four minutes |
+| Bring the search index up to date | At most once a minute. If it fails, for example on a full disk, Seshi tries again after a minute, then every two to three minutes |
 | Delete old records of drops and failures from this laptop, as set in [`[records]`](config-server.md#how-long-to-keep-operational-records-records) | Every 6 hours |
 | Delete trace files in your folder that no session uses and that are over an hour old | Daily, if the store supports conditional deletes |
 | Run the storage test | Daily |
