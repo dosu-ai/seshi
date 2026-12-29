@@ -29,6 +29,7 @@ import type { PageCommit } from "./backend";
 import {
   BEHIND_SKEW_MS,
   currentTraces,
+  FEED_PAGE,
   Indexer,
   indexedCalls,
   MAX_BYTES_STEP,
@@ -103,11 +104,14 @@ function beforePointer(hook: () => void | Promise<void>): { store: Store; arm: (
   return { store: wrapped, arm: () => (armed = true) };
 }
 
-function setup(options: { lagMs?: number; pageSize?: number; budget?: number } = {}) {
+function setup(
+  options: { lagMs?: number; pageSize?: number; budget?: number } = {},
+  reading: Store = store,
+) {
   const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
   const warnings: string[] = [];
   const indexer = new Indexer({
-    store,
+    store: reading,
     index,
     events: EVENTS,
     now: () => clock,
@@ -1221,11 +1225,10 @@ describe("the indexer (F10.2)", () => {
     expect(warnings.some((w) => w.includes("unreadable change entry"))).toBe(true);
   });
 
-  it("reads 32 change entries and plans 32 sessions at once, with at most 32 reads in flight", async () => {
+  it("without a bound on bytes, reads 32 change entries and plans 32 sessions at once, with at most 32 reads in flight", async () => {
     await sessions(40, 4);
     const reads = metered();
-    const index = new SqliteIndex({ path: MEMORY_INDEX, deployment: "d", events: EVENTS });
-    const indexer = new Indexer({ store: reads.store, index, events: EVENTS, now: () => clock });
+    const { indexer } = gathering(0, reads.store, undefined, 0, FEED_PAGE);
     expect(await indexer.run()).toMatchObject({ caught_up: true, indexed: 40 });
     // 160 entries, then 40 sessions: 32 metadata reads, then their 128 trace reads, 32 at once.
     expect(reads.peak).toEqual({ entry: 32, metadata: 32, trace: 32, all: READS_AT_ONCE });
@@ -1492,6 +1495,56 @@ describe("the indexer (F10.2)", () => {
     const before = long.commits.length;
     await long.indexer.catchUp();
     expect(long.commits.slice(before).filter((c) => c !== "bob:0" && c !== "alice:0")).toEqual([]);
+  });
+
+  it("builds a SQLite index in bounded commits, and goes on from the last one after a failure", async () => {
+    // Sixteen sessions of about 3 MB of text, on one page of the feed: with its copies, each
+    // counts about 9 MB toward the 32 MiB a commit holds.
+    const text = "word ".repeat(DEFAULT_SEARCH_MAX_CHARS.user / 5);
+    const long = Array.from({ length: 96 }, (_, i) =>
+      line({ role: "user", content: `turn${i} ${text}`, timestamp: ts }),
+    ).join("");
+    const traces = new Set<string>();
+    for (let i = 0; i < 16; i++) {
+      const session_id = `long${i}`;
+      await db().ingest({
+        format: "trajectory",
+        session_id,
+        transcript: log(`topic${i}`) + long,
+      });
+      const archive = archiveId("alice", "trajectory", session_id);
+      const head = (await readMetadata(store, "alice", archive))?.head as string;
+      traces.add(keys.trace("alice", archive, head));
+    }
+
+    const { reading, reads } = watched({ counted: traces });
+    const { index, indexer, find } = setup({}, reading);
+    const commits: number[] = [];
+    let full = true;
+    const commit = index.commit.bind(index);
+    index.commit = async (page) => {
+      if (full && commits.length === 2) throw new Error("disk I/O error");
+      commits.push(page.updates.length);
+      return commit(page);
+    };
+    await expect(indexer.catchUp()).rejects.toThrow("disk I/O error");
+    // What was committed stays, and the cursor is at the last session of it.
+    const kept = commits.reduce((n, c) => n + c, 0);
+    expect(kept).toBeGreaterThan(0);
+    expect((await index.state()).sessions).toBe(kept);
+    const entries = (await store.list(keys.changes("alice"), { limit: 100 })).keys;
+    const generation = await index.generation();
+    expect((await index.cursors(generation)).get("alice")).toBe(entries[kept - 1]);
+
+    // Tried again, only the sessions not committed are read, and none is missing.
+    full = false;
+    reads.count = 0;
+    expect((await indexer.catchUp()).caught_up).toBe(true);
+    expect(reads.count).toBe(16 - kept);
+    expect(commits.reduce((n, c) => n + c, 0)).toBe(16);
+    // One commit held all sixteen before.
+    expect(Math.max(...commits)).toBeLessThanOrEqual(5);
+    for (let i = 0; i < 16; i++) expect(await find(`topic${i}`)).toEqual([`alice/long${i}`]);
   });
 
   it("with a bound on bytes, stops a pass at its budget part way through a page", async () => {

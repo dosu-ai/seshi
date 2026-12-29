@@ -33,6 +33,7 @@ A server reads the change feeds in the bucket, indexes what is new, waits 15 sec
 - **A person's first session** can take up to a minute longer, because Seshi looks for new owners once a minute.
 - **A burst of large sessions** takes as long as it takes to read them. The [table below](#how-long-indexing-takes) gives an idea.
 - **A failed read** stops that round. The next one starts again from the same place, so nothing is skipped.
+- **A first build that stops part way**, for example because the disk is full, goes on from the sessions it has already indexed. In serverless mode, the daemon [waits longer after each failure](serverless-laptops.md#what-runs-in-the-background). A search doesn't wait and tries at once.
 
 In serverless mode, your machine catches up before it answers, unless it did so in the last 30 seconds and you have uploaded nothing since. The daemon also keeps the index current in the background.
 

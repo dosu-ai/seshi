@@ -312,7 +312,7 @@ export interface IndexWriter {
   /** About how many bytes of rows (text, and an estimate for the other columns) one commit to
    * `generation` may hold; 0, or absent, for no bound by bytes. With it the indexer commits
    * part way through a page once it holds them, so a page of long sessions is not one commit
-   * holding all of them. */
+   * holding all of them, and a build that fails goes on from the last one. */
   batchBytes?(generation: string): Promise<number>;
   /** Every owner's feed has been read after `through`, and an owner not listed then had
    * written nothing: the cross-owner feed may serve entries up to it. Never moves back. */

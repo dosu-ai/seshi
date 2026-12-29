@@ -5,7 +5,13 @@ import { pruneRecords, sweepTraces } from "@seshi/store";
 import { writePrivateFile } from "../account/secrets";
 import { runStorageTest, type ServerlessBucket, STORAGE_TEST_MAX_AGE_MS } from "./open";
 
-const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+/** How long a job that failed waits before it runs again: a minute, doubled per failure in a
+ * row, at most an hour, and never less than its own period. */
+const RETRY_MS = MINUTE_MS;
+const RETRY_MAX_MS = HOUR_MS;
 
 /** The daemon's jobs in serverless mode (F11, "The daemon in serverless mode"), by name, with
  * how often each runs. Uploads and the shared settings refresh are the uploader's. */
@@ -30,8 +36,15 @@ export interface UpkeepRun {
 }
 
 interface UpkeepState {
+  /** When each job last started or, when that run failed, ended. */
   last: Partial<Record<UpkeepJob, string>>;
+  /** Failures in a row, of the jobs whose last run failed. */
+  failures: Partial<Record<UpkeepJob, number>>;
 }
+
+/** State that could not be written, by its file: the full disk that fails a job can refuse this
+ * file too, and the job must still wait. */
+const unsaved = new Map<string, UpkeepState>();
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -40,16 +53,29 @@ function stateFile(bucket: ServerlessBucket): string {
 }
 
 function readUpkeep(bucket: ServerlessBucket): UpkeepState {
+  const file = stateFile(bucket);
+  const held = unsaved.get(file);
+  if (held) return held;
   try {
-    const parsed = JSON.parse(readFileSync(stateFile(bucket), "utf8")) as Partial<UpkeepState>;
-    return { last: parsed.last ?? {} };
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<UpkeepState>;
+    return { last: parsed.last ?? {}, failures: parsed.failures ?? {} };
   } catch {
-    return { last: {} };
+    return { last: {}, failures: {} };
   }
 }
 
-function periodOf(bucket: ServerlessBucket, job: UpkeepJob): number {
-  return job === "search" ? bucket.instance.config.search.interval : UPKEEP_JOBS[job];
+function writeUpkeep(bucket: ServerlessBucket, state: UpkeepState): void {
+  const file = stateFile(bucket);
+  unsaved.set(file, state);
+  writePrivateFile(file, `${JSON.stringify(state, null, 2)}\n`);
+  unsaved.delete(file);
+}
+
+/** How long after its last run `job` is due again. */
+function waitOf(bucket: ServerlessBucket, job: UpkeepJob, failures: number): number {
+  const period = job === "search" ? bucket.instance.config.search.interval : UPKEEP_JOBS[job];
+  if (failures === 0) return period;
+  return Math.max(period, Math.min(RETRY_MS * 2 ** (failures - 1), RETRY_MAX_MS));
 }
 
 async function runJob(bucket: ServerlessBucket, job: UpkeepJob, now: Date): Promise<UpkeepRun> {
@@ -100,21 +126,23 @@ async function runJob(bucket: ServerlessBucket, job: UpkeepJob, now: Date): Prom
 }
 
 /** Run the jobs that are due, each at most once, and remember when. One that fails is logged
- * and tried again at its next period. */
+ * and tried again after `waitOf`. */
 export async function runUpkeep(
   bucket: ServerlessBucket,
   options: { now?: () => Date; log?: (line: string) => void; force?: readonly UpkeepJob[] } = {},
 ): Promise<UpkeepRun[]> {
-  const now = (options.now ?? (() => new Date()))();
+  const clock = options.now ?? (() => new Date());
+  const now = clock();
   const state = readUpkeep(bucket);
   const runs: UpkeepRun[] = [];
   for (const job of Object.keys(UPKEEP_JOBS) as UpkeepJob[]) {
     if (job === "search" && !bucket.instance.search) continue;
     const last = state.last[job];
+    const failures = state.failures[job] ?? 0;
     const due =
       options.force?.includes(job) ||
       last === undefined ||
-      now.getTime() - Date.parse(last) >= periodOf(bucket, job);
+      now.getTime() - Date.parse(last) >= waitOf(bucket, job, failures);
     if (!due) continue;
     let run: UpkeepRun;
     try {
@@ -124,10 +152,15 @@ export async function runUpkeep(
     }
     runs.push(run);
     options.log?.(`upkeep ${job}: ${run.ok ? "" : "failed: "}${run.summary}`);
-    state.last[job] = now.toISOString();
+    if (run.ok) {
+      state.last[job] = now.toISOString();
+      delete state.failures[job];
+    } else {
+      // From its end: a build can fail after longer than the wait.
+      state.last[job] = clock().toISOString();
+      state.failures[job] = failures + 1;
+    }
   }
-  if (runs.length > 0) {
-    writePrivateFile(stateFile(bucket), `${JSON.stringify(state, null, 2)}\n`);
-  }
+  if (runs.length > 0) writeUpkeep(bucket, state);
   return runs;
 }

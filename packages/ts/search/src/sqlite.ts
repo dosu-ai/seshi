@@ -135,6 +135,10 @@ DROP TABLE IF EXISTS changes;
 DROP TABLE IF EXISTS meta;
 `;
 
+/** The bytes of rows the indexer gathers into one commit, as LanceDB's `batch_bytes` has it by
+ * default. */
+const BATCH_BYTES = 32 * 1024 * 1024;
+
 const BUSY_TIMEOUT = "PRAGMA busy_timeout = 5000";
 
 interface SessionRow {
@@ -818,6 +822,12 @@ export class SqliteIndex implements IndexStore {
         return held;
       })
       .deferred();
+  }
+
+  /** A page of long sessions is written a few sessions at a time, so a first build neither holds
+   * the page's text in memory nor loses all of it to a write that fails. */
+  async batchBytes(_generation: string): Promise<number> {
+    return BATCH_BYTES;
   }
 
   /** The page as one transaction: its sessions, its removals, the feed's copy, the keys seen
