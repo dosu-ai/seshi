@@ -314,6 +314,9 @@ export interface IndexWriter {
    * part way through a page once it holds them, so a page of long sessions is not one commit
    * holding all of them. */
   batchBytes?(generation: string): Promise<number>;
+  /** As `batchBytes`, for an index without that one: the sessions read together are chosen by
+   * their logs' sizes too, so a page of short ones is still read many at a time (SQLite). */
+  sizedBatchBytes?(generation: string): Promise<number>;
   /** Every owner's feed has been read after `through`, and an owner not listed then had
    * written nothing: the cross-owner feed may serve entries up to it. Never moves back. */
   readThrough(generation: string, through: string): Promise<void>;

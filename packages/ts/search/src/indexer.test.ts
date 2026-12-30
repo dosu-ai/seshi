@@ -1494,6 +1494,48 @@ describe("the indexer (F10.2)", () => {
     expect(long.commits.slice(before).filter((c) => c !== "bob:0" && c !== "alice:0")).toEqual([]);
   });
 
+  it("builds a SQLite index a few long sessions at a time, and goes on from the last commit after a failure", async () => {
+    // Sixteen sessions of about 3 MB on one page of the feed, for the 32 MiB a step reads.
+    const text = "word ".repeat(DEFAULT_SEARCH_MAX_CHARS.user / 5);
+    const long = Array.from({ length: 96 }, (_, i) =>
+      line({ role: "user", content: `turn${i} ${text}`, timestamp: ts }),
+    ).join("");
+    const traces = new Set<string>();
+    for (let i = 0; i < 16; i++) {
+      const session_id = `long${i}`;
+      await db().ingest({ format: "trajectory", session_id, transcript: log(`topic${i}`) + long });
+      const archive = archiveId("alice", "trajectory", session_id);
+      const head = (await readMetadata(store, "alice", archive))?.head as string;
+      traces.add(keys.trace("alice", archive, head));
+    }
+    const { reading, reads } = watched({ counted: traces });
+    const { index, indexer, commits, find } = gathering(0, reading, undefined, 0, 500);
+    const commit = index.commit.bind(index);
+    let full = true;
+    index.commit = async (page) => {
+      if (full && commits.length === 2) throw new Error("disk I/O error");
+      return commit(page);
+    };
+    await expect(indexer.catchUp()).rejects.toThrow("disk I/O error");
+    // The first commit stays, the cursor at its last session, and nobody is served from it.
+    const kept = Number(commits[0]?.slice("alice:".length));
+    expect(kept).toBeGreaterThan(4);
+    expect(kept).toBeLessThan(12);
+    expect(await index.state()).toMatchObject({ sessions: kept });
+    expect(await index.ready()).toBe(false);
+    const entries = (await store.list(keys.changes("alice"), { limit: 100 })).keys;
+    const held = await index.cursors(await index.generation());
+    expect(held.get("alice")).toBe(entries[kept - 1]);
+
+    // Tried again, only the sessions not committed are read, and none is missing.
+    full = false;
+    reads.count = 0;
+    expect((await indexer.catchUp()).caught_up).toBe(true);
+    expect(reads.count).toBe(16 - kept);
+    expect((await index.state()).sessions).toBe(16);
+    for (let i = 0; i < 16; i++) expect(await find(`topic${i}`)).toEqual([`alice/long${i}`]);
+  });
+
   it("with a bound on bytes, stops a pass at its budget part way through a page", async () => {
     // One page of 10 long sessions, committed two at a time: a budget of 4 entries ends the
     // pass after two commits, mid-page, and the next pass reads on from there.

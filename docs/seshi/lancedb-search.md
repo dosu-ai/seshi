@@ -550,6 +550,8 @@ changes a field its events copy (visibility, branch, labels): those are read fro
 and written again beside the batch, by the merge's own byte slices (`MERGE_BYTES`). Once caught up,
 each page still ends its commit, so its sessions are searchable at once. Before, one page of up
 to 500 entries was one commit, so a backlog of long sessions put all of them in memory at once.
+The SQLite index has the bound too, fixed at 32 MiB (`IndexWriter.sizedBatchBytes`). There a step
+takes up to 32 sessions while the logs left to read, by their metadata, come to at most that.
 
 Measured with `scripts/bench/ingest.ts --backlog` (every session uploaded first, then the
 worker started on them, on a 4-core host), the server's peak resident memory:
