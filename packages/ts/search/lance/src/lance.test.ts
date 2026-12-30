@@ -62,10 +62,13 @@ import {
   prefixesOf,
   sqlString,
 } from "./query";
+import { releaseFreedMemory } from "./trim";
 
 const H = (n: number) => n.toString(16).padStart(64, "0");
 const EVENTS: readonly EventRole[] = ["user", "assistant", "tool_call"];
 const tree = (q: string) => parseQuery(q).match;
+
+vi.mock("./trim", { spy: true });
 
 describe("the LanceDB query compiler", () => {
   it("quotes every filter value, and refuses control characters", () => {
@@ -1431,6 +1434,33 @@ describe("LanceIndex", () => {
     expect(seen.every((s) => !s.partial)).toBe(true);
     expect(logs.info).toHaveLength(2);
     for (const line of logs.info) expect(line).toMatch(/trigger=rows .* unindexed_rows=12 /);
+  });
+
+  it("gives freed memory back after a compaction, one that throws too, and after a scrub", async () => {
+    const signal = new AbortController().signal;
+    const released = vi.mocked(releaseFreedMemory);
+    const { index, gen } = await caughtUp({ optimizeRows: 2, scrubEvery: 0 });
+    released.mockClear();
+    await index.maintain(signal);
+    expect(released).not.toHaveBeenCalled();
+
+    const restore = await slowOptimize(gen, 0, [new Error("bucket unreachable")]);
+    try {
+      await commit(index, [replace(2, ["one", "two"])]);
+      await expect(index.maintain(signal)).rejects.toThrow("bucket unreachable");
+      expect(released).toHaveBeenCalledTimes(1);
+      clock += 60_000;
+      await index.maintain(signal);
+      expect(await unindexedEvents(gen)).toBe(0);
+      expect(released).toHaveBeenCalledTimes(2);
+    } finally {
+      restore();
+    }
+
+    await (index as IndexStore & { requestScrub(): Promise<void> }).requestScrub();
+    await index.maintain(signal);
+    expect((await index.state()).requested).toBeUndefined();
+    expect(released).toHaveBeenCalledTimes(3);
   });
 
   it("waits for the retry after an optimize of events that throws, the first one too", async () => {
