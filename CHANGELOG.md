@@ -1,3 +1,11 @@
+## [0.64.1](https://github.com/dosu-ai/seshi/compare/v0.64.0...v0.64.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **search:** bound memory while building the SQLite index ([#319](https://github.com/dosu-ai/seshi/issues/319)) ([e0097f6](https://github.com/dosu-ai/seshi/commit/e0097f68901ca43a53f57dd7829c0393c2cc5f10))
+* **search:** give memory back after LanceDB compaction ([#320](https://github.com/dosu-ai/seshi/issues/320)) ([352c1de](https://github.com/dosu-ai/seshi/commit/352c1de3d49f972e7c6e09ee6c62154d774fd3fe))
+
 # [0.64.0](https://github.com/dosu-ai/seshi/compare/v0.63.0...v0.64.0) (2026-12-22)
 
 
