@@ -10,9 +10,10 @@
  *
  * Only what costing a call needs is kept: each endpoint's provider, the model id the provider
  * takes (`upstreamModelId`), and its price schedule. Endpoints with the same provider, model and
- * schedule are kept once. The output is a function of the catalogue alone (sorted by code
- * point, never by locale), and the file is left as it is when the prices are the same: a newer
- * Tokedex commit that moves no price changes nothing. */
+ * schedule are kept once. A model the catalogue no longer lists keeps the prices the file has for
+ * it, so past sessions that used it still have a cost. The output is a function of the catalogue
+ * and those entries alone (sorted by code point, never by locale), and the file is left as it is
+ * when the prices are the same: a newer Tokedex commit that moves no price changes nothing. */
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -120,6 +121,16 @@ function periodOf(from: string | undefined, r: CatalogueRates): PricePeriod | un
   };
 }
 
+/** Two endpoints of one provider model (chat and responses, say) can price it apart: the whole
+ * entry breaks the tie, so the catalogue's own order never shows through. */
+function byEntry(a: ModelPrices, b: ModelPrices): number {
+  return (
+    byCodePoint(a.provider, b.provider) ||
+    byCodePoint(a.model, b.model) ||
+    byCodePoint(JSON.stringify(a), JSON.stringify(b))
+  );
+}
+
 export function priceTable(catalogue: Catalogue, revision: string): PriceTable {
   const meta = catalogue.modelMetadata;
   if (meta.priceUnit !== "usd-per-million-tokens") {
@@ -142,14 +153,7 @@ export function priceTable(catalogue: Catalogue, revision: string): PriceTable {
     seen.add(key);
     models.push(entry);
   }
-  // Two endpoints of one provider model (chat and responses, say) can price it apart: the whole
-  // entry breaks the tie, so the catalogue's own order never shows through.
-  models.sort(
-    (a, b) =>
-      byCodePoint(a.provider, b.provider) ||
-      byCodePoint(a.model, b.model) ||
-      byCodePoint(JSON.stringify(a), JSON.stringify(b)),
-  );
+  models.sort(byEntry);
   return {
     source: {
       repository: TOKEDEX_REPOSITORY,
@@ -159,6 +163,16 @@ export function priceTable(catalogue: Catalogue, revision: string): PriceTable {
     unit: "usd-per-million-tokens",
     models,
   };
+}
+
+/** `next` with the entries of `current` whose provider and model it no longer lists. Tokedex drops
+ * a model its provider retires or renames, but stored sessions still name it. */
+export function keepDropped(current: PriceTable | undefined, next: PriceTable): PriceTable {
+  if (current === undefined) return next;
+  const id = (m: ModelPrices) => JSON.stringify([m.provider, m.model]);
+  const listed = new Set(next.models.map(id));
+  const dropped = current.models.filter((m) => !listed.has(id(m)));
+  return { ...next, models: [...next.models, ...dropped].sort(byEntry) };
 }
 
 /** The table as written: one model a line, so a catalogue update's diff names the models whose
@@ -234,7 +248,7 @@ if (import.meta.main) {
     current = undefined;
   }
   const { catalogue, revision } = await readCatalogue(process.argv.slice(2), current);
-  const table = priceTable(catalogue, revision);
+  const table = keepDropped(current, priceTable(catalogue, revision));
   if (!pricesChanged(current, table)) {
     console.log(`${PRICES_PATH}: no price changed at Tokedex ${revision}`);
   } else {
