@@ -47,7 +47,7 @@ Serverless mode always uses SQLite and ignores these settings.
 
 Searches answer 503 until the worker has built the index for the first time. With the `-sql` build, [set up SQL](sql-lancedb.md) next, because its workers need a credential of their own.
 
-Give each API instance 3 GiB of memory and the worker 4 GiB to start with. The library unpacks about 270 MB into `/tmp` the first time it runs.
+Give each API instance 3 GiB of memory and the worker 4 GiB to start with. The worker needs the most while it [compacts the index](#keep-a-large-index-fast), and gives most of that memory back when it is done. The library unpacks about 270 MB into `/tmp` the first time it runs.
 
 ### Where the index goes
 

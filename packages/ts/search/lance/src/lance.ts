@@ -69,6 +69,7 @@ import {
   sqlString,
   sqlTime,
 } from "./query";
+import { releaseFreedMemory } from "./trim";
 
 /** The layout of the tables and `meta`: an index written under another is rebuilt beside it. 2:
  * events' `seq`, `tool_call_id`, `ok` and `chars`, sessions' `event_count`, `llm_calls`, and
@@ -2513,6 +2514,8 @@ export class LanceIndex implements IndexStore {
         // Index and optimize as on any other pass until it is tried again.
         failure = err;
         meta = await this.meta(true);
+      } finally {
+        releaseFreedMemory();
       }
     }
     await this.optimizeDue(meta, now, signal);
@@ -3186,6 +3189,7 @@ export class LanceIndex implements IndexStore {
       }
     } finally {
       db.close();
+      releaseFreedMemory();
     }
     return { completed: true, versions, concurrent };
   }

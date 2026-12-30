@@ -607,6 +607,15 @@ tables in 12 minutes and built every index in 5.
   is the limit on this design (see [risks](#risks)). `cleanupOlderThan` is now minus 15
   minutes, so a reader on an older version finishes its query. `deleteUnverified` stays off,
   as LanceDB advises while other processes may read.
+- **Memory after a compaction.** LanceDB frees what a compaction used, but glibc keeps most of
+  it in the process: after a session of 1 GB, a server sat idle at 10 GB with 0.5 GB in use. So
+  a compaction of a generation's tables, and a scrub, end with glibc's `malloc_trim(0)`
+  (`trim.ts`), which gives it back; without glibc it does nothing. It blocks the event loop for
+  about 0.1 s for each GB given back. The peak is the compaction's own, and stays. glibc still
+  keeps the free end of each of its arenas (up to eight a core), so memory creeps up over many
+  compactions, more slowly than before: after 60 on a nearly constant index, 2.1 GB where it was
+  3.9 GB. Limiting the arenas to two as well (`mallopt`, before LanceDB is imported) kept that at
+  0.8 GB, but compactions took about a quarter longer on 8 cores, so it is not set.
 - **The scrub** is how deleted text leaves the bucket. A check on 24 November deleted one
   session (10 rows) from a 20,000-row table and ran `optimize()` twice: the deleted rows were
   still in the data file, hidden by a deletion file. LanceDB compacts a fragment only when
