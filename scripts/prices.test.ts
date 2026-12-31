@@ -37,6 +37,11 @@ describe("keepDropped", () => {
     expect(kept.models).toEqual(current.models);
   });
 
+  it("lets go of an entry the catalogue lists again under a dated id", () => {
+    const next = table("new", entry("openai", "gpt-4.1-2025-04-14", 9));
+    expect(keepDropped(table("old", entry("openai", "gpt-4.1", 1)), next)).toEqual(next);
+  });
+
   it("changes nothing when a model being dropped is the only difference", () => {
     const current = table("old", entry("a", "one", 1), entry("b", "gone", 2));
     expect(pricesChanged(current, keepDropped(current, table("new", entry("a", "one", 1))))).toBe(

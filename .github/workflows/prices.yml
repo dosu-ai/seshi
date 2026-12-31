@@ -28,7 +28,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
-      # Node built-ins and Bun only: no install.
+      # The script compares model ids as the pricing code does, from the workspace's own package.
+      - run: bun install --frozen-lockfile --ignore-scripts
       - id: refresh
         run: |
           bun run scripts/prices.ts --revision latest

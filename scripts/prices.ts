@@ -17,6 +17,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { modelKey } from "@seshi/model/pricing";
 
 export const PRICES_PATH = "packages/ts/model/src/pricing/prices.json";
 export const TOKEDEX_REPOSITORY = "https://github.com/ArtificialAnalysis/Tokedex";
@@ -166,10 +167,12 @@ export function priceTable(catalogue: Catalogue, revision: string): PriceTable {
 }
 
 /** `next` with the entries of `current` whose provider and model it no longer lists. Tokedex drops
- * a model its provider retires or renames, but stored sessions still name it. */
+ * a model its provider retires or renames, but stored sessions still name it. Models are compared
+ * as pricing looks them up (`modelKey`): one listed under a new date is still listed, and its old
+ * entry would hide the new prices. */
 export function keepDropped(current: PriceTable | undefined, next: PriceTable): PriceTable {
   if (current === undefined) return next;
-  const id = (m: ModelPrices) => JSON.stringify([m.provider, m.model]);
+  const id = (m: ModelPrices) => JSON.stringify([m.provider, modelKey(m.model)]);
   const listed = new Set(next.models.map(id));
   const dropped = current.models.filter((m) => !listed.has(id(m)));
   return { ...next, models: [...next.models, ...dropped].sort(byEntry) };
