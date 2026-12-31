@@ -73,6 +73,6 @@ bun run prices --revision latest    # From Tokedex's main branch
 bun run prices --revision <commit>  # From one commit
 ```
 
-The list is `packages/ts/model/src/pricing/prices.json`.
+The list is `packages/ts/model/src/pricing/prices.json`. If Tokedex drops a model, the list keeps its last known prices, so past sessions that used it still have a cost.
 
 </details>
